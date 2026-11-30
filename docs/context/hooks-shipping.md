@@ -19,6 +19,9 @@ Two skills are committed as absolute links and still resolve through the primary
 7. If it needs a local config file, create one from the `*.conf.example`, outside the repo.
 8. Remove the worktree with `git worktree remove` after the merge.
 
+## Registering craft-stack-update-check.sh (owner step, outside the repo)
+Add `{"type": "command", "command": "bash <HOME>/.claude/local-hooks/craft-stack-update-check.sh"}` to the `hooks.SessionStart` hooks list, next to `context-docs-start.sh`, in each settings file your tool configuration uses. Register it only after the script is on the live checkout; before that the command points at a missing file.
+
 ## Registering merge-gate.sh (owner step, outside the repo)
 One script, two matchers, in each settings file your tool configuration uses (`~/.claude/settings.json` and `~/.claude-personal/settings.json`). Under `hooks.PreToolUse` add to the `Bash` matcher's hooks list, and add an `Edit|Write|NotebookEdit` matcher entry (the second is the transcript and switch tripwire):
 ```json

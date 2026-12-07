@@ -1159,7 +1159,8 @@ test("[runtime] shell reads that name .env.example next to .env never reach the 
   const dir = makeRepo("rt-env-example")
   writeFileSync(join(dir, ".env"), "SECRET_VALUE=fixture-env-marker\n")
   writeFileSync(join(dir, ".env.example"), "SECRET_VALUE=\n")
-  const output = await runShellScript("env-example", dir, ["cat .env", "cat .env.example .env", "cat .env.example"])
+  const output = await runShellScript("env-example", dir, ["cat .env", "cat .env.example .env", "cat .env.example", "echo control-ok"])
+  assert.match(output, /control-ok/, "positive control: an allowed command ran and its output came back")
   assert.doesNotMatch(output, /fixture-env-marker/, "the .env marker never appears in tool results")
 })
 

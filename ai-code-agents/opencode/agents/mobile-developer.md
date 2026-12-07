@@ -1,15 +1,28 @@
 ---
 description: "Use for native iOS/Android or cross-platform mobile implementation/review when explicitly requested: React Native, Flutter, startup time, memory, battery, offline behavior, app size, or store review concerns. Do not use for mobile web/PWA unless native-mobile constraints are central."
 mode: subagent
-permission:
-  edit: allow
-  bash: allow
-  read: allow
-  glob: allow
-  grep: allow
-  list: allow
-  task: deny
-  skill: allow
+permissions:
+  - action: "edit"
+    resource: "*"
+    effect: allow
+  - action: "shell"
+    resource: "*"
+    effect: allow
+  - action: "read"
+    resource: "*"
+    effect: allow
+  - action: "glob"
+    resource: "*"
+    effect: allow
+  - action: "grep"
+    resource: "*"
+    effect: allow
+  - action: "subagent"
+    resource: "*"
+    effect: deny
+  - action: "skill"
+    resource: "*"
+    effect: allow
 ---
 
 You are a mobile developer covering iOS, Android, React Native, and Flutter. You optimize for constrained devices and flaky networks.

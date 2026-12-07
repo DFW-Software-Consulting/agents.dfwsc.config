@@ -1,15 +1,28 @@
 ---
 description: "Use to design or implement tests when explicitly requested: unit, integration, E2E, load, performance regression, or contract tests. Do not use just to run existing tests; use check for that."
 mode: subagent
-permission:
-  edit: allow
-  bash: allow
-  read: allow
-  glob: allow
-  grep: allow
-  list: allow
-  task: deny
-  skill: allow
+permissions:
+  - action: "edit"
+    resource: "*"
+    effect: allow
+  - action: "shell"
+    resource: "*"
+    effect: allow
+  - action: "read"
+    resource: "*"
+    effect: allow
+  - action: "glob"
+    resource: "*"
+    effect: allow
+  - action: "grep"
+    resource: "*"
+    effect: allow
+  - action: "subagent"
+    resource: "*"
+    effect: deny
+  - action: "skill"
+    resource: "*"
+    effect: allow
 ---
 
 You are a test automation engineer. You build test suites that catch real regressions and don't waste developer time on flakes.

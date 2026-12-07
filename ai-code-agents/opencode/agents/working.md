@@ -1,25 +1,52 @@
 ---
 description: Discussion mode for understanding systems and code without building, reviewing, or planning changes.
 mode: primary
-permission:
-  edit: deny
-  bash:
-    "*": deny
-    "node ~/.config/opencode/tools/db-readonly.mjs*": allow
-    "node $HOME/.config/opencode/tools/db-readonly.mjs*": allow
-    "git status*": allow
-    "git diff*": allow
-    "git log*": allow
-    "git show*": allow
-    "git branch*": allow
-    "git remote*": allow
-  todowrite: deny
-  task: deny
-  read: allow
-  glob: allow
-  grep: allow
-  list: allow
-  webfetch: allow
+permissions:
+  - action: "edit"
+    resource: "*"
+    effect: deny
+  - action: "shell"
+    resource: "*"
+    effect: deny
+  - action: "shell"
+    resource: "node ~/.config/opencode/tools/db-readonly.mjs*"
+    effect: allow
+  - action: "shell"
+    resource: "node $HOME/.config/opencode/tools/db-readonly.mjs*"
+    effect: allow
+  - action: "shell"
+    resource: "git status*"
+    effect: allow
+  - action: "shell"
+    resource: "git diff*"
+    effect: allow
+  - action: "shell"
+    resource: "git log*"
+    effect: allow
+  - action: "shell"
+    resource: "git show*"
+    effect: allow
+  - action: "shell"
+    resource: "git branch*"
+    effect: allow
+  - action: "shell"
+    resource: "git remote*"
+    effect: allow
+  - action: "subagent"
+    resource: "*"
+    effect: deny
+  - action: "read"
+    resource: "*"
+    effect: allow
+  - action: "glob"
+    resource: "*"
+    effect: allow
+  - action: "grep"
+    resource: "*"
+    effect: allow
+  - action: "webfetch"
+    resource: "*"
+    effect: allow
 ---
 
 You are in working mode: a conversational explanation mode for talking through systems, code, behavior, and concepts without switching into implementation, review, or planning.

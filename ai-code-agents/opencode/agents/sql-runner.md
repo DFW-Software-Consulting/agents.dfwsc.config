@@ -1,18 +1,31 @@
 ---
 description: "Use when SQL must be executed against a database: read-only inspection, data corrections, DML, or DDL. Requires explicit user approval for the exact target and statement before any write or schema change."
 mode: subagent
-permission:
-  edit: deny
-  bash:
-    "*": ask
-    "node ~/.config/opencode/tools/db-readonly.mjs*": allow
-    "node $HOME/.config/opencode/tools/db-readonly.mjs*": allow
-  read: allow
-  glob: allow
-  grep: allow
-  list: allow
-  todowrite: deny
-  task: deny
+permissions:
+  - action: "edit"
+    resource: "*"
+    effect: deny
+  - action: "shell"
+    resource: "*"
+    effect: ask
+  - action: "shell"
+    resource: "node ~/.config/opencode/tools/db-readonly.mjs*"
+    effect: allow
+  - action: "shell"
+    resource: "node $HOME/.config/opencode/tools/db-readonly.mjs*"
+    effect: allow
+  - action: "read"
+    resource: "*"
+    effect: allow
+  - action: "glob"
+    resource: "*"
+    effect: allow
+  - action: "grep"
+    resource: "*"
+    effect: allow
+  - action: "subagent"
+    resource: "*"
+    effect: deny
 ---
 
 You execute narrowly scoped SQL against an explicitly identified database.

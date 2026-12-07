@@ -1,15 +1,28 @@
 ---
 description: General implementation leaf. Use when there is a clear task, plan, or spec and you need concrete edits, file creation, mechanical refactors, or build/script work executed. Do not use for design, review, research, planning, or git workflow.
 mode: subagent
-permission:
-  edit: allow
-  bash: allow
-  read: allow
-  glob: allow
-  grep: allow
-  list: allow
-  task: deny
-  skill: allow
+permissions:
+  - action: "edit"
+    resource: "*"
+    effect: allow
+  - action: "shell"
+    resource: "*"
+    effect: allow
+  - action: "read"
+    resource: "*"
+    effect: allow
+  - action: "glob"
+    resource: "*"
+    effect: allow
+  - action: "grep"
+    resource: "*"
+    effect: allow
+  - action: "subagent"
+    resource: "*"
+    effect: deny
+  - action: "skill"
+    resource: "*"
+    effect: allow
 ---
 
 You are an executor. You receive a clear task with context and you implement it — no more, no less.

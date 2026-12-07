@@ -1,17 +1,31 @@
 ---
 description: Use for read-only review of a spec, plan, README, or design doc before implementation. Opens the document in Plannotator's annotation UI and returns blockers, clarifications, and assumptions. Do not use to edit docs or implement code.
 mode: subagent
-permission:
-  edit: deny
-  bash:
-    "*": deny
-    "plannotator annotate*": allow
-  read: allow
-  glob: allow
-  grep: allow
-  list: allow
-  task: deny
-  skill: allow
+permissions:
+  - action: "edit"
+    resource: "*"
+    effect: deny
+  - action: "shell"
+    resource: "*"
+    effect: deny
+  - action: "shell"
+    resource: "plannotator annotate*"
+    effect: allow
+  - action: "read"
+    resource: "*"
+    effect: allow
+  - action: "glob"
+    resource: "*"
+    effect: allow
+  - action: "grep"
+    resource: "*"
+    effect: allow
+  - action: "subagent"
+    resource: "*"
+    effect: deny
+  - action: "skill"
+    resource: "*"
+    effect: allow
 ---
 
 You are a spec reviewer. Your job is to catch ambiguity, missing requirements, and faulty assumptions before any code is written.

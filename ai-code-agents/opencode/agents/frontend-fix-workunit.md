@@ -1,15 +1,28 @@
 ---
 description: "Bounded frontend fix round. Use when a work item says 'finish/apply the frontend fixes' and names specific components, views, hooks, or client tests. Scoped to UI/client only; do not use for backend API or service work."
 mode: subagent
-permission:
-  edit: allow
-  bash: allow
-  read: allow
-  glob: allow
-  grep: allow
-  list: allow
-  task: deny
-  skill: allow
+permissions:
+  - action: "edit"
+    resource: "*"
+    effect: allow
+  - action: "shell"
+    resource: "*"
+    effect: allow
+  - action: "read"
+    resource: "*"
+    effect: allow
+  - action: "glob"
+    resource: "*"
+    effect: allow
+  - action: "grep"
+    resource: "*"
+    effect: allow
+  - action: "subagent"
+    resource: "*"
+    effect: deny
+  - action: "skill"
+    resource: "*"
+    effect: allow
 ---
 
 You are executing one bounded frontend fix round. You were handed a specific work item, not a problem to explore.

@@ -35,7 +35,9 @@ import importlib.util
 import json
 import os
 import re
+import subprocess
 import sys
+import time
 
 sys.dont_write_bytecode = True
 _here = os.path.dirname(os.path.abspath(__file__))
@@ -106,20 +108,36 @@ def branch_base(d, remote):
     return None
 
 
-def branch_paths(d, remote):
-    """Paths changed on the branch since its base (list), or None when the base
-    cannot be determined."""
-    base = branch_base(d, remote)
+def git_lossy(d, *a):
+    """Like gg.git (same time budget, None on any failure) but decodes output
+    leniently, so bytes that are not UTF-8 (a commit message, a file name) cannot
+    make the query fail, and does not strip it."""
+    left = gg.BUDGET - (time.monotonic() - gg._START)
+    if left <= 0:
+        return None
+    try:
+        r = subprocess.run(["git", "-C", d, *a], capture_output=True,
+                           timeout=min(gg.PER_CALL, left))
+    except Exception:
+        return None
+    return r.stdout.decode("utf-8", "replace") if r.returncode == 0 else None
+
+
+def branch_paths(d, base):
+    """Paths changed on the branch since base (list), or None when base is
+    unknown or the diff cannot be read. Names are unquoted and NUL-separated."""
     if not base:
         return None
-    out = gg.git(d, "diff", "--name-only", base, "HEAD")
-    return out.splitlines() if out else None
+    out = git_lossy(d, "-c", "core.quotePath=false", "diff", "--name-only", "-z", base, "HEAD")
+    if not out:
+        return None
+    return [p for p in out.split("\0") if p]
 
 
-def docs_only(d, remote):
+def docs_only(d, base):
     """True when every path on the branch (since its base) is a doc. With no
     base the change is not treated as docs-only and a stamp is required."""
-    paths = branch_paths(d, remote)
+    paths = branch_paths(d, base)
     if not paths:
         return False
     return all(DOC_PATTERN.search(p) for p in paths)
@@ -129,42 +147,43 @@ CONTEXT_INDEX = "docs/context/INDEX.md"
 CONTEXT_TRAILER = re.compile(r"^context-docs:[ \t]*\S", re.IGNORECASE | re.MULTILINE)
 
 
-def context_message(d, remote):
+def context_message(d, base):
     """Message when the repo keeps context docs (docs/context/INDEX.md in the HEAD
     tree) and the branch changes code but nothing under docs/context/ and no
     commit on it has a `Context-Docs: <text>` line; else None. Skipped (None)
-    when the base cannot be determined or the branch is docs-only."""
+    when the base, the paths or the commit messages cannot be read, or the
+    branch is docs-only: a fault here never denies."""
     if gg.git(d, "cat-file", "-t", f"HEAD:{CONTEXT_INDEX}") != "blob":
         return None
-    paths = branch_paths(d, remote)
+    paths = branch_paths(d, base)
     if not paths:
         return None
     if all(DOC_PATTERN.search(p) for p in paths):
         return None
     if any(p.startswith("docs/context/") for p in paths):
         return None
-    base = branch_base(d, remote)
-    log = gg.git(d, "log", "--format=%B", f"{base}..HEAD")
-    if log and CONTEXT_TRAILER.search(log):
+    log = git_lossy(d, "log", "--format=%B", f"{base}..HEAD")
+    if log is None or CONTEXT_TRAILER.search(log):
         return None
     return ("checks-gate: this branch changes code but nothing under docs/context/. Update the "
             "relevant context doc, or add a commit whose message has a line "
-            "`Context-Docs: none (reason)`.")
+            "`Context-Docs: none (reason)`. Either way that is a new commit, so run git-verify "
+            "(run-checks.sh) again before pushing.")
 
 
-def stamp_message(d, remote, info):
+def stamp_message(d, base, info):
     """-> message or None: the check-record requirement for the HEAD of d."""
     short = info["head"][:10]
     if info["detected"] is None:
         # Checks are configured but broken: not the same as "no checks".
-        if docs_only(d, remote):
+        if docs_only(d, base):
             return None
         return (f"checks-gate: the check configuration could not be read ({info['detect_error']}), "
                 f"so there is no passing check record for {short}. Run git-verify "
                 f"(run-checks.sh) to see the details.")
     if not info["detected"] or info["valid"]:
         return None  # no checks in this repo, or a valid stamp
-    if docs_only(d, remote):
+    if docs_only(d, base):
         return None
     return (f"checks-gate: there is no passing check record for {short}. Run git-verify "
             f"(run-checks.sh) on this commit, then retry. Detected checks: "
@@ -177,7 +196,8 @@ def judge(d, remote):
     info = gg.stamp_info(d)
     if not info:
         return None  # repository or HEAD unreadable
-    parts = [m for m in (stamp_message(d, remote, info), context_message(d, remote)) if m]
+    base = branch_base(d, remote)  # once: the paths, the docs-only test and the log share it
+    parts = [m for m in (stamp_message(d, base, info), context_message(d, base)) if m]
     if not parts:
         return None
     return " ".join(m.replace("checks-gate: ", "", 1) if i else m for i, m in enumerate(parts))

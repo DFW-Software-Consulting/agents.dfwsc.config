@@ -461,6 +461,56 @@ git -C "$T/nb2" add -A; git -C "$T/nb2" commit -qm i
 msg="$(reason "$(push 'git push origin main' "$T/nb2")")"
 case "$msg" in *"no passing check record"*) case "$msg" in *docs/context/*) bad "no base: stamp-only message" "$msg";; *) ok "context: no base, no stamp: only the stamp reason";; esac;; *) bad "no base, no stamp" "$msg";; esac
 
+# --- context docs rule: faults, non-ASCII paths, edge shapes ---
+# badmsg REPO: a commit on top of HEAD whose message holds a byte that is not UTF-8
+# (git re-encodes such text on `commit`, so the object is written by hand).
+badmsg() {
+  local c; c="$(printf 'tree %s\nparent %s\nauthor t <t@example.invalid> 1700000000 +0000\ncommitter t <t@example.invalid> 1700000000 +0000\n\ntweak \xe9 byte\n' \
+    "$(git -C "$1" rev-parse 'HEAD^{tree}')" "$(git -C "$1" rev-parse HEAD)" | git -C "$1" hash-object -t commit -w --stdin --literally)"
+  git -C "$1" reset -q --soft "$c"
+}
+# (i) a commit message that is not valid UTF-8 must not turn an allow into a deny
+WITHIDX=1 mkrepo cu "true"; badmsg "$T/cu"; stamp "$T/cu"
+check "context: non-UTF-8 message without a trailer is read and judged (deny)" deny "$(push 'git push origin feat' "$T/cu")"
+WITHIDX=1 mkrepo cu2 "true"; badmsg "$T/cu2"
+[ "$(git -C "$T/cu2" log --format=%B | LC_ALL=C grep -c $'\xe9')" = 1 ] && ok "fixture: the log really holds a non-UTF-8 byte" || bad "fixture: no non-UTF-8 byte in the log"
+ctxcommit "$T/cu2" $'second\n\nContext-Docs: none (config only)'; stamp "$T/cu2"
+LC_ALL=C.UTF-8 check "context: valid trailer is read around a non-UTF-8 message" silent "$(push 'git push origin feat' "$T/cu2")"
+# (ii) a failing `git log` skips the rule (stub git that fails only for log)
+realgit="$(command -v git)"; mkdir "$T/stubbin"
+printf '#!/bin/sh\nfor a in "$@"; do [ "$a" = log ] && exit 1; done\nexec %s "$@"\n' "$realgit" > "$T/stubbin/git"; chmod +x "$T/stubbin/git"
+LC_ALL=C.UTF-8 PATH="$T/stubbin:$PATH" check "context: unreadable log skips the rule" silent "$(push 'git push origin feat' "$T/ca")"
+# (iii) non-ASCII file name under docs/context/ counts
+WITHIDX=1 mkrepo cn "true"; mkdir -p "$T/cn/docs/context"; echo n > "$T/cn/docs/context/é.md"; git -C "$T/cn" add -A; git -C "$T/cn" commit -qm ctx; stamp "$T/cn"
+check "context: non-ASCII name under docs/context/ allowed" silent "$(push 'git push origin feat' "$T/cn")"
+# (iv) a docs-only branch whose only file has a non-ASCII name
+mkrepo dn "true"; git -C "$T/dn" reset -q --hard HEAD~1; mkdir "$T/dn/docs"; echo n > "$T/dn/docs/é.md"; git -C "$T/dn" add -A; git -C "$T/dn" commit -qm docs
+check "docs-only branch with a non-ASCII .md name is docs-only" silent "$(push 'git push origin feat' "$T/dn")"
+# (v) off switch
+CLAUDE_CHECKS_GATE=off check "context: CLAUDE_CHECKS_GATE=off is silent" silent "$(push 'git push origin feat' "$T/ca")"
+# (vi) warn mode with both reasons
+mode_warn
+check "context: MODE=warn, both reasons, warns" warn "$(push 'git push origin feat' "$T/ch")"
+msg="$(reason "$(push 'git push origin feat' "$T/ch")")"
+case "$msg" in *"no passing check record"*docs/context/*Context-Docs:*) ok "context: warning carries both reasons";; *) bad "warn both reasons" "$msg";; esac
+mode_deny
+# (vii) a trailer already on the default branch does not count
+WITHIDX=1 mkrepo cm "true"; git -C "$T/cm" checkout -q main; ctxcommit "$T/cm" $'base\n\nContext-Docs: none (old)'
+git -C "$T/cm" push -q origin main; git -C "$T/cm" checkout -q feat; git -C "$T/cm" rebase -q main; stamp "$T/cm"
+check "context: trailer in the base does not count" deny "$(push 'git push origin feat' "$T/cm")"
+# (viii) docs/context-old/ is not docs/context/
+WITHIDX=1 mkrepo co "true"; mkdir -p "$T/co/docs/context-old"; echo n > "$T/co/docs/context-old/x.md"; git -C "$T/co" add -A; git -C "$T/co" commit -qm old; stamp "$T/co"
+check "context: docs/context-old/ does not count" deny "$(push 'git push origin feat' "$T/co")"
+# (ix) pushes the gate ignores stay ignored
+check "context: tags-only push ignored" silent "$(push 'git push --tags' "$T/ca")"
+check "context: --delete push ignored" silent "$(push 'git push origin --delete feat' "$T/ca")"
+# (x) upstream fallback: no default branch known, upstream set
+git init -q --bare -b dev "$T/up2.git"; git init -q -b dev "$T/up2"; mkdir -p "$T/up2/.claude" "$T/up2/docs/context"
+echo true > "$T/up2/.claude/git-checks"; echo '# i' > "$T/up2/docs/context/INDEX.md"; echo a > "$T/up2/a.txt"
+git -C "$T/up2" add -A; git -C "$T/up2" commit -qm init; git -C "$T/up2" remote add origin "$T/up2.git"; git -C "$T/up2" push -q origin dev
+git -C "$T/up2" checkout -q -b feat; git -C "$T/up2" push -q -u origin feat; echo b > "$T/up2/code.txt"; git -C "$T/up2" add -A; git -C "$T/up2" commit -qm code; stamp "$T/up2"
+check "context: upstream fallback base, code-only denied" deny "$(push 'git push' "$T/up2")"
+
 # --- never modifies a repository ---
 before="$(snap)"
 for i in 1 2 3; do printf '%s' "$(push)" | $gate >/dev/null; printf '%s' "$(bp 'gh pr create' "$T/stale")" | $gate >/dev/null; done

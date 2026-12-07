@@ -92,32 +92,68 @@ def deny_mode(conf):
     return now >= limit
 
 
-def docs_only(d, remote):
-    """True when every path on the branch (since its merge base with the
-    remote's default branch) is a doc. The upstream is only the fallback when
-    no default branch is known: after a push it equals HEAD, which would hide
-    the branch's real changes. With no remote and no upstream there is no base,
-    so the change is not treated as docs-only and a stamp is required."""
+def branch_base(d, remote):
+    """The commit the branch's changes are counted from: its merge base with the
+    remote's default branch. The upstream is only the fallback when no default
+    branch is known: after a push it equals HEAD, which would hide the branch's
+    real changes. With no remote and no upstream there is no base (None)."""
     default = gg.default_branch(d, remote)
-    out = None
     if default:
-        mb = gg.git(d, "merge-base", "HEAD", f"{remote}/{default}")
-        if mb:
-            out = gg.git(d, "diff", "--name-only", mb, "HEAD")
-    else:
-        up = gg.git(d, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")
-        if up:
-            out = gg.git(d, "diff", "--name-only", f"{up}...HEAD")
-    if not out:
+        return gg.git(d, "merge-base", "HEAD", f"{remote}/{default}")
+    up = gg.git(d, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")
+    if up:
+        return gg.git(d, "merge-base", "HEAD", up)
+    return None
+
+
+def branch_paths(d, remote):
+    """Paths changed on the branch since its base (list), or None when the base
+    cannot be determined."""
+    base = branch_base(d, remote)
+    if not base:
+        return None
+    out = gg.git(d, "diff", "--name-only", base, "HEAD")
+    return out.splitlines() if out else None
+
+
+def docs_only(d, remote):
+    """True when every path on the branch (since its base) is a doc. With no
+    base the change is not treated as docs-only and a stamp is required."""
+    paths = branch_paths(d, remote)
+    if not paths:
         return False
-    return all(DOC_PATTERN.search(p) for p in out.splitlines())
+    return all(DOC_PATTERN.search(p) for p in paths)
 
 
-def judge(d, remote):
-    """-> message or None for the HEAD of directory d."""
-    info = gg.stamp_info(d)
-    if not info:
-        return None  # repository or HEAD unreadable
+CONTEXT_INDEX = "docs/context/INDEX.md"
+CONTEXT_TRAILER = re.compile(r"^context-docs:[ \t]*\S", re.IGNORECASE | re.MULTILINE)
+
+
+def context_message(d, remote):
+    """Message when the repo keeps context docs (docs/context/INDEX.md in the HEAD
+    tree) and the branch changes code but nothing under docs/context/ and no
+    commit on it has a `Context-Docs: <text>` line; else None. Skipped (None)
+    when the base cannot be determined or the branch is docs-only."""
+    if gg.git(d, "cat-file", "-t", f"HEAD:{CONTEXT_INDEX}") != "blob":
+        return None
+    paths = branch_paths(d, remote)
+    if not paths:
+        return None
+    if all(DOC_PATTERN.search(p) for p in paths):
+        return None
+    if any(p.startswith("docs/context/") for p in paths):
+        return None
+    base = branch_base(d, remote)
+    log = gg.git(d, "log", "--format=%B", f"{base}..HEAD")
+    if log and CONTEXT_TRAILER.search(log):
+        return None
+    return ("checks-gate: this branch changes code but nothing under docs/context/. Update the "
+            "relevant context doc, or add a commit whose message has a line "
+            "`Context-Docs: none (reason)`.")
+
+
+def stamp_message(d, remote, info):
+    """-> message or None: the check-record requirement for the HEAD of d."""
     short = info["head"][:10]
     if info["detected"] is None:
         # Checks are configured but broken: not the same as "no checks".
@@ -133,6 +169,18 @@ def judge(d, remote):
     return (f"checks-gate: there is no passing check record for {short}. Run git-verify "
             f"(run-checks.sh) on this commit, then retry. Detected checks: "
             f"{'; '.join(info['detected'])}.")
+
+
+def judge(d, remote):
+    """-> message or None for the HEAD of directory d: the check-record
+    requirement and the context-docs rule, both reasons in one message."""
+    info = gg.stamp_info(d)
+    if not info:
+        return None  # repository or HEAD unreadable
+    parts = [m for m in (stamp_message(d, remote, info), context_message(d, remote)) if m]
+    if not parts:
+        return None
+    return " ".join(m.replace("checks-gate: ", "", 1) if i else m for i, m in enumerate(parts))
 
 
 def push_target(d, c):

@@ -42,6 +42,7 @@ mkrepo() {
   local n="$1" d="$T/$1"
   git init -q --bare -b main "$T/$n.git"; git init -q -b main "$d"
   echo a > "$d/a.txt"
+  if [ -n "${WITHIDX:-}" ]; then mkdir -p "$d/docs/context"; echo '# index' > "$d/docs/context/INDEX.md"; fi
   if [ -n "${2:-}" ]; then mkdir -p "$d/.claude"; printf '%s\n' "$2" > "$d/.claude/git-checks"; fi
   git -C "$d" add -A; git -C "$d" commit -qm init
   git -C "$d" remote add origin "$T/$n.git"; git -C "$d" push -q origin main
@@ -397,6 +398,68 @@ mode_warn
 check "400 commands then a push warns in warn mode" warn "$(bp "${big}git push origin feat" "$p")"
 mode_deny
 check "the same push on an ordinary line is still judged by its repository" deny "$(push 'git status; git push origin feat')"
+
+# --- context docs rule: a branch that changes code must change docs/context/ ---
+# Repos below have docs/context/INDEX.md in the base commit (WITHIDX=1).
+reason() { printf '%s' "$1" | $gate | jq -r '.hookSpecificOutput.permissionDecisionReason // .systemMessage // empty'; }
+ctxcommit() { git -C "$1" commit -q --allow-empty -m "$2"; }
+mode_deny
+WITHIDX=1 mkrepo ca "true"; stamp "$T/ca"
+check "context: INDEX.md, valid stamp, code-only branch denied" deny "$(push 'git push origin feat' "$T/ca")"
+msg="$(reason "$(push 'git push origin feat' "$T/ca")")"
+case "$msg" in *docs/context/*Context-Docs:*CLAUDE_CHECKS_GATE=off*) ok "context: deny text names docs/context/, the trailer and the escape hatch";; *) bad "context deny text" "$msg";; esac
+case "$msg" in *"no passing check record"*) bad "context: deny text has no stamp reason when the stamp is valid" "$msg";; *) ok "context: deny text has no stamp reason when the stamp is valid";; esac
+check "context: gh pr create denied" deny "$(bp 'gh pr create --title x' "$T/ca")"
+mode_warn
+check "context: MODE=warn warns" warn "$(push 'git push origin feat' "$T/ca")"
+msg="$(reason "$(push 'git push origin feat' "$T/ca")")"
+case "$msg" in *docs/context/*Context-Docs:*) ok "context: warning carries the same text";; *) bad "context warning text" "$msg";; esac
+mode_deny
+# worktree of the same kind of repo
+WITHIDX=1 mkrepo ck "true"; git -C "$T/ck" worktree add -q "$T/ck-wt" -b feat2 feat; stamp "$T/ck-wt"
+check "context: linked worktree, code-only branch denied" deny "$(push 'git push origin feat2' "$T/ck-wt")"
+# a change under docs/context/ satisfies the rule
+WITHIDX=1 mkrepo cb "true"; mkdir -p "$T/cb/docs/context"; echo n > "$T/cb/docs/context/x.md"
+git -C "$T/cb" add -A; git -C "$T/cb" commit -qm ctx; stamp "$T/cb"
+check "context: code plus a docs/context change allowed" silent "$(push 'git push origin feat' "$T/cb")"
+# trailer opt-out
+WITHIDX=1 mkrepo cc "true"; ctxcommit "$T/cc" $'tweak\n\nContext-Docs: none (config only)'; stamp "$T/cc"
+check "context: Context-Docs trailer allows" silent "$(push 'git push origin feat' "$T/cc")"
+WITHIDX=1 mkrepo cc2 "true"; ctxcommit "$T/cc2" $'tweak\n\ncontext-docs: none (config only)'; stamp "$T/cc2"
+check "context: lowercase trailer key allows" silent "$(push 'git push origin feat' "$T/cc2")"
+WITHIDX=1 mkrepo cd "true"; ctxcommit "$T/cd" $'tweak\n\nContext-Docs:'; stamp "$T/cd"
+check "context: empty trailer value denied" deny "$(push 'git push origin feat' "$T/cd")"
+WITHIDX=1 mkrepo cd2 "true"; ctxcommit "$T/cd2" $'tweak\n\nContext-Docs:   \nother: x'; stamp "$T/cd2"
+check "context: blank trailer value denied" deny "$(push 'git push origin feat' "$T/cd2")"
+WITHIDX=1 mkrepo cd3 "true"; ctxcommit "$T/cd3" $'tweak\n\nsee Context-Docs: none'; stamp "$T/cd3"
+check "context: trailer text not at line start denied" deny "$(push 'git push origin feat' "$T/cd3")"
+# no INDEX.md: unchanged
+mkrepo ne "true"; stamp "$T/ne"
+check "context: no INDEX.md, code-only branch allowed" silent "$(push 'git push origin feat' "$T/ne")"
+# no detected checks, INDEX.md present
+WITHIDX=1 mkrepo cf ""
+check "context: no checks detected, code-only branch denied" deny "$(push 'git push origin feat' "$T/cf")"
+msg="$(reason "$(push 'git push origin feat' "$T/cf")")"
+case "$msg" in *docs/context/*) ok "context: no-checks deny names docs/context/";; *) bad "no-checks deny text" "$msg";; esac
+WITHIDX=1 mkrepo cf2 ""; mkdir -p "$T/cf2/docs/context"; echo n > "$T/cf2/docs/context/x.md"; git -C "$T/cf2" add -A; git -C "$T/cf2" commit -qm ctx
+check "context: no checks detected, with a docs/context change allowed" silent "$(push 'git push origin feat' "$T/cf2")"
+# docs-only branch stays exempt, stamp or not
+WITHIDX=1 mkrepo cg "true"; git -C "$T/cg" reset -q --hard HEAD~1; echo '# d' > "$T/cg/README.md"; git -C "$T/cg" add -A; git -C "$T/cg" commit -qm docs
+check "context: docs-only branch allowed as before" silent "$(push 'git push origin feat' "$T/cg")"
+# no stamp and no doc change: one deny with both reasons
+WITHIDX=1 mkrepo ch "true"
+check "context: no stamp and no doc change denied" deny "$(push 'git push origin feat' "$T/ch")"
+msg="$(reason "$(push 'git push origin feat' "$T/ch")")"
+case "$msg" in *"no passing check record"*docs/context/*Context-Docs:*) ok "context: one message carries both reasons";; *) bad "both reasons" "$msg";; esac
+[ "$(printf '%s' "$(push 'git push origin feat' "$T/ch")" | $gate | wc -l)" = 1 ] && ok "context: both reasons in a single output object" || bad "more than one output"
+# undeterminable base (no remote, no upstream): the context rule is skipped
+git init -q "$T/nb"; mkdir -p "$T/nb/.claude" "$T/nb/docs/context"; echo true > "$T/nb/.claude/git-checks"; echo '# i' > "$T/nb/docs/context/INDEX.md"; echo c > "$T/nb/code.txt"
+git -C "$T/nb" add -A; git -C "$T/nb" commit -qm i; stamp "$T/nb"
+check "context: no base, valid stamp: rule skipped, allowed" silent "$(push 'git push origin main' "$T/nb")"
+git init -q "$T/nb2"; mkdir -p "$T/nb2/.claude" "$T/nb2/docs/context"; echo true > "$T/nb2/.claude/git-checks"; echo '# i' > "$T/nb2/docs/context/INDEX.md"; echo c > "$T/nb2/code.txt"
+git -C "$T/nb2" add -A; git -C "$T/nb2" commit -qm i
+msg="$(reason "$(push 'git push origin main' "$T/nb2")")"
+case "$msg" in *"no passing check record"*) case "$msg" in *docs/context/*) bad "no base: stamp-only message" "$msg";; *) ok "context: no base, no stamp: only the stamp reason";; esac;; *) bad "no base, no stamp" "$msg";; esac
 
 # --- never modifies a repository ---
 before="$(snap)"

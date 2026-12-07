@@ -7,6 +7,10 @@
 # when the repo has no checks, or every change since the base is documentation.
 # Not pushed: --dry-run/-n, --delete/-d, tags-only, a ref that is not the
 # current branch, `gh pr create --repo`.
+# Context docs: when HEAD has docs/context/INDEX.md, a branch that changes code but
+# nothing under docs/context/ is also denied/warned (even with no checks or a valid
+# stamp), unless a commit since the base has a `Context-Docs: <text>` line. Docs-only
+# branches and an undeterminable base are exempt. Both reasons share one message.
 # Unknown directory: when the directory a push or `gh pr create` runs in cannot
 # be established (cd/pushd/-C with a variable or substitution, any --git-dir,
 # --work-tree, GIT_DIR= or GIT_WORK_TREE= on a push, `cd -`, popd, a `bash -c`/

@@ -21,6 +21,13 @@ const RULES: readonly [RegExp, string][] = [
   // Dotted names (`vite.config.ts`, `~/.config`, `agents.dfwsc.config`) are paths, not config access.
   [/\bgit-config\b|\bgit\b[\s\S]*(?:(?<![\w.-])config(?![\w.-])|--config(?:-env)?(?![\w-])|\.git\/config\b)/i, "Git configuration changes are blocked"],
   [/\bgit\b[\s\S]*\b(?:checkout|switch)\b[\s\S]*(?:--force|--discard-changes|-f)(?:\s|$)/i, "Forced branch switching is blocked"],
+  // Combined short flags (`-nm`, `-anm`, `-sn`, `-fu`, `-uf`). No `i` flag on purpose: with it the excluded-letter
+  // classes would also exclude lowercase `s`/`S` and let `-sn` through. Clusters past an argument-taking flag
+  // (`-m`, `-F`, `-C`, `-c`, `-t`, `-S`, `-u` for commit; `-o` for push) are values, not flags, and stay allowed.
+  // Glob policies cannot express "before an argument-taking flag", so clusters beyond the ones enumerated in
+  // global.opencode.json and agents/git-runner.md are caught by this plugin only.
+  [/\bgit\b[\s\S]*\bcommit\b[\s\S]*(?:^|\s)-[^\s\-mFCctSu]*n\S*(?:\s|$)/, "Git hook bypass (combined short flags with -n) is blocked"],
+  [/\bgit\b[\s\S]*\bpush\b[\s\S]*(?:^|\s)-[^\s\-o]*f\S*(?:[=\s]|$)/, "Force push (combined short flags with -f) is blocked"],
 ]
 
 const commandFrom = (input: unknown) => {

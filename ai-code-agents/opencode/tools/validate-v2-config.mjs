@@ -143,6 +143,14 @@ const blocked = [
   "shell:git reset --hard HEAD",
   "shell:git clean -fd",
   "shell:git config core.hooksPath /dev/null",
+  "shell:git commit -nm x",
+  "shell:git commit -an -m x",
+  "shell:git commit -sn -m x",
+  "shell:git push -fu origin b",
+  "shell:git push -uf origin b",
+  "shell:cat .env.example .env",
+  "shell:cat .env .env.example",
+  "shell:cat .env.example",
 ]
 for (const resource of blocked) {
   if (policyEffect(resource) !== "deny") fail(`required hard deny is not covered: ${resource}`)
@@ -155,7 +163,9 @@ const allowed = [
   "shell:git switch -c feature",
   "shell:git branch feature",
   "shell:git commit -m test",
+  'shell:git commit -am "message"',
   "shell:git push origin feature",
+  "shell:git push -u origin feature",
 ]
 for (const resource of allowed) {
   if (policyEffect(resource) === "deny") fail(`ordinary Git command is overblocked: ${resource}`)

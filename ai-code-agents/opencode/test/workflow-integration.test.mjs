@@ -905,6 +905,23 @@ const effect = (permissions, action, resource = "x") =>
 const toolResults = (requests, kind) =>
   requests.filter((request) => request.kind === kind).flatMap((request) => request.toolResults)
 
+test("[runtime] loaded git-runner permissions deny combined short flags that hide a hook skip or a force", { skip: noRuntime }, async () => {
+  const mock = await startMock({})
+  try {
+    const home = isolatedHome(mock.port)
+    const dir = makeRepo("rt-git-runner-flags")
+    const { permissions } = (await debugAgents({ home, cwd: dir, env: profileEnv("mixed") }))["git-runner"]
+    for (const command of ["git commit -nm x", "git commit -n -m x", "git -C d commit -nm x", "git push -uf origin b"]) {
+      assert.equal(effect(permissions, "shell", command), "deny", command)
+    }
+    for (const command of ['git commit -m "message"', "git push -u origin feature"]) {
+      assert.equal(effect(permissions, "shell", command), "allow", command)
+    }
+  } finally {
+    await mock.close()
+  }
+})
+
 const DENIED_REVIEWER_ACTIONS = ["edit", "write", "shell", "subagent", "question", "execute", "webfetch", "websearch", "skill", "external_directory", "browser", "github_create_pull_request"]
 
 test("[runtime] loaded agents: merged reviewer permissions, placeholder, and coordinator allowlists", { skip: noRuntime }, async () => {
@@ -1123,6 +1140,38 @@ test("[runtime] guarded push path: missing, stale, and post-verify config edits 
   const output = await push("matching stamp")
   assert.doesNotMatch(output, /dfwsc-stack verify" first/)
   assert.equal(remoteHead(), git(dir, "rev-parse", "HEAD"), "matching stamp: branch pushed to the local bare remote")
+})
+
+/** One scripted `build` run through the real host; returns every tool result the model saw. */
+async function runShellScript(label, dir, commands) {
+  const mock = await startMock({ other: [...commands.map((command) => ({ tool: "shell", args: { command, workdir: dir } })), { text: "done" }] })
+  try {
+    const home = isolatedHome(mock.port)
+    const result = await opencode(["run", "--standalone", "--auto", "--format", "json", "--agent", "build", "-m", "openai/gpt-5.6-sol", label], { home, cwd: dir })
+    assert.equal(result.status, 0, result.stderr.slice(-2000))
+    return toolResults(mock.requests, "other").join("\n")
+  } finally {
+    await mock.close(label)
+  }
+}
+
+test("[runtime] shell reads that name .env.example next to .env never reach the .env contents", { skip: noRuntime }, async () => {
+  const dir = makeRepo("rt-env-example")
+  writeFileSync(join(dir, ".env"), "SECRET_VALUE=fixture-env-marker\n")
+  writeFileSync(join(dir, ".env.example"), "SECRET_VALUE=\n")
+  const output = await runShellScript("env-example", dir, ["cat .env", "cat .env.example .env", "cat .env.example"])
+  assert.doesNotMatch(output, /fixture-env-marker/, "the .env marker never appears in tool results")
+})
+
+test("[runtime] safety-guard plugin refuses a combined-flag hook skip through the real host", { skip: noRuntime }, async () => {
+  const dir = makeRepo("rt-guard-commit")
+  const head = git(dir, "rev-parse", "HEAD")
+  writeFileSync(join(dir, "src/next.js"), "export {}\n")
+  git(dir, "add", "src/next.js")
+  // -san is caught by the plugin only: the glob policies enumerate -an, -sn, -vn, -qn, so this proves the hook is wired.
+  const output = await runShellScript("guard-commit", dir, ["git commit -nm x", "git commit -san -m x"])
+  assert.equal(git(dir, "rev-parse", "HEAD"), head, `no commit was created; tool results: ${output.slice(0, 600)}`)
+  assert.match(output, /safety-guard/, "the plugin hook refused the command")
 })
 
 // Scripted role handoff through the real host. The coordinator's decisions are the

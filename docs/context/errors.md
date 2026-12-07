@@ -2,6 +2,14 @@
 
 Newest first. Before proposing a fix, search here for the failure's signature; an entry whose Status is not fixed, or with a `Tried and failed` line, changes the theory before another attempt. Entry fields: Signature (optional, the stable searchable part of the message or symptom), Cause, Fix, Tried and failed (optional, what was attempted that did not work and why), Guard (optional, the test, check or hook that now prevents a repeat), Status (optional: open, fixed or worked around; none means fixed), Date.
 
+## Combined short flags passed the OpenCode guard; `.env.example` shell allow (safety-guard plugin, global.opencode.json, git-runner)
+- Signature: `git commit -nm x`, `git commit -anm x`, `git commit -sn -m x`, `git push -fu origin b` and `git push -uf origin b` were not blocked; `cat .env.example .env` was allowed through the `shell:* .env.example*` allow entry that followed the `.env` denies.
+- Cause: the plugin and the glob policies matched `-n` and `-f` only as whole words (or `-f` followed by a space), so a flag inside a cluster slipped by. The `.env.example` allow matched any command that merely mentioned the example file, so it could cover a read of `.env` as well.
+- Fix: two plugin rules without the `i` flag (so `-sn` is not excluded) placed after the existing rules, which keep their verdicts; enumerated deny entries (`-n*` forms and the two-letter clusters `an`, `sn`, `vn`, `qn`, `uf`, `vf`, `qf`) in `global.opencode.json` and `agents/git-runner.md`; the `.env.example` shell allow removed. Shell commands that name `.env.example` (`cat .env.example`, `git add .env.example`) are now denied; the read tool can still read it. Glob policies cannot express "before an argument-taking flag", so clusters beyond the enumerated ones are caught by the plugin only.
+- Guard: `node --test ai-code-agents/opencode/test/safety-guard.test.mjs`; `node ai-code-agents/opencode/tools/validate-v2-config.mjs`; `node --test ai-code-agents/opencode/test/workflow-integration.test.mjs` (with `DFWSC_STACK_DIR` set to a dfwsc-stack checkout).
+- Known leftovers: the same cluster gap on other commands (`checkout -fb`, `branch -Df`, `push -du`, `commit -qC`), abbreviated long options, and the `*git*config *` dotted-path false positive are out of scope. See the commit for what the runtime cases proved about rule ordering and plugin wiring.
+- Date: 2026-12-07
+
 ## Merge gate bypass via indirection (merge-gate.sh)
 - Signature: `merge gate bypass via indirection`: a merge with no typed approval got through through `x=merge; gh pr $x`, a shell alias in gh's config, a redirected `GH_CONFIG_DIR`, `eval "$CMD"`, `find -exec`/`xargs`/`ssh` wrappers, `git -c alias.X`, or an edit of `_gate-common.sh`.
 - Cause: a PreToolUse hook sees only the text of one command line, not what it will execute.

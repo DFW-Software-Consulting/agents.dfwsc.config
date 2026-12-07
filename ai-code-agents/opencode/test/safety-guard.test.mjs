@@ -64,3 +64,41 @@ test("other rules still fire on commands that mention the repository path", () =
   assert.equal(blockedReason("git -C ../agents.dfwsc.config-main commit --no-verify -m x"), "Git hook bypass (--no-verify) is blocked")
   assert.equal(blockedReason("git -c core.hooksPath=/dev/null -C ../agents.dfwsc.config-main commit -m x"), "Changing or overriding core.hooksPath is blocked")
 })
+
+test("combined short flags that hide a hook skip or a force are blocked", () => {
+  for (const command of [
+    "git commit -nm x",
+    "git commit -anm x",
+    "git commit -sn -m x",
+    "git commit -an",
+    "git -C d commit -nm x",
+    "git push -fu origin b",
+    "git push -uf origin b",
+  ]) {
+    assert.notEqual(blockedReason(command), undefined, command)
+  }
+})
+
+test("ordinary commit and push flags are not caught by the combined-flag rules", () => {
+  for (const command of [
+    "git commit -mn x",
+    "git commit -mfoo",
+    "git commit -uno -m x",
+    "git commit -S -m x",
+    'git commit -m "message"',
+    'git commit -am "message"',
+    "git push -u origin b",
+    "git push -o f origin b",
+    "git push -ofoo origin b",
+    "git push --follow-tags",
+    "git push -4 origin b",
+  ]) {
+    assert.equal(blockedReason(command), undefined, command)
+  }
+})
+
+test("existing commit and push blocks keep their verdicts", () => {
+  assert.equal(blockedReason("git commit -n -m x"), "Git hook bypass (commit -n) is blocked")
+  assert.equal(blockedReason("git push -f"), "Force push is blocked")
+  assert.equal(blockedReason("git push --force-with-lease"), "Force push is blocked")
+})

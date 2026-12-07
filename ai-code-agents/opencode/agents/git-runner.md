@@ -288,6 +288,54 @@ permissions:
     resource: "git -C * push *--delete*"
     effect: deny
   - action: "shell"
+    resource: "git commit -n*"
+    effect: deny
+  - action: "shell"
+    resource: "git commit * -n*"
+    effect: deny
+  - action: "shell"
+    resource: "git -C * commit -n*"
+    effect: deny
+  - action: "shell"
+    resource: "git -C * commit * -n*"
+    effect: deny
+  - action: "shell"
+    resource: "git commit -an*"
+    effect: deny
+  - action: "shell"
+    resource: "git commit * -an*"
+    effect: deny
+  - action: "shell"
+    resource: "git -C * commit -an*"
+    effect: deny
+  - action: "shell"
+    resource: "git -C * commit * -an*"
+    effect: deny
+  - action: "shell"
+    resource: "git commit -sn*"
+    effect: deny
+  - action: "shell"
+    resource: "git commit * -sn*"
+    effect: deny
+  - action: "shell"
+    resource: "git -C * commit -sn*"
+    effect: deny
+  - action: "shell"
+    resource: "git -C * commit * -sn*"
+    effect: deny
+  - action: "shell"
+    resource: "git push -uf*"
+    effect: deny
+  - action: "shell"
+    resource: "git push* -uf*"
+    effect: deny
+  - action: "shell"
+    resource: "git -C * push -uf*"
+    effect: deny
+  - action: "shell"
+    resource: "git -C * push * -uf*"
+    effect: deny
+  - action: "shell"
     resource: "git -C * *--no-verify*"
     effect: deny
   - action: "shell"

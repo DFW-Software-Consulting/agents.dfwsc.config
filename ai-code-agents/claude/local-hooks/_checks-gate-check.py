@@ -108,6 +108,18 @@ def branch_base(d, remote):
     return None
 
 
+def lazy_base(d, remote):
+    """-> a function returning branch_base(d, remote), looked up on the first
+    call only, so a judgement that never needs the base never pays for it."""
+    cache = []
+
+    def get():
+        if not cache:
+            cache.append(branch_base(d, remote))
+        return cache[0]
+    return get
+
+
 def git_lossy(d, *a):
     """Like gg.git (same time budget, None on any failure) but decodes output
     leniently, so bytes that are not UTF-8 (a commit message, a file name) cannot
@@ -134,10 +146,10 @@ def branch_paths(d, base):
     return [p for p in out.split("\0") if p]
 
 
-def docs_only(d, base):
+def docs_only(d, get_base):
     """True when every path on the branch (since its base) is a doc. With no
     base the change is not treated as docs-only and a stamp is required."""
-    paths = branch_paths(d, base)
+    paths = branch_paths(d, get_base())
     if not paths:
         return False
     return all(DOC_PATTERN.search(p) for p in paths)
@@ -147,7 +159,7 @@ CONTEXT_INDEX = "docs/context/INDEX.md"
 CONTEXT_TRAILER = re.compile(r"^context-docs:[ \t]*\S", re.IGNORECASE | re.MULTILINE)
 
 
-def context_message(d, base):
+def context_message(d, get_base):
     """Message when the repo keeps context docs (docs/context/INDEX.md in the HEAD
     tree) and the branch changes code but nothing under docs/context/ and no
     commit on it has a `Context-Docs: <text>` line; else None. Skipped (None)
@@ -155,6 +167,7 @@ def context_message(d, base):
     branch is docs-only: a fault here never denies."""
     if gg.git(d, "cat-file", "-t", f"HEAD:{CONTEXT_INDEX}") != "blob":
         return None
+    base = get_base()
     paths = branch_paths(d, base)
     if not paths:
         return None
@@ -171,19 +184,19 @@ def context_message(d, base):
             "(run-checks.sh) again before pushing.")
 
 
-def stamp_message(d, base, info):
+def stamp_message(d, get_base, info):
     """-> message or None: the check-record requirement for the HEAD of d."""
     short = info["head"][:10]
     if info["detected"] is None:
         # Checks are configured but broken: not the same as "no checks".
-        if docs_only(d, base):
+        if docs_only(d, get_base):
             return None
         return (f"checks-gate: the check configuration could not be read ({info['detect_error']}), "
                 f"so there is no passing check record for {short}. Run git-verify "
                 f"(run-checks.sh) to see the details.")
     if not info["detected"] or info["valid"]:
         return None  # no checks in this repo, or a valid stamp
-    if docs_only(d, base):
+    if docs_only(d, get_base):
         return None
     return (f"checks-gate: there is no passing check record for {short}. Run git-verify "
             f"(run-checks.sh) on this commit, then retry. Detected checks: "
@@ -196,8 +209,8 @@ def judge(d, remote):
     info = gg.stamp_info(d)
     if not info:
         return None  # repository or HEAD unreadable
-    base = branch_base(d, remote)  # once: the paths, the docs-only test and the log share it
-    parts = [m for m in (stamp_message(d, base, info), context_message(d, base)) if m]
+    get_base = lazy_base(d, remote)  # looked up on first need, once: paths, docs-only test and log share it
+    parts = [m for m in (stamp_message(d, get_base, info), context_message(d, get_base)) if m]
     if not parts:
         return None
     return " ".join(m.replace("checks-gate: ", "", 1) if i else m for i, m in enumerate(parts))

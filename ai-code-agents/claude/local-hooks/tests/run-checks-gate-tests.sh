@@ -471,6 +471,7 @@ badmsg() {
 }
 # (i) a commit message that is not valid UTF-8 must not turn an allow into a deny
 WITHIDX=1 mkrepo cu "true"; badmsg "$T/cu"; stamp "$T/cu"
+# Passes with and without the lossy-decoding fix: it guards that lossy decoding does not skip the rule. The revert-sensitive case is the one pinned to LC_ALL=C.UTF-8 below.
 check "context: non-UTF-8 message without a trailer is read and judged (deny)" deny "$(push 'git push origin feat' "$T/cu")"
 WITHIDX=1 mkrepo cu2 "true"; badmsg "$T/cu2"
 [ "$(git -C "$T/cu2" log --format=%B | LC_ALL=C grep -c $'\xe9')" = 1 ] && ok "fixture: the log really holds a non-UTF-8 byte" || bad "fixture: no non-UTF-8 byte in the log"
@@ -510,6 +511,21 @@ echo true > "$T/up2/.claude/git-checks"; echo '# i' > "$T/up2/docs/context/INDEX
 git -C "$T/up2" add -A; git -C "$T/up2" commit -qm init; git -C "$T/up2" remote add origin "$T/up2.git"; git -C "$T/up2" push -q origin dev
 git -C "$T/up2" checkout -q -b feat; git -C "$T/up2" push -q -u origin feat; echo b > "$T/up2/code.txt"; git -C "$T/up2" add -A; git -C "$T/up2" commit -qm code; stamp "$T/up2"
 check "context: upstream fallback base, code-only denied" deny "$(push 'git push' "$T/up2")"
+
+# --- call cost: the branch base is looked up only when something needs it ---
+printf '#!/bin/sh\necho "$*" >> "$REC"\nexec %s "$@"\n' "$realgit" > "$T/stubbin/git"; chmod +x "$T/stubbin/git"
+# recorded NAME REPO EXPECT: run the gate on a push in REPO with a recording git; sets $rec to the log
+recorded() {
+  rec="$T/rec.$1"; : > "$rec"
+  REC="$rec" PATH="$T/stubbin:$PATH" check "$1" "$3" "$(push 'git push origin feat' "$2")"
+}
+mb() { grep -c 'merge-base' "$rec" || true; }
+recorded "cost: no INDEX.md, valid record: allowed" "$T/ne" silent
+[ "$(mb)" = 0 ] && ! grep -q 'refs/remotes' "$rec" && ok "cost: no INDEX.md, valid record: no merge-base or default-branch lookup" || bad "cost: base looked up needlessly" "$(cat "$rec" | tr '\n' ';')"
+recorded "cost: INDEX.md, valid record, code-only: denied" "$T/ca" deny
+[ "$(mb)" = 1 ] && ok "cost: INDEX.md, valid record: merge-base once" || bad "cost: merge-base count" "$(mb)"
+recorded "cost: INDEX.md, no record, code-only: denied" "$T/ch" deny
+[ "$(mb)" = 1 ] && ok "cost: INDEX.md, no record: merge-base once (shared)" || bad "cost: merge-base count" "$(mb)"
 
 # --- never modifies a repository ---
 before="$(snap)"

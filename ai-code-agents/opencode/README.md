@@ -25,8 +25,15 @@ ln -sfn ~/dfwsc/agents.dfwsc.config/ai-code-agents/opencode/agents ~/.config/ope
 ln -sfn ~/dfwsc/agents.dfwsc.config/ai-code-agents/opencode/commands ~/.config/opencode/commands
 ln -sfn ~/dfwsc/agents.dfwsc.config/ai-code-agents/opencode/skills ~/.config/opencode/skills
 
+# Local V2 plugins (auto-loaded from this directory): safety-guard, mixed-model-guard,
+# free-mode, and dfwsc-reviewer-route. Without this link none of them load.
+ln -sfn ~/dfwsc/agents.dfwsc.config/ai-code-agents/opencode/plugins ~/.config/opencode/plugins
+
 # Read-only DB wrapper for working mode
 ln -sf ~/dfwsc/agents.dfwsc.config/ai-code-agents/opencode/tools/db-readonly.mjs ~/.config/opencode/tools/db-readonly.mjs
+
+# Read-only DFWSC workflow preflight used by the orchestrators
+ln -sf ~/dfwsc/agents.dfwsc.config/ai-code-agents/opencode/tools/dfwsc-workflow-state.mjs ~/.config/opencode/tools/dfwsc-workflow-state.mjs
 npm install --prefix ~/.config/opencode better-sqlite3 pg mysql2 mssql
 ```
 
@@ -96,6 +103,52 @@ remaining non-allowed model request from a child session.
 
 `tools/model-profile.sh` contains the complete per-agent assignments and allows
 environment-variable overrides for individual tiers.
+
+## DFWSC projects
+
+Both orchestrators select a workflow before implementation, review, verification,
+or Git work by having `check` run the read-only preflight:
+
+```bash
+node ~/.config/opencode/tools/dfwsc-workflow-state.mjs --cwd <repo> --operation deliver|review|ship [--cli <path>]
+```
+
+It prints JSON with `state` (`generic`, `dfwsc`, or `blocked`), `reasons`,
+`effectiveRoot`, and per-operation `capabilities`, and exits 3 when blocked. Config
+is resolved like the stack's hooks: git toplevel, then the main worktree root, then
+the directory. No DFWSC files means `generic` (the existing workflow, unchanged).
+Malformed config, orphaned or modified installation files, a reviewer that is not
+default-deny read-only, an unhealthy `dfwsc-stack doctor`, an incompatible reviewer
+route, or (for `ship`) no preinstalled `dfwsc-stack` CLI means `blocked`: report it,
+never fall back to the generic flow. Git is run with inherited `GIT_*` variables
+removed; if git cannot run where a repository or DFWSC files exist above the cwd, the
+result is `blocked` (`git-unavailable`). Every loaded copy of the reviewer, skills, and
+plugin between the cwd and the worktree root must match the install manifest, and no
+project config may redefine `dfwsc-reviewer`.
+
+The preflight writes nothing, but it does execute the CLI's `doctor`, so the CLI must
+be trusted: `--cli` or `DFWSC_STACK_CLI` must be absolute, only absolute `PATH`
+entries are searched, and a CLI whose real path lies inside the inspected project is
+refused (`cli-untrusted`). A separate stack checkout or global install is allowed. The
+CLI is never installed.
+
+In a `dfwsc` project the DFWSC skills own delivery, review, verification, and
+shipping. Implementation workers change code, `check` runs verification and
+`dfwsc-stack verify` (the only command that writes the stamp), the coordinator
+invokes the project's `dfwsc-reviewer` directly, and `git-runner` performs only the
+authorized Git/PR steps. The generic `git-workflow` defers to DFWSC before its own
+phases.
+
+Reviewer routing is personal, never in the portable stack templates.
+`tools/model-profile.sh` binds `dfwsc-reviewer` to `claude-agent/sonnet` in the
+mixed and Claude profiles. In the Codex and Go profiles, and in mixed free mode, the
+route is reported as blocked (`OPENCODE_DFWSC_REVIEWER_ROUTE`), the reviewer is bound
+to an unroutable placeholder model, and `plugins/dfwsc-reviewer-route` refuses the
+reviewer call. The plugin also drops every per-call reviewer model override (there is
+no approved fallback route) and, in plain `opencode` without a launcher profile, pins
+the reviewer to `claude-agent/sonnet` explicitly. The `dfwsc-reviewer` entries in `global.opencode.json` and
+`opencode.json` are deny-all placeholders that carry the model binding; a project's
+own reviewer file supplies the real prompt and permissions.
 
 ## Agents
 

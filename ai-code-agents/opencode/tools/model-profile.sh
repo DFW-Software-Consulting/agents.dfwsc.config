@@ -93,7 +93,7 @@ check_mixed_subagent_bindings() {
         printf '%s\n' "${agent_name%.md}"
       fi
     done
-    jq -r '.agent // {} | to_entries[] | select(.value.mode == "subagent") | .key' \
+    jq -r '.agents // {} | to_entries[] | select(.value.mode == "subagent") | .key' \
       "$CONFIG_DIR/global.opencode.json" "$CONFIG_DIR/opencode.json"
   )"
   invalid=0
@@ -109,7 +109,7 @@ check_mixed_subagent_bindings() {
     fi
 
     for config_file in global.opencode.json opencode.json; do
-      binding="$(jq -r --arg name "$agent_name" '.agent[$name].model // empty' "$CONFIG_DIR/$config_file")"
+      binding="$(jq -r --arg name "$agent_name" '.agents[$name].model // empty' "$CONFIG_DIR/$config_file")"
       case "$binding" in
         '{env:'*'}')
           variable_name="${binding#\{env:}"
@@ -279,7 +279,116 @@ esac
 
 OPENCODE_MODEL_PROFILE="$PROFILE"
 
+# DFWSC projects install their own `dfwsc-reviewer` subagent without a model. Bind it
+# explicitly so it never inherits the primary model. The approved route is Claude
+# Sonnet; provider-only profiles without Claude, and free mode, report the route as
+# blocked (enforced by plugins/dfwsc-reviewer-route and tools/dfwsc-workflow-state.mjs)
+# and bind an unroutable model so a call fails closed instead of crossing providers.
+OPENCODE_DFWSC_REVIEWER_BLOCKED_MODEL="dfwsc-blocked/reviewer-route-unavailable"
+case "$PROFILE" in
+  mixed|claude)
+    OPENCODE_DFWSC_REVIEWER_MODEL="claude-agent/sonnet"
+    OPENCODE_DFWSC_REVIEWER_ROUTE="ok"
+    ;;
+  *)
+    OPENCODE_DFWSC_REVIEWER_MODEL=""
+    OPENCODE_DFWSC_REVIEWER_ROUTE="blocked:the $PROFILE profile has no approved dfwsc-reviewer route (claude-agent/sonnet is outside this provider-only profile)"
+    ;;
+esac
+if [ "$PROFILE" = "mixed" ] && [ "${OPENCODE_FREE:-}" = "1" ]; then
+  OPENCODE_DFWSC_REVIEWER_ROUTE="blocked:free mode replaces subagent models; the approved dfwsc-reviewer route (claude-agent/sonnet) is incompatible"
+fi
+OPENCODE_DFWSC_REVIEWER_BINDING="${OPENCODE_DFWSC_REVIEWER_MODEL:-$OPENCODE_DFWSC_REVIEWER_BLOCKED_MODEL}"
+
+model_ref() {
+  if [ -n "$2" ]; then
+    printf '%s#%s\n' "$1" "$2"
+  else
+    printf '%s\n' "$1"
+  fi
+}
+
+OPENCODE_PRIMARY_MODEL_REF="$(model_ref "$OPENCODE_PRIMARY_MODEL" "$OPENCODE_PRIMARY_VARIANT")"
+OPENCODE_PLAN_MODEL_REF="$(model_ref "$OPENCODE_PLAN_MODEL" "$OPENCODE_PLAN_VARIANT")"
+OPENCODE_FAST_MODEL_REF="$(model_ref "$OPENCODE_FAST_MODEL" "$OPENCODE_FAST_VARIANT")"
+OPENCODE_LOCATOR_MODEL_REF="$(model_ref "$OPENCODE_LOCATOR_MODEL" "$OPENCODE_LOCATOR_VARIANT")"
+OPENCODE_GENERAL_MODEL_REF="$(model_ref "$OPENCODE_GENERAL_MODEL" "$OPENCODE_GENERAL_VARIANT")"
+OPENCODE_ANALYZER_MODEL_REF="$(model_ref "$OPENCODE_ANALYZER_MODEL" "$OPENCODE_ANALYZER_VARIANT")"
+OPENCODE_CONTEXT_MODEL_REF="$(model_ref "$OPENCODE_CONTEXT_MODEL" "$OPENCODE_CONTEXT_VARIANT")"
+OPENCODE_SNIFFER_MODEL_REF="$(model_ref "$OPENCODE_SNIFFER_MODEL" "$OPENCODE_SNIFFER_VARIANT")"
+OPENCODE_FRONTEND_MODEL_REF="$(model_ref "$OPENCODE_FRONTEND_MODEL" "$OPENCODE_FRONTEND_VARIANT")"
+OPENCODE_MOBILE_MODEL_REF="$(model_ref "$OPENCODE_MOBILE_MODEL" "$OPENCODE_MOBILE_VARIANT")"
+OPENCODE_BACKEND_MODEL_REF="$(model_ref "$OPENCODE_BACKEND_MODEL" "$OPENCODE_BACKEND_VARIANT")"
+OPENCODE_CLOUD_MODEL_REF="$(model_ref "$OPENCODE_CLOUD_MODEL" "$OPENCODE_CLOUD_VARIANT")"
+OPENCODE_DB_MODEL_REF="$(model_ref "$OPENCODE_DB_MODEL" "$OPENCODE_DB_VARIANT")"
+OPENCODE_DEPLOY_MODEL_REF="$(model_ref "$OPENCODE_DEPLOY_MODEL" "$OPENCODE_DEPLOY_VARIANT")"
+OPENCODE_DEVOPS_MODEL_REF="$(model_ref "$OPENCODE_DEVOPS_MODEL" "$OPENCODE_DEVOPS_VARIANT")"
+OPENCODE_PERF_MODEL_REF="$(model_ref "$OPENCODE_PERF_MODEL" "$OPENCODE_PERF_VARIANT")"
+OPENCODE_TEST_AUTOMATOR_MODEL_REF="$(model_ref "$OPENCODE_TEST_AUTOMATOR_MODEL" "$OPENCODE_TEST_AUTOMATOR_VARIANT")"
+OPENCODE_EXECUTOR_MODEL_REF="$(model_ref "$OPENCODE_EXECUTOR_MODEL" "$OPENCODE_EXECUTOR_VARIANT")"
+OPENCODE_EXPLORE_MODEL_REF="$(model_ref "$OPENCODE_EXPLORE_MODEL" "$OPENCODE_EXPLORE_VARIANT")"
+OPENCODE_SPEC_REVIEWER_MODEL_REF="$(model_ref "$OPENCODE_SPEC_REVIEWER_MODEL" "$OPENCODE_SPEC_REVIEWER_VARIANT")"
+
+OPENCODE_CONFIG_CONTENT="$(
+  jq -cn \
+    --arg defaultAgent "$OPENCODE_DEFAULT_AGENT" \
+    --arg primary "$OPENCODE_PRIMARY_MODEL_REF" \
+    --arg plan "$OPENCODE_PLAN_MODEL_REF" \
+    --arg fast "$OPENCODE_FAST_MODEL_REF" \
+    --arg locator "$OPENCODE_LOCATOR_MODEL_REF" \
+    --arg general "$OPENCODE_GENERAL_MODEL_REF" \
+    --arg analyzer "$OPENCODE_ANALYZER_MODEL_REF" \
+    --arg context "$OPENCODE_CONTEXT_MODEL_REF" \
+    --arg sniffer "$OPENCODE_SNIFFER_MODEL_REF" \
+    --arg frontend "$OPENCODE_FRONTEND_MODEL_REF" \
+    --arg mobile "$OPENCODE_MOBILE_MODEL_REF" \
+    --arg backend "$OPENCODE_BACKEND_MODEL_REF" \
+    --arg cloud "$OPENCODE_CLOUD_MODEL_REF" \
+    --arg db "$OPENCODE_DB_MODEL_REF" \
+    --arg deploy "$OPENCODE_DEPLOY_MODEL_REF" \
+    --arg devops "$OPENCODE_DEVOPS_MODEL_REF" \
+    --arg perf "$OPENCODE_PERF_MODEL_REF" \
+    --arg testAutomator "$OPENCODE_TEST_AUTOMATOR_MODEL_REF" \
+    --arg executor "$OPENCODE_EXECUTOR_MODEL_REF" \
+    --arg explore "$OPENCODE_EXPLORE_MODEL_REF" \
+    --arg specReviewer "$OPENCODE_SPEC_REVIEWER_MODEL_REF" \
+    --arg dfwscReviewer "$OPENCODE_DFWSC_REVIEWER_BINDING" \
+    '{
+      default_agent: $defaultAgent,
+      model: $primary,
+      agents: {
+        build: {model: $primary},
+        plan: {model: $plan},
+        title: {model: $fast},
+        "git-runner": {model: $locator},
+        "sql-runner": {model: $locator},
+        check: {model: $fast},
+        "codebase-locator": {model: $locator},
+        "codebase-analyzer": {model: $analyzer},
+        "context-synthesis": {model: $context},
+        "antipattern-sniffer": {model: $sniffer},
+        "frontend-developer": {model: $frontend},
+        "mobile-developer": {model: $mobile},
+        "backend-architect": {model: $backend},
+        "backend-fix-workunit": {model: $backend},
+        "frontend-fix-workunit": {model: $frontend},
+        "cloud-architect": {model: $cloud},
+        "database-optimizer": {model: $db},
+        "deployment-engineer": {model: $deploy},
+        "devops-troubleshooter": {model: $devops},
+        "performance-engineer": {model: $perf},
+        "test-automator": {model: $testAutomator},
+        executor: {model: $executor},
+        general: {model: $general},
+        explore: {model: $explore},
+        "spec-reviewer": {model: $specReviewer},
+        "dfwsc-reviewer": {model: $dfwscReviewer}
+      }
+    }'
+)"
+
 export OPENCODE_MODEL_PROFILE
+export OPENCODE_CONFIG_CONTENT
 export OPENCODE_PRIMARY_MODEL OPENCODE_PRIMARY_VARIANT
 export OPENCODE_DEFAULT_AGENT
 export OPENCODE_PLAN_MODEL OPENCODE_PLAN_VARIANT OPENCODE_SMALL_MODEL
@@ -301,6 +410,7 @@ export OPENCODE_TEST_AUTOMATOR_MODEL OPENCODE_TEST_AUTOMATOR_VARIANT
 export OPENCODE_EXECUTOR_MODEL OPENCODE_EXECUTOR_VARIANT
 export OPENCODE_EXPLORE_MODEL OPENCODE_EXPLORE_VARIANT
 export OPENCODE_SPEC_REVIEWER_MODEL OPENCODE_SPEC_REVIEWER_VARIANT
+export OPENCODE_DFWSC_REVIEWER_MODEL OPENCODE_DFWSC_REVIEWER_ROUTE
 
 # Provider-only profiles ignore the separate legacy free-mode override.
 if [ "$PROFILE" = "mixed" ]; then
@@ -310,7 +420,7 @@ else
 fi
 
 if [ "${1:-}" = "--print-env" ]; then
-  env | LC_ALL=C sort | grep '^OPENCODE_\(MODEL_PROFILE\|DEFAULT_AGENT\|PRIMARY\|PLAN\|SMALL\|FAST\|LOCATOR\|GENERAL\|ANALYZER\|CONTEXT\|SNIFFER\|FRONTEND\|MOBILE\|BACKEND\|CLOUD\|DB\|DEPLOY\|DEVOPS\|PERF\|TEST_AUTOMATOR\|EXECUTOR\|EXPLORE\|SPEC_REVIEWER\|MAX_CONCURRENT\|FREE\)'
+  env | LC_ALL=C sort | grep '^OPENCODE_\(MODEL_PROFILE\|DEFAULT_AGENT\|PRIMARY\|PLAN\|SMALL\|FAST\|LOCATOR\|GENERAL\|ANALYZER\|CONTEXT\|SNIFFER\|FRONTEND\|MOBILE\|BACKEND\|CLOUD\|DB\|DEPLOY\|DEVOPS\|PERF\|TEST_AUTOMATOR\|EXECUTOR\|EXPLORE\|SPEC_REVIEWER\|DFWSC_REVIEWER\|MAX_CONCURRENT\|FREE\)'
   exit 0
 fi
 

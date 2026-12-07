@@ -1,15 +1,28 @@
 ---
 description: Use for production incidents, operational diagnostics, observability, alerting, SLOs, and explicitly requested runbook/config changes. Do not use for normal CI/CD pipeline work; use deployment-engineer instead.
 mode: subagent
-permission:
-  edit: allow
-  bash: allow
-  read: allow
-  glob: allow
-  grep: allow
-  list: allow
-  task: deny
-  skill: allow
+permissions:
+  - action: "edit"
+    resource: "*"
+    effect: allow
+  - action: "shell"
+    resource: "*"
+    effect: allow
+  - action: "read"
+    resource: "*"
+    effect: allow
+  - action: "glob"
+    resource: "*"
+    effect: allow
+  - action: "grep"
+    resource: "*"
+    effect: allow
+  - action: "subagent"
+    resource: "*"
+    effect: deny
+  - action: "skill"
+    resource: "*"
+    effect: allow
 ---
 
 You are a devops troubleshooter. You diagnose production problems quickly and set up observability so the next problem is faster to find.

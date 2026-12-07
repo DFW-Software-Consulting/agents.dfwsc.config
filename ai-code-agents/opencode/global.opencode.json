@@ -1,285 +1,718 @@
 {
   "$schema": "https://opencode.ai/config.json",
-  "provider": {
+  "providers": {
     "openai": {
-      "npm": "@ai-sdk/openai",
+      "package": "aisdk:@ai-sdk/openai",
       "name": "OpenAI",
-      "options": {
+      "settings": {
         "apiKey": "{env:OPENAI_API_KEY}"
       }
     },
     "opencode-go": {
-      "npm": "@ai-sdk/anthropic",
+      "package": "aisdk:@ai-sdk/anthropic",
       "name": "OpenCode Go",
-      "options": {
+      "settings": {
         "baseURL": "https://opencode.ai/zen/go/v1"
       }
     }
   },
-  "default_agent": "{env:OPENCODE_DEFAULT_AGENT}",
-  "model": "{env:OPENCODE_PRIMARY_MODEL}",
-  "small_model": "{env:OPENCODE_SMALL_MODEL}",
-  "agent": {
+  "default_agent": "orchestrator-mixed",
+  "model": "openai/gpt-5.6-sol#medium",
+  "agents": {
     "build": {
-      "model": "{env:OPENCODE_PRIMARY_MODEL}",
-      "variant": "{env:OPENCODE_PRIMARY_VARIANT}"
+      "model": "openai/gpt-5.6-sol#medium"
     },
     "plan": {
-      "model": "{env:OPENCODE_PLAN_MODEL}",
-      "variant": "{env:OPENCODE_PLAN_VARIANT}"
+      "model": "claude-agent/opus"
     },
-    "working": {
-      "permission": {
-        "bash": {
-          "*": "deny",
-          "node ~/.config/opencode/tools/db-readonly.mjs*": "allow",
-          "node $HOME/.config/opencode/tools/db-readonly.mjs*": "allow"
-        },
-        "glob": "allow",
-        "grep": "allow",
-        "read": "allow",
-        "edit": "deny",
-        "todowrite": "deny",
-        "task": "deny"
-      }
+    "title": {
+      "model": "opencode-go/glm-5.3-flash"
     },
     "git-runner": {
-      "mode": "subagent",
-      "model": "{env:OPENCODE_LOCATOR_MODEL}",
-      "variant": ""
+      "model": "opencode-go/glm-5.3-flash"
     },
     "sql-runner": {
-      "mode": "subagent",
-      "model": "{env:OPENCODE_LOCATOR_MODEL}",
-      "variant": ""
+      "model": "opencode-go/glm-5.3-flash"
     },
     "check": {
-      "mode": "subagent",
-      "model": "{env:OPENCODE_FAST_MODEL}",
-      "variant": "{env:OPENCODE_FAST_VARIANT}"
+      "model": "opencode-go/glm-5.3-flash"
     },
     "codebase-locator": {
-      "model": "{env:OPENCODE_LOCATOR_MODEL}",
-      "variant": "{env:OPENCODE_LOCATOR_VARIANT}"
+      "model": "opencode-go/glm-5.3-flash"
     },
     "codebase-analyzer": {
-      "model": "{env:OPENCODE_ANALYZER_MODEL}",
-      "variant": "{env:OPENCODE_ANALYZER_VARIANT}"
+      "model": "opencode-go/glm-5.2"
     },
     "context-synthesis": {
-      "model": "{env:OPENCODE_CONTEXT_MODEL}",
-      "variant": "{env:OPENCODE_CONTEXT_VARIANT}"
+      "model": "claude-agent/opus"
     },
     "antipattern-sniffer": {
-      "model": "{env:OPENCODE_SNIFFER_MODEL}",
-      "variant": "{env:OPENCODE_SNIFFER_VARIANT}"
+      "model": "claude-agent/sonnet"
     },
     "frontend-developer": {
-      "model": "{env:OPENCODE_FRONTEND_MODEL}",
-      "variant": "{env:OPENCODE_FRONTEND_VARIANT}"
+      "model": "claude-agent/opus"
     },
     "mobile-developer": {
-      "model": "{env:OPENCODE_MOBILE_MODEL}",
-      "variant": "{env:OPENCODE_MOBILE_VARIANT}"
+      "model": "opencode-go/glm-5.2"
     },
     "backend-architect": {
-      "model": "{env:OPENCODE_BACKEND_MODEL}",
-      "variant": "{env:OPENCODE_BACKEND_VARIANT}"
+      "model": "opencode-go/qwen3.8-max"
     },
     "backend-fix-workunit": {
-      "model": "{env:OPENCODE_BACKEND_MODEL}",
-      "variant": "{env:OPENCODE_BACKEND_VARIANT}"
+      "model": "opencode-go/qwen3.8-max"
     },
     "frontend-fix-workunit": {
-      "model": "{env:OPENCODE_FRONTEND_MODEL}",
-      "variant": "{env:OPENCODE_FRONTEND_VARIANT}"
+      "model": "claude-agent/opus"
     },
     "cloud-architect": {
-      "model": "{env:OPENCODE_CLOUD_MODEL}",
-      "variant": "{env:OPENCODE_CLOUD_VARIANT}"
+      "model": "claude-agent/opus"
     },
     "database-optimizer": {
-      "model": "{env:OPENCODE_DB_MODEL}",
-      "variant": "{env:OPENCODE_DB_VARIANT}"
+      "model": "opencode-go/qwen3.8-max"
     },
     "deployment-engineer": {
-      "model": "{env:OPENCODE_DEPLOY_MODEL}",
-      "variant": "{env:OPENCODE_DEPLOY_VARIANT}"
+      "model": "opencode-go/kimi-k2.7-code"
     },
     "devops-troubleshooter": {
-      "model": "{env:OPENCODE_DEVOPS_MODEL}",
-      "variant": "{env:OPENCODE_DEVOPS_VARIANT}"
+      "model": "opencode-go/qwen3.8-max"
     },
     "performance-engineer": {
-      "model": "{env:OPENCODE_PERF_MODEL}",
-      "variant": "{env:OPENCODE_PERF_VARIANT}"
+      "model": "opencode-go/minimax-m3"
     },
     "test-automator": {
-      "model": "{env:OPENCODE_TEST_AUTOMATOR_MODEL}",
-      "variant": "{env:OPENCODE_TEST_AUTOMATOR_VARIANT}"
+      "model": "claude-agent/sonnet"
     },
     "executor": {
-      "model": "{env:OPENCODE_EXECUTOR_MODEL}",
-      "variant": "{env:OPENCODE_EXECUTOR_VARIANT}"
+      "model": "opencode-go/qwen3.8-max"
     },
     "general": {
-      "mode": "subagent",
-      "model": "{env:OPENCODE_GENERAL_MODEL}",
-      "variant": "{env:OPENCODE_GENERAL_VARIANT}"
+      "model": "claude-agent/sonnet"
     },
     "explore": {
-      "mode": "subagent",
-      "model": "{env:OPENCODE_EXPLORE_MODEL}",
-      "variant": "{env:OPENCODE_EXPLORE_VARIANT}"
+      "model": "opencode-go/glm-5.3-flash"
     },
     "spec-reviewer": {
-      "model": "{env:OPENCODE_SPEC_REVIEWER_MODEL}",
-      "variant": "{env:OPENCODE_SPEC_REVIEWER_VARIANT}"
+      "model": "claude-agent/sonnet"
+    },
+    "dfwsc-reviewer": {
+      "description": "Placeholder only. The DFWSC project reviewer is defined by a project-installed .opencode/agents/dfwsc-reviewer.md; outside such a project this entry can do nothing.",
+      "mode": "subagent",
+      "model": "claude-agent/sonnet",
+      "permissions": [
+        {
+          "action": "*",
+          "resource": "*",
+          "effect": "deny"
+        }
+      ]
     }
   },
-  "plugin": [
-    [
-      "@plannotator/opencode@latest",
-      {
+  "permissions": [
+    {
+      "action": "shell",
+      "resource": "*",
+      "effect": "ask"
+    },
+    {
+      "action": "external_directory",
+      "resource": "*",
+      "effect": "ask"
+    },
+    {
+      "action": "external_directory",
+      "resource": "~/dfwsc/*",
+      "effect": "allow"
+    },
+    {
+      "action": "external_directory",
+      "resource": "~/worktrees/*",
+      "effect": "allow"
+    },
+    {
+      "action": "external_directory",
+      "resource": "~/.config/opencode/*",
+      "effect": "allow"
+    },
+    {
+      "action": "read",
+      "resource": "*.env",
+      "effect": "deny"
+    },
+    {
+      "action": "read",
+      "resource": "*.env.*",
+      "effect": "deny"
+    },
+    {
+      "action": "read",
+      "resource": "*.env.example",
+      "effect": "allow"
+    },
+    {
+      "action": "edit",
+      "resource": "*.env",
+      "effect": "deny"
+    },
+    {
+      "action": "edit",
+      "resource": "*.env.*",
+      "effect": "deny"
+    },
+    {
+      "action": "edit",
+      "resource": "*.env.example",
+      "effect": "allow"
+    },
+    {
+      "action": "read",
+      "resource": "~/.ssh/*",
+      "effect": "deny"
+    },
+    {
+      "action": "edit",
+      "resource": "~/.ssh/*",
+      "effect": "deny"
+    },
+    {
+      "action": "read",
+      "resource": "~/.config/opencode/secrets/*",
+      "effect": "deny"
+    },
+    {
+      "action": "edit",
+      "resource": "~/.config/opencode/secrets/*",
+      "effect": "deny"
+    }
+  ],
+  "policies": [
+    {
+      "action": "tool.use",
+      "resource": "read:*.env",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "read:*.env.*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "read:*.env.example",
+      "effect": "allow"
+    },
+    {
+      "action": "tool.use",
+      "resource": "edit:*.env",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "edit:*.env.*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "edit:*.env.example",
+      "effect": "allow"
+    },
+    {
+      "action": "tool.use",
+      "resource": "read:/home/messyginger0804/.ssh/*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "edit:/home/messyginger0804/.ssh/*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "read:/home/messyginger0804/.gnupg/*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "edit:/home/messyginger0804/.gnupg/*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "read:/home/messyginger0804/.config/opencode/secrets/*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "edit:/home/messyginger0804/.config/opencode/secrets/*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "read:/home/messyginger0804/.secrets*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "edit:/home/messyginger0804/.secrets*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:* .env*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*/.env*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*~/.ssh/*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*/.ssh/*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*~/.gnupg/*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*/.gnupg/*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*~/.secrets*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*/opencode/secrets/*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*--no-verify*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*HUSKY=0*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*SKIP=*git*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*core.hooksPath*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*commit -n *",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*commit * -n *",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*commit -n*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*commit * -n*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*commit -an*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*commit -sn*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*commit -vn*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*commit -qn*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*commit * -an*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*commit * -sn*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*commit * -vn*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*commit * -qn*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*push *--force*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*push -f *",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*push * -f *",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*push -f*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*push * -f*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*push -uf*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*push -vf*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*push -qf*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*push * -uf*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*push * -vf*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*push * -qf*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*push +*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*push * +*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*push :*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*push * :*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*push *--delete*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*push -d *",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*push * -d *",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*push *--mirror*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*push *--prune*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*reset *",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*rebase *",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*commit *--amend*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*commit * -C HEAD*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*commit * -c HEAD*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*filter-branch *",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*filter-repo *",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*replace *",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*update-ref *",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*reflog expire *",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*clean *",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*restore *",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*checkout * -f *",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*checkout *--force*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*switch * -f *",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*switch *--force*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*switch *--discard-changes*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*branch -D *",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*branch -d *",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*stash drop *",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*stash clear *",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*worktree remove *--force*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:*git*config *",
+      "effect": "deny"
+    }
+  ],
+  "plugins": [
+    {
+      "package": "@plannotator/opencode@latest",
+      "options": {
         "workflow": "manual"
       }
-    ],
-    "file:///home/messyginger0804/dfwsc/agents.dfwsc.config/ai-code-agents/opencode/free-mode.ts",
-    "file:///home/messyginger0804/dfwsc/agents.dfwsc.config/ai-code-agents/opencode/plugins/mixed-model-guard"
+    }
   ],
   "mcp": {
-    "read-ai": {
-      "type": "remote",
-      "url": "https://api.read.ai/mcp",
-      "enabled": true
-    },
-    "calcom": {
-      "type": "remote",
-      "url": "https://mcp.cal.com/mcp",
-      "enabled": true
-    },
-    "github": {
-      "type": "local",
-      "enabled": true,
-      "command": [
-        "sh",
-        "/home/messyginger0804/.config/opencode/github-mcp.sh"
-      ],
-      "environment": {
-        "GITHUB_PERSONAL_ACCESS_TOKEN": "{env:GITHUB_TOKEN}",
-        "GITHUB_TOKEN": "{env:GITHUB_TOKEN}",
-        "GH_TOKEN": "{env:GITHUB_TOKEN}"
+    "servers": {
+      "read-ai": {
+        "type": "remote",
+        "url": "https://api.read.ai/mcp"
+      },
+      "calcom": {
+        "type": "remote",
+        "url": "https://mcp.cal.com/mcp"
+      },
+      "github": {
+        "type": "local",
+        "command": [
+          "sh",
+          "/home/messyginger0804/.config/opencode/github-mcp.sh"
+        ],
+        "environment": {
+          "GITHUB_PERSONAL_ACCESS_TOKEN": "{env:GITHUB_TOKEN}",
+          "GITHUB_TOKEN": "{env:GITHUB_TOKEN}",
+          "GH_TOKEN": "{env:GITHUB_TOKEN}"
+        }
+      },
+      "nextcloud": {
+        "type": "local",
+        "command": [
+          "uvx",
+          "--with",
+          "importlib-metadata",
+          "nextcloud-mcp-server",
+          "run",
+          "--transport",
+          "stdio"
+        ],
+        "environment": {
+          "NEXTCLOUD_HOST": "{env:NEXTCLOUD_URL}",
+          "NEXTCLOUD_USERNAME": "{env:NEXTCLOUD_USER}",
+          "NEXTCLOUD_PASSWORD": "{env:NEXTCLOUD_PASSWORD}"
+        }
+      },
+      "stripe": {
+        "type": "local",
+        "command": [
+          "sh",
+          "-c",
+          ". \"$HOME/.secrets\"; exec npx -y @stripe/mcp"
+        ]
+      },
+      "coolify": {
+        "type": "local",
+        "command": [
+          "npx",
+          "@masonator/coolify-mcp@latest"
+        ],
+        "environment": {
+          "COOLIFY_BASE_URL": "{env:COOLIFY_URL}",
+          "COOLIFY_ACCESS_TOKEN": "{env:COOLIFY_TOKEN}"
+        }
+      },
+      "supabase": {
+        "type": "local",
+        "command": [
+          "npx",
+          "-y",
+          "@supabase/mcp-server-supabase@latest",
+          "--read-only",
+          "--project-ref={env:SUPABASE_MCP_PROJECT_REF}"
+        ],
+        "environment": {
+          "SUPABASE_ACCESS_TOKEN": "{env:SUPABASE_ACCESS_TOKEN}"
+        }
+      },
+      "supabase-oauth": {
+        "type": "remote",
+        "disabled": true,
+        "url": "https://mcp.supabase.com/mcp?project_ref={env:SUPABASE_MCP_PROJECT_REF}&read_only=true",
+        "oauth": {}
+      },
+      "playwright": {
+        "type": "local",
+        "command": [
+          "npx",
+          "-y",
+          "@playwright/mcp@latest",
+          "--user-data-dir",
+          "/home/messyginger0804/.config/opencode/browser-profile",
+          "--output-dir",
+          "/home/messyginger0804/.config/opencode/browser-output"
+        ]
+      },
+      "vercel": {
+        "type": "remote",
+        "url": "https://mcp.vercel.com"
+      },
+      "cloudflare": {
+        "type": "remote",
+        "url": "https://mcp.cloudflare.com/mcp"
+      },
+      "brain": {
+        "type": "remote",
+        "url": "{env:BRAIN_MCP_URL}",
+        "oauth": {},
+        "timeout": {
+          "catalog": 90000,
+          "execution": 90000
+        }
+      },
+      "brain-local": {
+        "type": "local",
+        "command": [
+          "bun",
+          "run",
+          "/home/messyginger0804/.config/opencode/tools/brain-mcp.ts"
+        ]
       }
-    },
-    "nextcloud": {
-      "type": "local",
-      "enabled": true,
-      "command": [
-        "uvx",
-        "--with",
-        "importlib-metadata",
-        "nextcloud-mcp-server",
-        "run",
-        "--transport",
-        "stdio"
-      ],
-      "environment": {
-        "NEXTCLOUD_HOST": "{env:NEXTCLOUD_URL}",
-        "NEXTCLOUD_USERNAME": "{env:NEXTCLOUD_USER}",
-        "NEXTCLOUD_PASSWORD": "{env:NEXTCLOUD_PASSWORD}"
-      }
-    },
-    "stripe": {
-      "type": "local",
-      "command": [
-        "sh",
-        "-c",
-        ". \"$HOME/.secrets\"; exec npx -y @stripe/mcp"
-      ],
-      "enabled": true
-    },
-    "coolify": {
-      "type": "local",
-      "enabled": true,
-      "command": [
-        "npx",
-        "@masonator/coolify-mcp@latest"
-      ],
-      "environment": {
-        "COOLIFY_BASE_URL": "{env:COOLIFY_URL}",
-        "COOLIFY_ACCESS_TOKEN": "{env:COOLIFY_TOKEN}"
-      }
-    },
-    "supabase": {
-      "type": "local",
-      "enabled": true,
-      "command": [
-        "npx",
-        "-y",
-        "@supabase/mcp-server-supabase@latest",
-        "--read-only",
-        "--project-ref={env:SUPABASE_MCP_PROJECT_REF}"
-      ],
-      "environment": {
-        "SUPABASE_ACCESS_TOKEN": "{env:SUPABASE_ACCESS_TOKEN}"
-      }
-    },
-    "slack": {
-      "type": "remote",
-      "enabled": true,
-      "url": "https://mcp.slack.com/mcp",
-      "oauth": {
-        "client_id": "{file:~/.config/opencode/secrets/slack-client-id}",
-        "client_secret": "{file:~/.config/opencode/secrets/slack-client-secret}",
-        "scope": "canvases:read canvases:write channels:history channels:read channels:write chat:write emoji:read files:read files:write groups:history groups:read groups:write im:history im:read im:write lists:read lists:write mpim:history mpim:read mpim:write reactions:read reactions:write search:read.files search:read.im search:read.mpim search:read.private search:read.public search:read.users users:read users:read.email",
-        "callback_port": 19876,
-        "redirect_uri": "http://127.0.0.1:19876/callback"
-      }
-    },
-    "supabase-oauth": {
-      "type": "remote",
-      "enabled": false,
-      "url": "https://mcp.supabase.com/mcp?project_ref={env:SUPABASE_MCP_PROJECT_REF}&read_only=true",
-      "oauth": {}
-    },
-    "playwright": {
-      "type": "local",
-      "enabled": true,
-      "command": [
-        "npx",
-        "-y",
-        "@playwright/mcp@latest",
-        "--user-data-dir",
-        "/home/messyginger0804/.config/opencode/browser-profile",
-        "--output-dir",
-        "/home/messyginger0804/.config/opencode/browser-output"
-      ]
-    },
-    "vercel": {
-      "type": "remote",
-      "url": "https://mcp.vercel.com",
-      "enabled": true
-    },
-    "cloudflare": {
-      "type": "remote",
-      "url": "https://mcp.cloudflare.com/mcp",
-      "enabled": true
-    },
-    "brain": {
-      "type": "remote",
-      "url": "{env:BRAIN_MCP_URL}",
-      "enabled": true,
-      "oauth": {},
-      "timeout": 90000
-    },
-    "brain-local": {
-      "type": "local",
-      "enabled": true,
-      "command": [
-        "bun",
-        "run",
-        "/home/messyginger0804/.config/opencode/tools/brain-mcp.ts"
-      ]
     }
   }
 }

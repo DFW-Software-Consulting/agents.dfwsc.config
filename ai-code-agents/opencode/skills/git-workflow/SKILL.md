@@ -9,6 +9,18 @@ Safe commit, push, PR, and issue creation with full pre-hook enforcement. This s
 
 Complementary to `deep-review-workflow` (which handles autonomous code fixing). This skill handles the safe lifecycle: commit → push → PR/issue creation.
 
+## DFWSC Projects (Check First)
+
+Before any phase below, determine whether the repository uses the DFWSC workflow. Use the DFWSC preflight `state` from the coordinator's handoff, or run the read-only preflight yourself:
+
+```bash
+node ~/.config/opencode/tools/dfwsc-workflow-state.mjs --cwd "$(git rev-parse --show-toplevel)" --operation ship
+```
+
+- **`generic`** — continue with this skill unchanged.
+- **`blocked`** — stop and report the preflight `reasons`. Do not fall back to this skill's phases around a DFWSC gate.
+- **`dfwsc`** — do not run this skill's push, PR, or pre-push phases. Pushing and PRs follow the project's `dfwsc-ship` workflow through the coordinator: `dfwsc-stack verify` writes the verification stamp, and the project's guarded push/PR gates require it. In a DFWSC project, this skill's fallback 200 LOC cap, its GitHub MCP-first publishing rule, and its alternate pre-push check flow do not apply. Explicit repository rules (`AGENTS.md`, `.github/` size policies) and Core Rules 1–3 still apply. An explicit commit-only request may still use the commit grouping and approval phase, but its pre-commit checks are not a verification stamp. Issue creation is unaffected.
+
 ## Core Rules (Non-Negotiable)
 
 1. **Never use `--no-verify`** — if a hook fails, stop and report.

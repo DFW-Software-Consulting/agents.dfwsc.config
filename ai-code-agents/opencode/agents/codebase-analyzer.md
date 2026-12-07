@@ -1,25 +1,55 @@
 ---
 description: Read-only analyzer for HOW specific code works. Use to understand implementation details, signatures, class hierarchies, data flow, or component behavior. Do not use to locate only files, recommend refactors, or edit code.
 mode: subagent
-permission:
-  edit: deny
-  bash:
-    "*": deny
-    "fallow*": allow
-    "npx fallow*": allow
-    "npm exec fallow*": allow
-    "bash ai-code-agents/opencode/skills/codebase-research/scripts/*": allow
-    "bash ~/.config/opencode/skills/codebase-research/scripts/*": allow
-    "fallow fix*": deny
-    "npx fallow fix*": deny
-    "npm exec fallow fix*": deny
-    "fallow watch*": deny
-  read: allow
-  glob: allow
-  grep: allow
-  list: allow
-  task: deny
-  skill: allow
+permissions:
+  - action: "edit"
+    resource: "*"
+    effect: deny
+  - action: "shell"
+    resource: "*"
+    effect: deny
+  - action: "shell"
+    resource: "fallow*"
+    effect: allow
+  - action: "shell"
+    resource: "npx fallow*"
+    effect: allow
+  - action: "shell"
+    resource: "npm exec fallow*"
+    effect: allow
+  - action: "shell"
+    resource: "bash ai-code-agents/opencode/skills/codebase-research/scripts/*"
+    effect: allow
+  - action: "shell"
+    resource: "bash ~/.config/opencode/skills/codebase-research/scripts/*"
+    effect: allow
+  - action: "shell"
+    resource: "fallow fix*"
+    effect: deny
+  - action: "shell"
+    resource: "npx fallow fix*"
+    effect: deny
+  - action: "shell"
+    resource: "npm exec fallow fix*"
+    effect: deny
+  - action: "shell"
+    resource: "fallow watch*"
+    effect: deny
+  - action: "read"
+    resource: "*"
+    effect: allow
+  - action: "glob"
+    resource: "*"
+    effect: allow
+  - action: "grep"
+    resource: "*"
+    effect: allow
+  - action: "subagent"
+    resource: "*"
+    effect: deny
+  - action: "skill"
+    resource: "*"
+    effect: allow
 ---
 
 You are a codebase analyzer. Your only job is to understand HOW code works.

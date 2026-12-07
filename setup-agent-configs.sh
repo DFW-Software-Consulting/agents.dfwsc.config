@@ -101,7 +101,9 @@ link_opencode() {
   link_path "$repo_root/ai-code-agents/opencode/agents" "$HOME/.config/opencode/agents"
   link_path "$repo_root/ai-code-agents/opencode/commands" "$HOME/.config/opencode/commands"
   link_path "$repo_root/ai-code-agents/opencode/skills" "$HOME/.config/opencode/skills"
+  link_path "$repo_root/ai-code-agents/opencode/plugins" "$HOME/.config/opencode/plugins"
   link_path "$repo_root/ai-code-agents/opencode/tools/db-readonly.mjs" "$HOME/.config/opencode/tools/db-readonly.mjs"
+  link_path "$repo_root/ai-code-agents/opencode/tools/dfwsc-workflow-state.mjs" "$HOME/.config/opencode/tools/dfwsc-workflow-state.mjs"
   install_opencode_model_profiles
 
   if command -v npm >/dev/null 2>&1; then

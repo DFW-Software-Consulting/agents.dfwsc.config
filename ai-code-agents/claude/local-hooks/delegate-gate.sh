@@ -69,9 +69,11 @@ fi
 
 path="$(jq -r '.tool_input.file_path // .tool_input.notebook_path // empty' <<<"$payload")"
 
-# Config, memory, plans, and the session scratchpad stay writable.
+# Config, memory, plans, the session scratchpad and the Craft Stack runtime
+# folder (*/.craft/runtime/*, where its stop gate asks for the reply draft)
+# stay writable.
 case "$path" in
-  "$HOME"/.claude/*|"$HOME"/.claude-personal/*|*/.claude/*) exit 0 ;;
+  "$HOME"/.claude/*|"$HOME"/.claude-personal/*|*/.claude/*|*/.craft/runtime/*) exit 0 ;;
 esac
 if [ -n "$scratch" ] && [[ "$path" == "$scratch"/* ]]; then
   exit 0

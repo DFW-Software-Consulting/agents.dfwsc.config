@@ -25,7 +25,8 @@ A name reassigned from a command, expansion, glob, brace or other non-literal
 value is unknown, never its old value (_cmd_dirs.certain_literal).
 
 Env: CMD (the command), GATE_HOME, GATE_SCRATCH. Allowlist mirrors the
-Edit/Write case statement in delegate-gate.sh.
+Edit/Write case statement in delegate-gate.sh (config, memory, plans, the
+scratchpad and the Craft Stack runtime folder */.craft/runtime/*).
 """
 import fnmatch
 import os
@@ -255,6 +256,8 @@ def allowlisted(p):
     if p.startswith(HOME + "/.claude/") or p.startswith(HOME + "/.claude-personal/"):
         return True
     if fnmatch.fnmatchcase(p, "*/.claude/*"):
+        return True
+    if fnmatch.fnmatchcase(p, "*/.craft/runtime/*"):  # Craft Stack runtime folder
         return True
     return bool(SCRATCH) and p.startswith(SCRATCH + "/")
 

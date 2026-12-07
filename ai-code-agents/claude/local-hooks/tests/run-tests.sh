@@ -41,6 +41,15 @@ check "Edit in main session denied" deny "$gate" "$edit"
 check "Edit in subagent allowed" allow "$gate" '{"agent_id":"a1","tool_name":"Edit","tool_input":{"file_path":"/repo/src/x.ts"}}'
 check "Edit into allowlisted .claude path allowed" allow "$gate" "{\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":\"$HOME/.claude/CLAUDE.md\"}}"
 
+# --- Craft Stack runtime folder stays writable from the main session ---
+write_payload() { jq -n --arg p "$1" '{tool_name:"Write",tool_input:{file_path:$p,content:"x"}}'; }
+check "Write into .craft/runtime allowed" allow "$gate" "$(write_payload /tmp/x/repo/.craft/runtime/reply.md)"
+check "Bash redirect into .craft/runtime allowed" allow "$gate" "$(bash_payload 'echo hi > /tmp/x/repo/.craft/runtime/reply.md')"
+check "Write into .craft/other denied" deny "$gate" "$(write_payload /tmp/x/repo/.craft/other/file.md)"
+check "Write into .craft/runtime-evil denied" deny "$gate" "$(write_payload /tmp/x/repo/.craft/runtime-evil/a.md)"
+check "Bash redirect .craft/runtime/../../src denied" deny "$gate" "$(bash_payload 'echo hi > /tmp/x/repo/.craft/runtime/../../src/a.ts')"
+check "Bash redirect into .craft/other denied" deny "$gate" "$(bash_payload 'echo hi > /tmp/x/repo/.craft/other/a.md')"
+
 # --- Bash gate ---
 check "Bash ls allowed" allow "$gate" "$(bash_payload 'ls -la')"
 check "jq with > in quotes allowed" allow "$gate" "$(bash_payload "jq '.a > 1' f.json")"

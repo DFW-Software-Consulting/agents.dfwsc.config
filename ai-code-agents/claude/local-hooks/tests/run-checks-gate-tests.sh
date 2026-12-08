@@ -42,6 +42,7 @@ mkrepo() {
   local n="$1" d="$T/$1"
   git init -q --bare -b main "$T/$n.git"; git init -q -b main "$d"
   echo a > "$d/a.txt"
+  if [ -n "${WITHIDX:-}" ]; then mkdir -p "$d/docs/context"; echo '# index' > "$d/docs/context/INDEX.md"; fi
   if [ -n "${2:-}" ]; then mkdir -p "$d/.claude"; printf '%s\n' "$2" > "$d/.claude/git-checks"; fi
   git -C "$d" add -A; git -C "$d" commit -qm init
   git -C "$d" remote add origin "$T/$n.git"; git -C "$d" push -q origin main
@@ -397,6 +398,134 @@ mode_warn
 check "400 commands then a push warns in warn mode" warn "$(bp "${big}git push origin feat" "$p")"
 mode_deny
 check "the same push on an ordinary line is still judged by its repository" deny "$(push 'git status; git push origin feat')"
+
+# --- context docs rule: a branch that changes code must change docs/context/ ---
+# Repos below have docs/context/INDEX.md in the base commit (WITHIDX=1).
+reason() { printf '%s' "$1" | $gate | jq -r '.hookSpecificOutput.permissionDecisionReason // .systemMessage // empty'; }
+ctxcommit() { git -C "$1" commit -q --allow-empty -m "$2"; }
+mode_deny
+WITHIDX=1 mkrepo ca "true"; stamp "$T/ca"
+check "context: INDEX.md, valid stamp, code-only branch denied" deny "$(push 'git push origin feat' "$T/ca")"
+msg="$(reason "$(push 'git push origin feat' "$T/ca")")"
+case "$msg" in *docs/context/*Context-Docs:*CLAUDE_CHECKS_GATE=off*) ok "context: deny text names docs/context/, the trailer and the escape hatch";; *) bad "context deny text" "$msg";; esac
+case "$msg" in *"no passing check record"*) bad "context: deny text has no stamp reason when the stamp is valid" "$msg";; *) ok "context: deny text has no stamp reason when the stamp is valid";; esac
+check "context: gh pr create denied" deny "$(bp 'gh pr create --title x' "$T/ca")"
+mode_warn
+check "context: MODE=warn warns" warn "$(push 'git push origin feat' "$T/ca")"
+msg="$(reason "$(push 'git push origin feat' "$T/ca")")"
+case "$msg" in *docs/context/*Context-Docs:*) ok "context: warning carries the same text";; *) bad "context warning text" "$msg";; esac
+mode_deny
+# worktree of the same kind of repo
+WITHIDX=1 mkrepo ck "true"; git -C "$T/ck" worktree add -q "$T/ck-wt" -b feat2 feat; stamp "$T/ck-wt"
+check "context: linked worktree, code-only branch denied" deny "$(push 'git push origin feat2' "$T/ck-wt")"
+# a change under docs/context/ satisfies the rule
+WITHIDX=1 mkrepo cb "true"; mkdir -p "$T/cb/docs/context"; echo n > "$T/cb/docs/context/x.md"
+git -C "$T/cb" add -A; git -C "$T/cb" commit -qm ctx; stamp "$T/cb"
+check "context: code plus a docs/context change allowed" silent "$(push 'git push origin feat' "$T/cb")"
+# trailer opt-out
+WITHIDX=1 mkrepo cc "true"; ctxcommit "$T/cc" $'tweak\n\nContext-Docs: none (config only)'; stamp "$T/cc"
+check "context: Context-Docs trailer allows" silent "$(push 'git push origin feat' "$T/cc")"
+WITHIDX=1 mkrepo cc2 "true"; ctxcommit "$T/cc2" $'tweak\n\ncontext-docs: none (config only)'; stamp "$T/cc2"
+check "context: lowercase trailer key allows" silent "$(push 'git push origin feat' "$T/cc2")"
+WITHIDX=1 mkrepo cd "true"; ctxcommit "$T/cd" $'tweak\n\nContext-Docs:'; stamp "$T/cd"
+check "context: empty trailer value denied" deny "$(push 'git push origin feat' "$T/cd")"
+WITHIDX=1 mkrepo cd2 "true"; ctxcommit "$T/cd2" $'tweak\n\nContext-Docs:   \nother: x'; stamp "$T/cd2"
+check "context: blank trailer value denied" deny "$(push 'git push origin feat' "$T/cd2")"
+WITHIDX=1 mkrepo cd3 "true"; ctxcommit "$T/cd3" $'tweak\n\nsee Context-Docs: none'; stamp "$T/cd3"
+check "context: trailer text not at line start denied" deny "$(push 'git push origin feat' "$T/cd3")"
+# no INDEX.md: unchanged
+mkrepo ne "true"; stamp "$T/ne"
+check "context: no INDEX.md, code-only branch allowed" silent "$(push 'git push origin feat' "$T/ne")"
+# no detected checks, INDEX.md present
+WITHIDX=1 mkrepo cf ""
+check "context: no checks detected, code-only branch denied" deny "$(push 'git push origin feat' "$T/cf")"
+msg="$(reason "$(push 'git push origin feat' "$T/cf")")"
+case "$msg" in *docs/context/*) ok "context: no-checks deny names docs/context/";; *) bad "no-checks deny text" "$msg";; esac
+WITHIDX=1 mkrepo cf2 ""; mkdir -p "$T/cf2/docs/context"; echo n > "$T/cf2/docs/context/x.md"; git -C "$T/cf2" add -A; git -C "$T/cf2" commit -qm ctx
+check "context: no checks detected, with a docs/context change allowed" silent "$(push 'git push origin feat' "$T/cf2")"
+# docs-only branch stays exempt, stamp or not
+WITHIDX=1 mkrepo cg "true"; git -C "$T/cg" reset -q --hard HEAD~1; echo '# d' > "$T/cg/README.md"; git -C "$T/cg" add -A; git -C "$T/cg" commit -qm docs
+check "context: docs-only branch allowed as before" silent "$(push 'git push origin feat' "$T/cg")"
+# no stamp and no doc change: one deny with both reasons
+WITHIDX=1 mkrepo ch "true"
+check "context: no stamp and no doc change denied" deny "$(push 'git push origin feat' "$T/ch")"
+msg="$(reason "$(push 'git push origin feat' "$T/ch")")"
+case "$msg" in *"no passing check record"*docs/context/*Context-Docs:*) ok "context: one message carries both reasons";; *) bad "both reasons" "$msg";; esac
+[ "$(printf '%s' "$(push 'git push origin feat' "$T/ch")" | $gate | wc -l)" = 1 ] && ok "context: both reasons in a single output object" || bad "more than one output"
+# undeterminable base (no remote, no upstream): the context rule is skipped
+git init -q "$T/nb"; mkdir -p "$T/nb/.claude" "$T/nb/docs/context"; echo true > "$T/nb/.claude/git-checks"; echo '# i' > "$T/nb/docs/context/INDEX.md"; echo c > "$T/nb/code.txt"
+git -C "$T/nb" add -A; git -C "$T/nb" commit -qm i; stamp "$T/nb"
+check "context: no base, valid stamp: rule skipped, allowed" silent "$(push 'git push origin main' "$T/nb")"
+git init -q "$T/nb2"; mkdir -p "$T/nb2/.claude" "$T/nb2/docs/context"; echo true > "$T/nb2/.claude/git-checks"; echo '# i' > "$T/nb2/docs/context/INDEX.md"; echo c > "$T/nb2/code.txt"
+git -C "$T/nb2" add -A; git -C "$T/nb2" commit -qm i
+msg="$(reason "$(push 'git push origin main' "$T/nb2")")"
+case "$msg" in *"no passing check record"*) case "$msg" in *docs/context/*) bad "no base: stamp-only message" "$msg";; *) ok "context: no base, no stamp: only the stamp reason";; esac;; *) bad "no base, no stamp" "$msg";; esac
+
+# --- context docs rule: faults, non-ASCII paths, edge shapes ---
+# badmsg REPO: a commit on top of HEAD whose message holds a byte that is not UTF-8
+# (git re-encodes such text on `commit`, so the object is written by hand).
+badmsg() {
+  local c; c="$(printf 'tree %s\nparent %s\nauthor t <t@example.invalid> 1700000000 +0000\ncommitter t <t@example.invalid> 1700000000 +0000\n\ntweak \xe9 byte\n' \
+    "$(git -C "$1" rev-parse 'HEAD^{tree}')" "$(git -C "$1" rev-parse HEAD)" | git -C "$1" hash-object -t commit -w --stdin --literally)"
+  git -C "$1" reset -q --soft "$c"
+}
+# (i) a commit message that is not valid UTF-8 must not turn an allow into a deny
+WITHIDX=1 mkrepo cu "true"; badmsg "$T/cu"; stamp "$T/cu"
+# Passes with and without the lossy-decoding fix: it guards that lossy decoding does not skip the rule. The revert-sensitive case is the one pinned to LC_ALL=C.UTF-8 below.
+check "context: non-UTF-8 message without a trailer is read and judged (deny)" deny "$(push 'git push origin feat' "$T/cu")"
+WITHIDX=1 mkrepo cu2 "true"; badmsg "$T/cu2"
+[ "$(git -C "$T/cu2" log --format=%B | LC_ALL=C grep -c $'\xe9')" = 1 ] && ok "fixture: the log really holds a non-UTF-8 byte" || bad "fixture: no non-UTF-8 byte in the log"
+ctxcommit "$T/cu2" $'second\n\nContext-Docs: none (config only)'; stamp "$T/cu2"
+LC_ALL=C.UTF-8 check "context: valid trailer is read around a non-UTF-8 message" silent "$(push 'git push origin feat' "$T/cu2")"
+# (ii) a failing `git log` skips the rule (stub git that fails only for log)
+realgit="$(command -v git)"; mkdir "$T/stubbin"
+printf '#!/bin/sh\nfor a in "$@"; do [ "$a" = log ] && exit 1; done\nexec %s "$@"\n' "$realgit" > "$T/stubbin/git"; chmod +x "$T/stubbin/git"
+LC_ALL=C.UTF-8 PATH="$T/stubbin:$PATH" check "context: unreadable log skips the rule" silent "$(push 'git push origin feat' "$T/ca")"
+# (iii) non-ASCII file name under docs/context/ counts
+WITHIDX=1 mkrepo cn "true"; mkdir -p "$T/cn/docs/context"; echo n > "$T/cn/docs/context/é.md"; git -C "$T/cn" add -A; git -C "$T/cn" commit -qm ctx; stamp "$T/cn"
+check "context: non-ASCII name under docs/context/ allowed" silent "$(push 'git push origin feat' "$T/cn")"
+# (iv) a docs-only branch whose only file has a non-ASCII name
+mkrepo dn "true"; git -C "$T/dn" reset -q --hard HEAD~1; mkdir "$T/dn/docs"; echo n > "$T/dn/docs/é.md"; git -C "$T/dn" add -A; git -C "$T/dn" commit -qm docs
+check "docs-only branch with a non-ASCII .md name is docs-only" silent "$(push 'git push origin feat' "$T/dn")"
+# (v) off switch
+CLAUDE_CHECKS_GATE=off check "context: CLAUDE_CHECKS_GATE=off is silent" silent "$(push 'git push origin feat' "$T/ca")"
+# (vi) warn mode with both reasons
+mode_warn
+check "context: MODE=warn, both reasons, warns" warn "$(push 'git push origin feat' "$T/ch")"
+msg="$(reason "$(push 'git push origin feat' "$T/ch")")"
+case "$msg" in *"no passing check record"*docs/context/*Context-Docs:*) ok "context: warning carries both reasons";; *) bad "warn both reasons" "$msg";; esac
+mode_deny
+# (vii) a trailer already on the default branch does not count
+WITHIDX=1 mkrepo cm "true"; git -C "$T/cm" checkout -q main; ctxcommit "$T/cm" $'base\n\nContext-Docs: none (old)'
+git -C "$T/cm" push -q origin main; git -C "$T/cm" checkout -q feat; git -C "$T/cm" rebase -q main; stamp "$T/cm"
+check "context: trailer in the base does not count" deny "$(push 'git push origin feat' "$T/cm")"
+# (viii) docs/context-old/ is not docs/context/
+WITHIDX=1 mkrepo co "true"; mkdir -p "$T/co/docs/context-old"; echo n > "$T/co/docs/context-old/x.md"; git -C "$T/co" add -A; git -C "$T/co" commit -qm old; stamp "$T/co"
+check "context: docs/context-old/ does not count" deny "$(push 'git push origin feat' "$T/co")"
+# (ix) pushes the gate ignores stay ignored
+check "context: tags-only push ignored" silent "$(push 'git push --tags' "$T/ca")"
+check "context: --delete push ignored" silent "$(push 'git push origin --delete feat' "$T/ca")"
+# (x) upstream fallback: no default branch known, upstream set
+git init -q --bare -b dev "$T/up2.git"; git init -q -b dev "$T/up2"; mkdir -p "$T/up2/.claude" "$T/up2/docs/context"
+echo true > "$T/up2/.claude/git-checks"; echo '# i' > "$T/up2/docs/context/INDEX.md"; echo a > "$T/up2/a.txt"
+git -C "$T/up2" add -A; git -C "$T/up2" commit -qm init; git -C "$T/up2" remote add origin "$T/up2.git"; git -C "$T/up2" push -q origin dev
+git -C "$T/up2" checkout -q -b feat; git -C "$T/up2" push -q -u origin feat; echo b > "$T/up2/code.txt"; git -C "$T/up2" add -A; git -C "$T/up2" commit -qm code; stamp "$T/up2"
+check "context: upstream fallback base, code-only denied" deny "$(push 'git push' "$T/up2")"
+
+# --- call cost: the branch base is looked up only when something needs it ---
+printf '#!/bin/sh\necho "$*" >> "$REC"\nexec %s "$@"\n' "$realgit" > "$T/stubbin/git"; chmod +x "$T/stubbin/git"
+# recorded NAME REPO EXPECT: run the gate on a push in REPO with a recording git; sets $rec to the log
+recorded() {
+  rec="$T/rec.$1"; : > "$rec"
+  REC="$rec" PATH="$T/stubbin:$PATH" check "$1" "$3" "$(push 'git push origin feat' "$2")"
+}
+mb() { grep -c 'merge-base' "$rec" || true; }
+recorded "cost: no INDEX.md, valid record: allowed" "$T/ne" silent
+[ "$(mb)" = 0 ] && ! grep -q 'refs/remotes' "$rec" && ok "cost: no INDEX.md, valid record: no merge-base or default-branch lookup" || bad "cost: base looked up needlessly" "$(cat "$rec" | tr '\n' ';')"
+recorded "cost: INDEX.md, valid record, code-only: denied" "$T/ca" deny
+[ "$(mb)" = 1 ] && ok "cost: INDEX.md, valid record: merge-base once" || bad "cost: merge-base count" "$(mb)"
+recorded "cost: INDEX.md, no record, code-only: denied" "$T/ch" deny
+[ "$(mb)" = 1 ] && ok "cost: INDEX.md, no record: merge-base once (shared)" || bad "cost: merge-base count" "$(mb)"
 
 # --- never modifies a repository ---
 before="$(snap)"

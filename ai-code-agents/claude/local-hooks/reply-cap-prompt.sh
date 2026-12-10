@@ -11,7 +11,7 @@ jq -e '.prompt | type == "string"' >/dev/null 2>&1 <<<"$payload" || exit 0
 _dir="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" 2>/dev/null && pwd)"
 if ! source "$_dir/_reply-cap-common.sh" 2>/dev/null; then
   # Shared file unavailable: plain cap, no approvals.
-  echo "Reply length cap: keep conversational text to at most 1200 characters (fenced code blocks are not counted)."
+  echo "Reply length cap: keep each reply to at most 1000 characters, counting everything (code blocks, Markdown, links, newlines)."
   exit 0
 fi
 
@@ -33,6 +33,6 @@ esac
 case "$(reply_cap_state "$sid" "$sdir")" in
   oneshot) echo "Long reply approved for this turn: the ${REPLY_CAP_CHARS}-character reply cap does not apply to this reply only." ;;
   session) echo "Long replies approved for this session: the ${REPLY_CAP_CHARS}-character reply cap is off until the user says \"limit on\"." ;;
-  *) echo "Reply length cap: keep conversational text to at most ${REPLY_CAP_CHARS} characters (fenced code blocks are not counted) unless the user asks for a long answer." ;;
+  *) echo "Reply length cap: keep each reply to at most ${REPLY_CAP_CHARS} characters, counting everything (code blocks, Markdown, links, newlines), unless the user asks for a long answer." ;;
 esac
 exit 0

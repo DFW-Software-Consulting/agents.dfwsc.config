@@ -38,12 +38,20 @@ long="$(filler 1500)"; short="$(filler 500)"
 
 # --- measuring from last_assistant_message ---
 expect_stop "under the cap allowed" "$(stop "$short" "a1-$run")" none
-expect_stop "exactly at the cap allowed" "$(stop "$(filler 1200)" "a2-$run")" none
+expect_stop "exactly at the cap allowed" "$(stop "$(filler 1000)" "a2-$run")" none
+expect_stop "1100 chars blocked at the 1000 cap" "$(stop "$(filler 1100)" "a2b-$run")" block
 expect_stop "over the cap blocked" "$(stop "$long" "a3-$run")" block
 grep -q '1500 characters' <<<"$(jq -r .reason <<<"$out")" && ok "block reason reports the length" || bad "block reason length" "$out"
 jq -e . <<<"$out" >/dev/null 2>&1 && ok "block output is valid JSON" || bad "block output JSON"
-expect_stop "code blocks excluded from the count" "$(stop "$short"$'\n```\n'"$(filler 3000)"$'\n```\n'"$short" "a4-$run")" none
-expect_stop "text outside code blocks still counted" "$(stop "$long"$'\n```\nx\n```' "a5-$run")" block
+expect_stop "code blocks count toward the cap" "$(stop "$short"$'\n```\n'"$(filler 3000)"$'\n```\n'"$short" "a4-$run")" block
+expect_stop "900 visible plus a 200-char fenced block blocked" "$(stop "$(filler 900)"$'\n```\n'"$(filler 200)"$'\n```' "a5-$run")" block
+expect_stop "1000 multi-byte characters allowed" "$(stop "$(printf 'é%.0s' $(seq 1 1000))" "a7-$run")" none
+expect_stop "1001 multi-byte characters blocked" "$(stop "$(printf 'é%.0s' $(seq 1 1001))" "a8-$run")" block
+expect_stop "1000 emoji code points allowed" "$(stop "$(printf '😀%.0s' $(seq 1 1000))" "a9-$run")" none
+expect_stop "1001 emoji code points blocked" "$(stop "$(printf '😀%.0s' $(seq 1 1001))" "a10-$run")" block
+crlf1000="$(printf 'a\r\n%.0s' $(seq 1 500))"
+expect_stop "CRLF counts as one (500 x a+CRLF = 1000)" "$(stop "$crlf1000" "a11-$run")" none
+expect_stop "CRLF counts as one (501 pairs = 1002)" "$(stop "$crlf1000"$'a\r\n' "a12-$run")" block
 expect_stop "stop_hook_active allows" "$(stop "$long" "a6-$run" true)" none
 
 # --- transcript fallback ---
@@ -148,7 +156,7 @@ expect_stop "without limit off, second long reply blocked" "$(stop "$long" "$s")
 
 # --- reminders ---
 call "$pr" "$(up "hello" "r1-$run")"; plain="$out"
-[ "$rc" -eq 0 ] && grep -q '1200' <<<"$plain" && grep -qi 'code blocks' <<<"$plain" && [ "$(wc -l <<<"$plain")" -eq 1 ] && ok "plain reminder: one line with cap and counting rule" || bad "plain reminder" "$plain"
+[ "$rc" -eq 0 ] && grep -q '1000' <<<"$plain" && grep -qi 'counting everything' <<<"$plain" && [ "$(wc -l <<<"$plain")" -eq 1 ] && ok "plain reminder: one line with cap and counting rule" || bad "plain reminder" "$plain"
 call "$pr" "$(up "go long" "r2-$run")"; one="$out"
 call "$pr" "$(up "limit off" "r3-$run")"; sess="$out"
 grep -qi 'this turn' <<<"$one" && ! grep -q 'Reply length cap' <<<"$one" && ok "one-shot reminder says approved for this turn" || bad "one-shot reminder" "$one"
@@ -257,9 +265,9 @@ s="m1-$run"; call "$pr" "$(up "go long" "$s")"
 call "$iso/enforce-response-cap.sh" "$(stop "$long" "$s")"
 jq -e '.decision=="block"' <<<"$out" >/dev/null 2>&1 && ok "no shared file: marker ignored, long reply blocked" || bad "no shared file block" "$out"
 call "$iso/enforce-response-cap.sh" "$(stop "$short" "$s")"; [ -z "$out" ] && ok "no shared file: short reply allowed" || bad "no shared file short" "$out"
-jq -e '.reason|test("1200-character")' <<<"$(printf '%s' "$(stop "$long" "m2-$run")" | bash "$iso/enforce-response-cap.sh")" >/dev/null 2>&1 && ok "no shared file: cap is 1200" || bad "no shared file cap"
+jq -e '.reason|test("1000-character")' <<<"$(printf '%s' "$(stop "$long" "m2-$run")" | bash "$iso/enforce-response-cap.sh")" >/dev/null 2>&1 && ok "no shared file: cap is 1000" || bad "no shared file cap"
 s="m3-$run"; call "$iso/reply-cap-prompt.sh" "$(up "go long" "$s")"
-[ "$rc" -eq 0 ] && grep -q '1200' <<<"$out" && [ ! -e "$(marker "$s")" ] && ok "prompt script without shared file: plain reminder, no marker" || bad "prompt no shared" "$out"
+[ "$rc" -eq 0 ] && grep -q '1000' <<<"$out" && [ ! -e "$(marker "$s")" ] && ok "prompt script without shared file: plain reminder, no marker" || bad "prompt no shared" "$out"
 
 # --- fail open: malformed and empty stdin ---
 for s in "$cap" "$pr" "$iso/enforce-response-cap.sh" "$iso/reply-cap-prompt.sh"; do

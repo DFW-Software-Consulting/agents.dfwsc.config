@@ -1,6 +1,6 @@
 #!/bin/bash
 # Stop hook: nags Claude when its last conversational reply exceeded the
-# reply cap (1200 chars, see _reply-cap-common.sh and ~/.claude/CLAUDE.md
+# reply cap (1000 chars, see _reply-cap-common.sh and ~/.claude/CLAUDE.md
 # "Response length (default cap)").
 #
 # LIMITATION (by design of Claude Code's hook model): there is no hook that
@@ -10,8 +10,8 @@
 # the violation and force one corrective follow-up turn. reply-cap-prompt.sh
 # (UserPromptSubmit) states the cap up front to reduce that.
 #
-# Code/diff/tool-output content is excluded from the count by stripping
-# fenced ``` code blocks before measuring length, per the cap's own rule.
+# The count is the whole raw reply in Unicode code points (code blocks,
+# Markdown, links and newlines included), with CRLF normalized to LF first.
 #
 # Headless runs are exempt: a session whose entrypoint is exactly "sdk-cli" or
 # "sdk-ts" (claude -p and the SDKs) has no reader to apologise to, and the
@@ -39,8 +39,8 @@ fi
 
 _dir="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" 2>/dev/null && pwd)"
 if ! source "$_dir/_reply-cap-common.sh" 2>/dev/null; then
-  # Shared file unavailable: original behaviour, cap 1200, no approvals.
-  REPLY_CAP_CHARS=1200
+  # Shared file unavailable: original behaviour, cap 1000, no approvals.
+  REPLY_CAP_CHARS=1000
   reply_cap_state() { echo none; }
   reply_cap_clear() { :; }
 fi
@@ -71,7 +71,7 @@ approval="$(reply_cap_state "$sid" "$sdir")"
 [ "$approval" = "oneshot" ] && reply_cap_clear "$sid" "$sdir"
 [ "$approval" != "none" ] && exit 0
 
-strip='gsub("```.*?```"; ""; "gp") | length'
+strip='gsub("\r\n"; "\n") | length'
 len=""
 if printf '%s' "$input" | jq -e '.last_assistant_message | type == "string"' >/dev/null 2>&1; then
   len=$(printf '%s' "$input" | jq -r ".last_assistant_message | $strip" 2>/dev/null)
@@ -99,7 +99,7 @@ if [ -z "$len" ] || ! [ "$len" -eq "$len" ] 2>/dev/null; then
 fi
 
 if [ "$len" -gt "$REPLY_CAP_CHARS" ]; then
-  reason="Your last reply's conversational text ran ${len} characters, over the ${REPLY_CAP_CHARS}-character cap in ~/.claude/CLAUDE.md (code/diffs/tool output are excluded from the count). That reply already displayed and can't be un-shown, but send a short follow-up acknowledging it and keep future replies under the cap unless the user has approved more."
+  reason="Your last reply's reply ran ${len} characters, over the ${REPLY_CAP_CHARS}-character cap in ~/.claude/CLAUDE.md (the whole reply counts, code blocks included). That reply already displayed and can't be un-shown, but send a short follow-up acknowledging it and keep future replies under the cap unless the user has approved more."
   jq -n --arg reason "$reason" '{"decision":"block","reason":$reason}'
 fi
 exit 0

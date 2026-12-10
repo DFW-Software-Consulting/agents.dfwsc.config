@@ -48,7 +48,7 @@ STATEMENT = re.compile(
     re.IGNORECASE | re.MULTILINE)
 
 MESSAGE = ("completion-gate: files changed this turn with no passing check record for them, and your reply has no "
-           "verification statement. Send one short follow-up (under 1200 characters) with a line starting "
+           "verification statement. Send one short follow-up (under 1000 characters) with a line starting "
            "'Verified: <command run and result>', or 'Not verified: <why>', 'Blocked: <why>' or "
            "'In progress: <what is running>'.")
 

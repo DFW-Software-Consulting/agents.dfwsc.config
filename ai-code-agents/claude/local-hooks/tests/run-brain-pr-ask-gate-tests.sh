@@ -26,7 +26,7 @@ state_of() { sed -n 's/^state=//p' "$mdir/brain-pr-ask-$1-$2.marker"; }
 mark s1 a feat/x https://github.com/acme/w/pull/12 4821
 run "$(stop s1)"; blocks "pending marker blocks"
 reason="$(jq -r .reason <<<"$out")"
-for w in feat/x https://github.com/acme/w/pull/12 'brain-task-sync find' 'Do you want us to update Brain task' 'owned by someone else' 'no Brain project'; do
+for w in feat/x https://github.com/acme/w/pull/12 'was already asked about this PR' 'end the turn' 'brain-task-sync find' 'Do you want us to update Brain task' 'owned by someone else' 'no Brain project'; do
   grep -qF -- "$w" <<<"$reason" && ok "reason mentions: $w" || bad "reason mentions: $w" "$reason"
 done
 [ "$(state_of s1 a)" = asked ] && ok "marker flipped to asked" || bad "marker flipped" "$(state_of s1 a)"

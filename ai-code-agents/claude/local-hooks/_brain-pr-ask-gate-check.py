@@ -108,6 +108,7 @@ def main():
         "and write nothing to the Brain until they say yes (then run brain-task-sync pr with confirmed=yes). "
         "If the task is owned by someone else, report that in one line and never write. "
         "If there is no Brain project or no candidate task, say so in one line. "
+        "If the user was already asked about this PR's Brain task in this conversation, do not ask again; end the turn. "
         "This is the only follow-up; do not ask again."
     )
     print(json.dumps({"decision": "block", "reason": reason}))

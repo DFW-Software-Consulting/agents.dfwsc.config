@@ -36,3 +36,6 @@ What it is: a guard against honest mistakes and casual self-approval, not a barr
 - A `tests/run-<name>-tests.sh` suite beside the others, with allow and deny payloads, using a throwaway HOME and no network.
 - Environment-specific values in a local config file read as data, with a fake-valued `*.conf.example` committed.
 - Add it to hooks-overview.md and hooks-testing.md.
+
+## Registering the domain hook router (owner step, outside the repo)
+A hook that only matters for one domain (craft or dfwsc) is a file under `local-hooks/domains/<domain>/<Event>/` and needs no settings edit once the router is registered for its event. Go-live order: merge, fast-forward the live checkout, add one `hook-router.sh <Event> --budget <timeout>` entry per routed event (matcher `*` where matchers apply; `--budget` equals the registered timeout: 60, or 30 for UserPromptSubmit), then remove the direct entry for any hook that moved (brain-task-reminder). Sessions already running keep their old wiring until restarted. SessionEnd is not routed (its default timeout is too short). Safety gates and tool-keyed gates stay registered directly; see `local-hooks/domains/README.md`.

@@ -425,6 +425,11 @@ btr_out="$(bash "$here/run-brain-task-reminder-tests.sh" 2>&1)"; btr_rc=$?
 if [ "$btr_rc" -eq 0 ]; then pass=$((pass + 1)); echo "ok   - brain-task-reminder suite: $(tail -1 <<<"$btr_out")"
 else fail=$((fail + 1)); echo "FAIL - brain-task-reminder suite"; grep -E '^FAIL|passed' <<<"$btr_out" | sed 's/^/       /'; fi
 
+# the domain hook router suite (its own script; counted here as one result)
+hr_out="$(bash "$here/run-hook-router-tests.sh" 2>&1)"; hr_rc=$?
+if [ "$hr_rc" -eq 0 ]; then pass=$((pass + 1)); echo "ok   - hook-router suite: $(tail -1 <<<"$hr_out")"
+else fail=$((fail + 1)); echo "FAIL - hook-router suite"; grep -E '^FAIL|passed' <<<"$hr_out" | sed 's/^/       /'; fi
+
 # the brain-pr-ask gate suite (its own script; counted here as one result)
 bpa_out="$(bash "$here/run-brain-pr-ask-gate-tests.sh" 2>&1)"; bpa_rc=$?
 if [ "$bpa_rc" -eq 0 ]; then pass=$((pass + 1)); echo "ok   - brain-pr-ask gate suite: $(tail -1 <<<"$bpa_out")"

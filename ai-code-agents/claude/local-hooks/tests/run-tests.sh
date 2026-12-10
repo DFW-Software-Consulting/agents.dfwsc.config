@@ -444,6 +444,10 @@ else fail=$((fail + 1)); echo "FAIL - wt-reap suite"; grep -E '^FAIL|passed' <<<
 ws_out="$(bash "$here/run-worktree-skill-tests.sh" 2>&1)"; ws_rc=$?
 if [ "$ws_rc" -eq 0 ]; then pass=$((pass + 1)); echo "ok   - worktree skill suite: $(tail -1 <<<"$ws_out")"
 else fail=$((fail + 1)); echo "FAIL - worktree skill suite"; grep -E '^FAIL|passed' <<<"$ws_out" | sed 's/^/       /'; fi
+# the checkback tool suite (its own script; counted here as one result)
+cbk_out="$(bash "$here/run-checkback-tests.sh" 2>&1)"; cbk_rc=$?
+if [ "$cbk_rc" -eq 0 ]; then pass=$((pass + 1)); echo "ok   - checkback suite: $(tail -1 <<<"$cbk_out")"
+else fail=$((fail + 1)); echo "FAIL - checkback suite"; grep -E '^FAIL|passed' <<<"$cbk_out" | sed 's/^/       /'; fi
 
 echo
 setup_out="$(bash "$here/../../../../tests/run-setup-agent-configs-tests.sh" 2>&1)"; setup_rc=$?

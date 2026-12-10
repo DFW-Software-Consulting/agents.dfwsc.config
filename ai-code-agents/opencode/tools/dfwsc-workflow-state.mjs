@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// DFWSC workflow preflight for the personal OpenCode coordinators.
+// DFWSC workflow preflight for OpenCode Build and optional specialists.
 //
 // Prints one JSON object: { state: "generic" | "dfwsc" | "blocked", operation,
 // effectiveRoot, reasons, capabilities, ... }. Exit status: 0 for generic/dfwsc,
@@ -261,24 +261,16 @@ function runDoctor(cli, root, env) {
   return { ran: true, ok: failing.length === 0, failing, exitStatus: result.status }
 }
 
-/** Reviewer route as exported by tools/model-profile.sh. Without a launcher profile the route plugin pins Sonnet. */
-export function reviewerRoute(env = process.env) {
-  const route = env.OPENCODE_DFWSC_REVIEWER_ROUTE
-  if (!route) {
-    return {
-      status: "ok",
-      model: APPROVED_REVIEWER_MODEL,
-      source: "no launcher profile: plugins/dfwsc-reviewer-route pins claude-agent/sonnet (not verified loaded by this preflight)",
-    }
-  }
-  if (route === "ok" && env.OPENCODE_DFWSC_REVIEWER_MODEL) {
-    return { status: "ok", model: env.OPENCODE_DFWSC_REVIEWER_MODEL, source: `launcher profile ${env.OPENCODE_MODEL_PROFILE ?? "unknown"}` }
-  }
-  return {
-    status: "blocked",
-    model: null,
-    source: `launcher profile ${env.OPENCODE_MODEL_PROFILE ?? "unknown"}`,
-    detail: route.startsWith("blocked:") ? route.slice("blocked:".length) : `invalid route ${route}`,
+/** Same canonical model source as the independent reviewer guard; no profile overlays. */
+export function reviewerRoute() {
+  const source = "global.opencode.json; plugins/dfwsc-reviewer-route pins the approved binding (not verified loaded by this preflight)"
+  try {
+    const config = JSON.parse(readFileSync(new URL("../global.opencode.json", import.meta.url), "utf8"))
+    const model = config.agents?.["dfwsc-reviewer"]?.model
+    if (model === APPROVED_REVIEWER_MODEL) return { status: "ok", model, source }
+    return { status: "blocked", model: null, source, detail: "canonical reviewer binding is not the approved model" }
+  } catch {
+    return { status: "blocked", model: null, source, detail: "canonical reviewer configuration could not be read" }
   }
 }
 

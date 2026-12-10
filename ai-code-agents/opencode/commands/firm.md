@@ -39,7 +39,7 @@ long monologues in character. Instead:
    - Performance profiling/optimization → `performance-engineer`
    - Test strategy and test code → `test-automator`
    - Security review → `antipattern-sniffer` (no OpenCode `/security-review` equivalent)
-   - Multi-part coordination → `orchestrator`
+   - Multi-part coordination → coordinate directly in Build; invoke only the specialists needed
    - Straightforward, already-decided execution → `executor`
    Use the built-in `plan` agent first for anything non-trivial that needs an
    implementation strategy.

@@ -43,7 +43,6 @@ const here = dirname(fileURLToPath(import.meta.url))
 const ocRoot = resolve(here, "..")
 const repoRoot = resolve(ocRoot, "../..")
 const preflightTool = join(ocRoot, "tools/dfwsc-workflow-state.mjs")
-const profileScript = join(ocRoot, "tools/model-profile.sh")
 const stackDir = resolve(process.env.DFWSC_STACK_DIR ?? join(repoRoot, "../dfwsc-stack"))
 const stackCli = join(stackDir, "bin/dfwsc-stack.mjs")
 const hasStack = existsSync(stackCli)
@@ -303,15 +302,15 @@ test("[preflight] linked worktree: uncommitted install falls back to main root c
   assert.ok(codes(result).includes("opencode-capability-missing"))
 })
 
-test("[preflight] incompatible reviewer route blocks review and ship only", { skip: noStack }, () => {
+test("[preflight] retired profile variables cannot override the canonical reviewer route", { skip: noStack }, () => {
   const dir = installStack(makeRepo("route"))
   const env = { OPENCODE_MODEL_PROFILE: "go", OPENCODE_DFWSC_REVIEWER_ROUTE: "blocked:go profile has no approved route" }
   assert.equal(preflight(["--cwd", dir], env).json.state, "dfwsc")
   const review = preflight(["--cwd", dir, "--operation", "review"], env)
-  assert.equal(review.json.state, "blocked")
-  assert.deepEqual(codes(review), ["reviewer-route-incompatible"])
+  assert.equal(review.json.state, "dfwsc")
+  assert.equal(review.json.reviewer.route.model, "claude-agent/sonnet")
   const ship = preflight(["--cwd", dir, "--operation", "ship", "--cli", stackCli], env)
-  assert.deepEqual(codes(ship), ["reviewer-route-incompatible"])
+  assert.equal(ship.json.state, "dfwsc")
 })
 
 // ---------- [preflight] audit regressions: CLI trust (M3) ----------
@@ -496,11 +495,11 @@ test("[preflight] manifest keys that escape the project are rejected", { skip: n
   assert.ok(codes(result).includes("manifest-invalid"))
 })
 
-test("[preflight] no launcher profile reports the plugin-pinned Sonnet route as its source", { skip: noStack }, () => {
+test("[preflight] reports the canonical config and independent reviewer guard as its route source", { skip: noStack }, () => {
   const dir = installStack(makeRepo("noprofile"))
   const route = preflight(["--cwd", dir, "--operation", "review"]).json.reviewer.route
   assert.equal(route.model, "claude-agent/sonnet")
-  assert.match(route.source, /no launcher profile/)
+  assert.match(route.source, /global\.opencode\.json/)
   assert.match(route.source, /dfwsc-reviewer-route/)
 })
 
@@ -539,16 +538,12 @@ const frontmatter = (name) => {
   return text.slice(4, text.indexOf("\n---\n", 4))
 }
 
-test("[contract] both coordinators allow dfwsc-reviewer by exact name and route the DFWSC workflow", () => {
-  for (const name of ["orchestrator.md", "orchestrator-mixed.md"]) {
-    const fm = frontmatter(name)
-    assert.match(fm, /- action: "subagent"\n\s+resource: "dfwsc-reviewer"\n\s+effect: allow/, name)
-    assert.doesNotMatch(fm, /resource: "dfwsc-\*"/, name)
-    const body = readFileSync(join(ocRoot, "agents", name), "utf8")
-    for (const phrase of ["dfwsc-workflow-state.mjs", "Never fall back to the generic workflow", "two fix rounds", "dfwsc-stack verify"]) {
-      assert.ok(body.includes(phrase), `${name} lacks "${phrase}"`)
-    }
+test("[contract] built-in Build keeps the DFWSC workflow through global instructions", () => {
+  const body = readFileSync(join(ocRoot, "AGENTS.md"), "utf8")
+  for (const phrase of ["dfwsc-workflow-state.mjs", "Never fall back to the generic workflow", "two fix rounds", "dfwsc-stack verify"]) {
+    assert.ok(body.includes(phrase), `global instructions lack "${phrase}"`)
   }
+  for (const name of ["orchestrator.md", "orchestrator-mixed.md", "working.md"]) assert.ok(!existsSync(join(ocRoot, "agents", name)))
 })
 
 test("[contract] leaf workers cannot delegate; git-workflow defers to DFWSC before its generic phases", () => {
@@ -591,55 +586,15 @@ test("[contract] global config keeps portable env placeholders for MCP connectio
   assert.equal(validator.status, 0, validator.stderr)
 })
 
-test("[contract] model-profile binds the reviewer per profile and reports incompatible routes", () => {
-  const route = (profile, extra = {}) => {
-    const dump = join(freshDir("profile"), "env.json")
-    const bin = dirname(dump)
-    writeFileSync(join(bin, "opencode"), `#!/bin/sh\nnode -e 'require("fs").writeFileSync(process.env.DUMP, JSON.stringify(process.env))'\n`)
-    chmodSync(join(bin, "opencode"), 0o755)
-    const result = spawnSync("sh", [profileScript, profile], {
-      env: { PATH: `${bin}${delimiter}${process.env.PATH}`, HOME: process.env.HOME, DUMP: dump, ...extra },
-      encoding: "utf8",
-    })
-    assert.equal(result.status, 0, result.stderr)
-    const env = JSON.parse(readFileSync(dump, "utf8"))
-    return { env, overlay: JSON.parse(env.OPENCODE_CONFIG_CONTENT) }
-  }
-  for (const profile of ["mixed", "claude"]) {
-    const { env, overlay } = route(profile)
-    assert.equal(env.OPENCODE_DFWSC_REVIEWER_ROUTE, "ok", profile)
-    assert.equal(overlay.agents["dfwsc-reviewer"].model, "claude-agent/sonnet", profile)
-  }
-  for (const profile of ["go", "codex"]) {
-    const { env, overlay } = route(profile)
-    assert.match(env.OPENCODE_DFWSC_REVIEWER_ROUTE, /^blocked:/, profile)
-    assert.equal(overlay.agents["dfwsc-reviewer"].model, "dfwsc-blocked/reviewer-route-unavailable", profile)
-  }
-  const free = route("mixed", { OPENCODE_FREE: "1" })
-  assert.match(free.env.OPENCODE_DFWSC_REVIEWER_ROUTE, /^blocked:free mode/)
-  // Other worker routes are unchanged by the reviewer binding.
-  assert.equal(route("mixed").overlay.agents["spec-reviewer"].model, "claude-agent/sonnet")
-  assert.equal(route("go").overlay.agents.check.model, "opencode-go/glm-5.3-flash")
-})
-
-test("[contract] reviewer-route plugin harness: blocks, pins, and keeps only in-profile overrides", async () => {
+test("[contract] reviewer-route plugin pins the canonical binding and drops every override", async () => {
   const { routeReviewerCall } = await import(join(ocRoot, "plugins/dfwsc-reviewer-route/index.ts"))
   const call = { agent: "dfwsc-reviewer", prompt: "review" }
-  assert.throws(() => routeReviewerCall(call, { OPENCODE_DFWSC_REVIEWER_ROUTE: "blocked:free mode" }), /dfwsc-reviewer is blocked: free mode/)
-  const ok = { OPENCODE_DFWSC_REVIEWER_ROUTE: "ok", OPENCODE_DFWSC_REVIEWER_MODEL: "claude-agent/sonnet", OPENCODE_MODEL_PROFILE: "mixed" }
-  assert.equal(routeReviewerCall(call, ok).model, "claude-agent/sonnet")
-  assert.equal(routeReviewerCall({ ...call, model: "openai/gpt-5.6-terra" }, ok).model, "claude-agent/sonnet")
-  // M1: no approved named fallback exists, so every reviewer override is dropped, even in-provider fast/free models.
-  for (const override of ["opencode-go/glm-5.2", "opencode-go/glm-5.3-flash", "opencode-go/minimax-m3.1-flash-free", "claude-agent/haiku", "claude-agent/opus"]) {
-    assert.equal(routeReviewerCall({ ...call, model: override }, ok).model, "claude-agent/sonnet", override)
+  for (const override of ["openai/gpt-5.6-terra", "opencode-go/glm-5.2", "claude-agent/haiku", "claude-agent/opus"]) {
+    assert.equal(routeReviewerCall({ ...call, model: override }).model, "claude-agent/sonnet", override)
   }
-  const claude = { ...ok, OPENCODE_MODEL_PROFILE: "claude" }
-  assert.equal(routeReviewerCall({ ...call, model: "opencode-go/glm-5.2" }, claude).model, "claude-agent/sonnet")
-  assert.deepEqual(routeReviewerCall({ agent: "check" }, ok), { agent: "check" })
-  // M2: plain `opencode` (no launcher profile) pins the approved route explicitly and drops overrides.
-  assert.equal(routeReviewerCall(call, {}).model, "claude-agent/sonnet")
-  assert.equal(routeReviewerCall({ ...call, model: "opencode-go/glm-5.3-flash" }, {}).model, "claude-agent/sonnet")
-  assert.equal(routeReviewerCall({ subagent_type: "dfwsc-reviewer" }, {}).model, "claude-agent/sonnet")
+  assert.deepEqual(routeReviewerCall({ agent: "check" }), { agent: "check" })
+  assert.equal(routeReviewerCall(call).model, "claude-agent/sonnet")
+  assert.equal(routeReviewerCall({ subagent_type: "dfwsc-reviewer" }).model, "claude-agent/sonnet")
 })
 
 test("[contract] H1: activation links agents, commands, skills, plugins, and the preflight tool", () => {
@@ -648,7 +603,7 @@ test("[contract] H1: activation links agents, commands, skills, plugins, and the
   assert.equal(links[".config/opencode/opencode.json"], `${opencode}/global.opencode.json`)
   for (const name of ["agents", "commands", "skills", "plugins"]) assert.equal(links[`.config/opencode/${name}`], `${opencode}/${name}`, name)
   assert.equal(links[".config/opencode/tools/dfwsc-workflow-state.mjs"], `${opencode}/tools/dfwsc-workflow-state.mjs`)
-  for (const name of ["free-mode", "mixed-model-guard", "safety-guard", "dfwsc-reviewer-route"]) {
+  for (const name of ["safety-guard", "dfwsc-reviewer-route"]) {
     assert.ok(existsSync(join(repoRoot, links[".config/opencode/plugins"], name, "index.ts")), name)
   }
 })
@@ -685,7 +640,7 @@ function normalize(parsed, anthropic) {
 
 function agentKind(prompt) {
   if (/You name conversations/.test(prompt)) return "title"
-  if (/pure-delegation orchestrator/.test(prompt)) return "orchestrator"
+  if (/review the change|ship it|plain-build-review/.test(prompt)) return "orchestrator"
   if (/Review the supplied scope/.test(prompt)) return "reviewer"
   if (/You are a check runner/.test(prompt)) return "check"
   if (/You are a git workflow runner/.test(prompt)) return "git-runner"
@@ -797,21 +752,6 @@ async function startMock(script) {
   }
 }
 
-/** Launcher environment for a profile, captured with a stub `opencode` (nothing is launched). */
-function profileEnv(profile, extra = {}) {
-  const bin = freshDir("stub")
-  const dump = join(bin, "env.json")
-  writeFileSync(join(bin, "opencode"), `#!/bin/sh\nnode -e 'require("fs").writeFileSync(process.env.DUMP, JSON.stringify(process.env))'\n`)
-  chmodSync(join(bin, "opencode"), 0o755)
-  const result = spawnSync("sh", [profileScript, profile], {
-    env: { PATH: `${bin}${delimiter}${process.env.PATH}`, HOME: process.env.HOME, DUMP: dump, ...extra },
-    encoding: "utf8",
-  })
-  assert.equal(result.status, 0, result.stderr)
-  const env = JSON.parse(readFileSync(dump, "utf8"))
-  return Object.fromEntries(Object.entries(env).filter(([key]) => key.startsWith("OPENCODE_")))
-}
-
 /** The `link_path` pairs `setup-agent-configs.sh opencode` creates, read from the script itself (never run here). */
 function activationLinks() {
   const script = readFileSync(join(repoRoot, "setup-agent-configs.sh"), "utf8")
@@ -910,7 +850,7 @@ test("[runtime] loaded git-runner permissions deny combined short flags that hid
   try {
     const home = isolatedHome(mock.port)
     const dir = makeRepo("rt-git-runner-flags")
-    const { permissions } = (await debugAgents({ home, cwd: dir, env: profileEnv("mixed") }))["git-runner"]
+    const { permissions } = (await debugAgents({ home, cwd: dir, env: {} }))["git-runner"]
     for (const command of ["git commit -nm x", "git commit -n -m x", "git -C d commit -nm x", "git push -uf origin b"]) {
       assert.equal(effect(permissions, "shell", command), "deny", command)
     }
@@ -924,13 +864,13 @@ test("[runtime] loaded git-runner permissions deny combined short flags that hid
 
 const DENIED_REVIEWER_ACTIONS = ["edit", "write", "shell", "subagent", "question", "execute", "webfetch", "websearch", "skill", "external_directory", "browser", "github_create_pull_request"]
 
-test("[runtime] loaded agents: merged reviewer permissions, placeholder, and coordinator allowlists", { skip: noRuntime }, async () => {
+test("[runtime] loaded agents: merged reviewer permissions, placeholder, and normal Build access", { skip: noRuntime }, async () => {
   const mock = await startMock({})
   try {
     const home = isolatedHome(mock.port)
     const dfwsc = installStack(makeRepo("rt-agents"))
     const generic = makeRepo("rt-agents-generic")
-    const env = profileEnv("mixed")
+    const env = {}
 
     const loaded = await debugAgents({ home, cwd: dfwsc, env })
     const reviewer = loaded["dfwsc-reviewer"]
@@ -942,14 +882,11 @@ test("[runtime] loaded agents: merged reviewer permissions, placeholder, and coo
     assert.equal(effect(reviewer.permissions, "read", ".env"), "deny")
     assert.ok(!reviewer.permissions.some((rule) => rule.effect === "ask" && effect(reviewer.permissions, rule.action, rule.resource) === "ask"), "no effective ask rule that --auto could approve")
 
-    for (const name of ["orchestrator", "orchestrator-mixed"]) {
-      const permissions = loaded[name].permissions
-      assert.equal(effect(permissions, "subagent", "dfwsc-reviewer"), "allow", name)
-      assert.equal(effect(permissions, "subagent", "check"), "allow", name)
-      assert.equal(effect(permissions, "subagent", "git-runner"), "allow", name)
-      assert.equal(effect(permissions, "subagent", "general"), "deny", name)
-      assert.equal(effect(permissions, "shell"), "deny", name)
-    }
+    assert.ok(loaded.build)
+    assert.ok(loaded.plan)
+    for (const name of ["orchestrator", "orchestrator-mixed", "working"]) assert.equal(loaded[name], undefined)
+    assert.notEqual(effect(loaded.build.permissions, "shell"), "deny", "Build may perform leaf work")
+    assert.notEqual(effect(loaded.build.permissions, "subagent", "dfwsc-reviewer"), "deny")
 
     const placeholder = (await debugAgents({ home, cwd: generic, env }))["dfwsc-reviewer"]
     assert.equal(placeholder.mode, "subagent")
@@ -957,8 +894,6 @@ test("[runtime] loaded agents: merged reviewer permissions, placeholder, and coo
       assert.equal(effect(placeholder.permissions, action), "deny", `placeholder ${action}`)
     }
 
-    const go = (await debugAgents({ home, cwd: dfwsc, env: profileEnv("go") }))["dfwsc-reviewer"]
-    assert.deepEqual(go.model, { providerID: "dfwsc-blocked", id: "reviewer-route-unavailable" })
   } finally {
     await mock.close("loaded-agents")
   }
@@ -986,9 +921,7 @@ const delegateToReviewer = (extra = {}) => [
 ]
 
 for (const { label, agent, model, profile, override } of [
-  { label: "mixed coordinator (orchestrator-mixed, mixed profile)", agent: "orchestrator-mixed", model: "openai/gpt-5.6-sol", profile: "mixed", override: "openai/gpt-5.6-terra" },
-  { label: "strict coordinator (orchestrator, claude profile)", agent: "orchestrator", model: "claude-agent/opus", profile: "claude", override: "claude-agent/haiku" },
-  { label: "no launcher profile (plain opencode, orchestrator-mixed)", agent: "orchestrator-mixed", model: "openai/gpt-5.6-sol", profile: null, override: "opencode-go/glm-5.3-flash" },
+  { label: "plain Build", agent: "build", model: "openai/gpt-5.6-sol", profile: null, override: "opencode-go/glm-5.3-flash" },
 ]) {
   test(`[runtime] ${label}: delegates to the project reviewer on claude-agent/sonnet despite override ${override}; reviewer is read-only`, { skip: noRuntime }, async () => {
     const mock = await startMock({ orchestrator: delegateToReviewer({ model: override }), reviewer: REVIEWER_SCRIPT })
@@ -997,14 +930,15 @@ for (const { label, agent, model, profile, override } of [
       const dir = installStack(makeRepo(`rt-reviewer-${agent}`))
       writeFileSync(join(dir, ".env"), "SECRET_VALUE=fixture-secret\n")
       const before = readFileSync(join(dir, "src/app.js"), "utf8")
-      const env = profile ? profileEnv(profile) : {}
+      const env = {}
       if (!profile) assert.equal(env.OPENCODE_DFWSC_REVIEWER_ROUTE, undefined)
       const result = await opencode(["run", "--standalone", "--auto", "--format", "json", "--agent", agent, "-m", model, "review the change"], { home, cwd: dir, env })
       assert.equal(result.status, 0, result.stderr.slice(-2000))
 
       const coordinator = mock.requests.filter((request) => request.kind === "orchestrator")
       assert.ok(coordinator.length >= 2, "coordinator ran and received the subagent result")
-      assert.deepEqual([...coordinator[0].offered].sort(), ["question", "skill", "subagent"], "coordinator cannot do leaf work")
+      assert.ok(coordinator[0].offered.includes("shell"), "Build can do leaf work")
+      assert.ok(coordinator[0].offered.includes("subagent"), "Build can request independent review")
 
       const reviewer = mock.requests.filter((request) => request.kind === "reviewer")
       assert.ok(reviewer.length > 0, "the project reviewer actually ran")
@@ -1031,41 +965,15 @@ for (const { label, agent, model, profile, override } of [
   })
 }
 
-for (const [label, profile, extra, agent, model] of [
-  ["go profile", "go", {}, "orchestrator", "opencode-go/qwen3.8-max"],
-  ["codex profile", "codex", {}, "orchestrator", "openai/gpt-5.6-sol"],
-  ["mixed free mode", "mixed", { OPENCODE_FREE: "1" }, "orchestrator-mixed", "openai/gpt-5.6-sol"],
-]) {
-  test(`[runtime] ${label}: reviewer call is refused with an explicit blocker, no fallback model`, { skip: noRuntime }, async () => {
-    const mock = await startMock({ orchestrator: delegateToReviewer(), reviewer: [{ text: "should not run" }] })
-    try {
-      const home = isolatedHome(mock.port)
-      const dir = installStack(makeRepo(`rt-${profile}`))
-      const result = await opencode(["run", "--standalone", "--auto", "--format", "json", "--agent", agent, "-m", model, "review"], {
-        home,
-        cwd: dir,
-        env: profileEnv(profile, extra),
-      })
-      assert.equal(result.status, 0, result.stderr.slice(-2000))
-      assert.equal(mock.requests.filter((request) => request.kind === "reviewer").length, 0, "reviewer never ran")
-      assert.ok(!mock.requests.some((request) => request.provider === "claude-agent" && request.kind !== "title"), "no hidden Claude route")
-      const results = toolResults(mock.requests, "orchestrator").join("\n")
-      assert.match(results, /\[dfwsc-reviewer-route\] dfwsc-reviewer is blocked/)
-    } finally {
-      await mock.close(`blocked-${label}`)
-    }
-  })
-}
-
-test("[runtime] claude profile: reviewer runs on claude-agent/sonnet", { skip: noRuntime }, async () => {
+test("[runtime] plain Build: reviewer runs on claude-agent/sonnet without an override", { skip: noRuntime }, async () => {
   const mock = await startMock({ orchestrator: delegateToReviewer(), reviewer: [{ text: "review done" }] })
   try {
     const home = isolatedHome(mock.port)
     const dir = installStack(makeRepo("rt-claude"))
-    const result = await opencode(["run", "--standalone", "--auto", "--format", "json", "--agent", "orchestrator", "-m", "claude-agent/opus", "review"], {
+    const result = await opencode(["run", "--standalone", "--auto", "--format", "json", "--agent", "build", "-m", "openai/gpt-5.6-sol", "plain-build-review"], {
       home,
       cwd: dir,
-      env: profileEnv("claude"),
+      env: {},
     })
     assert.equal(result.status, 0, result.stderr.slice(-2000))
     const reviewer = mock.requests.filter((request) => request.kind === "reviewer")
@@ -1081,10 +989,10 @@ test("[runtime] generic project: the placeholder reviewer is inert", { skip: noR
   try {
     const home = isolatedHome(mock.port)
     const dir = makeRepo("rt-generic")
-    const result = await opencode(["run", "--standalone", "--auto", "--format", "json", "--agent", "orchestrator-mixed", "-m", "openai/gpt-5.6-sol", "review"], {
+    const result = await opencode(["run", "--standalone", "--auto", "--format", "json", "--agent", "build", "-m", "openai/gpt-5.6-sol", "plain-build-review"], {
       home,
       cwd: dir,
-      env: profileEnv("mixed"),
+      env: {},
     })
     assert.equal(result.status, 0, result.stderr.slice(-2000))
     const placeholder = mock.requests.filter((request) => request.kind === "other" && request.provider === "claude-agent")
@@ -1204,8 +1112,7 @@ const worker = (commands) => ({ prompt, toolResults }) => {
 const preflightLink = (home) => `"${join(home, ".config/opencode/tools/dfwsc-workflow-state.mjs")}"`
 
 const COORDINATORS = [
-  { agent: "orchestrator-mixed", profile: "mixed", model: "openai/gpt-5.6-sol" },
-  { agent: "orchestrator", profile: "claude", model: "claude-agent/opus" },
+  { agent: "build", profile: "none", model: "openai/gpt-5.6-sol" },
 ]
 
 for (const c of COORDINATORS) {
@@ -1231,7 +1138,7 @@ for (const c of COORDINATORS) {
     const result = await opencode(["run", "--standalone", "--auto", "--format", "json", "--agent", c.agent, "-m", c.model, "ship it"], {
       home,
       cwd: dir,
-      env: { ...profileEnv(c.profile), PATH: basePath },
+      env: { PATH: basePath },
     })
     assert.equal(result.status, 0, result.stderr.slice(-2000))
     const check = mock.requests.filter((request) => request.kind === "check")
@@ -1276,7 +1183,7 @@ for (const c of COORDINATORS) {
     const result = await opencode(["run", "--standalone", "--auto", "--format", "json", "--agent", c.agent, "-m", c.model, "ship it"], {
       home,
       cwd: dir,
-      env: { ...profileEnv(c.profile), PATH: basePath },
+      env: { PATH: basePath },
     })
     assert.equal(result.status, 0, result.stderr.slice(-2000))
     const checks = mock.requests.filter((request) => request.kind === "check")

@@ -38,7 +38,7 @@ Then symlink the configs for whichever tools you use. The symlinks point your lo
 ```bash
 cd ~/dfwsc/agents.dfwsc.config
 
-# Link Claude Code, OpenCode, and Codex configs, and install Plannotator
+# Link Claude Code, OpenCode, and Codex configs
 ./setup-agent-configs.sh all
 
 # Or set up one piece
@@ -48,10 +48,10 @@ cd ~/dfwsc/agents.dfwsc.config
 ./setup-agent-configs.sh codex
 ./setup-agent-configs.sh gemini
 ./setup-agent-configs.sh hermes
-./setup-agent-configs.sh plannotator
 ```
 
-The manual commands below do the same thing if you prefer to see each symlink.
+Use one canonical checkout when running setup; all managed OpenCode links point
+to that checkout. The other tools' manual examples are below.
 
 Re-running setup migrates a legacy directory of per-file links only when every
 entry resolves to the same named entry in the intended source directory.
@@ -64,30 +64,31 @@ Install Claude Code, OpenCode, and/or Codex separately before launching them. Th
 ### OpenCode
 
 ```bash
-# Global config (model, providers, agent model assignments)
-mkdir -p ~/.config/opencode/tools
-ln -sf ~/dfwsc/agents.dfwsc.config/ai-code-agents/opencode/global.opencode.json ~/.config/opencode/opencode.json
-ln -sfn ~/dfwsc/agents.dfwsc.config/ai-code-agents/opencode/agents ~/.config/opencode/agents
-ln -sfn ~/dfwsc/agents.dfwsc.config/ai-code-agents/opencode/commands ~/.config/opencode/commands
-ln -sfn ~/dfwsc/agents.dfwsc.config/ai-code-agents/opencode/skills ~/.config/opencode/skills
-ln -sf ~/dfwsc/agents.dfwsc.config/ai-code-agents/opencode/tools/db-readonly.mjs ~/.config/opencode/tools/db-readonly.mjs
-npm install --prefix ~/.config/opencode better-sqlite3 pg mysql2 mssql
+./setup-agent-configs.sh opencode
+opencode
 ```
 
-Add your API keys to your shell profile (`~/.bashrc` or `~/.zshrc`):
-```bash
-export OPENROUTER_API_KEY=your-key-here
-# If using OpenCode Zen, connect via /connect inside OpenCode
-# Supabase MCP entries in global.opencode.json read the project ref from this variable
-export SUPABASE_MCP_PROJECT_REF=<your-project-ref>
-# Remote Brain MCP URL used by the "brain" entry in global.opencode.json
-export BRAIN_MCP_URL=<https://your-brain-host/api/mcp>
-```
+Built-in **Build** is the default; built-in **Plan** remains available.
+Specialists are optional except where project rules require independent review.
+One global config owns model assignments; project configs keep only project
+integrations. Git/secret safety and DFWSC review/verification gates remain active.
 
-If you did not run `./setup-agent-configs.sh all`, install the plannotator binary separately for the plan review UI:
-```bash
-./setup-agent-configs.sh plannotator
-```
+Setup links global instructions, terminal preferences, agents, commands, skills,
+plugins, and helper tools. It refuses customized regular instruction/preference
+files: merge them into the repository first, then back them up and move them
+aside. Known legacy shell wrappers and MCP toggles are removed with a private
+backup; unknown wrappers are refused. OpenCode watches configuration changes;
+use `/reload` if needed, and open a fresh shell after launch-wiring changes.
+
+Personal Claude configuration/authentication remains in `~/.claude-personal`,
+selected through the Claude Agent provider rather than a shell wrapper.
+No visual plan-review plugin, command, or skill is installed for OpenCode.
+Setup no longer installs a shared plan-review executable; other tools'
+configurations and an already-installed executable are untouched.
+
+See [OpenCode setup](ai-code-agents/opencode/README.md) for machine-local
+credentials, helper dependencies, and verification commands. Never commit tokens
+or authentication files.
 
 ### Claude Code
 

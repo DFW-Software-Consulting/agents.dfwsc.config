@@ -9,8 +9,8 @@ From the repo root, link Claude Code config into `~/.claude/`:
 ```bash
 ./setup-agent-configs.sh claude
 
-# Optional: install the Plannotator CLI used by Plannotator commands/skills
-./setup-agent-configs.sh plannotator
+# Plannotator commands/skills require a separately installed Plannotator CLI.
+# The shared setup script no longer installs that executable.
 ```
 
 Manual equivalent:

@@ -31,7 +31,7 @@ This directory contains DFWSC configuration and setup material for the AI coding
 Clone this repo, then run the setup script from the repo root to symlink local tool config back to the checked-out files:
 
 ```bash
-# Claude Code + OpenCode + Codex config, OpenCode helper deps, and Plannotator CLI
+# Claude Code + OpenCode + Codex config and OpenCode helper deps
 ./setup-agent-configs.sh all
 
 # Or set up one piece at a time
@@ -40,10 +40,15 @@ Clone this repo, then run the setup script from the repo root to symlink local t
 ./setup-agent-configs.sh codex
 ./setup-agent-configs.sh gemini
 ./setup-agent-configs.sh hermes
-./setup-agent-configs.sh plannotator
 ```
 
 The script does not install Claude Code, OpenCode, Codex, or Gemini themselves. Install the tools you use first, then run the setup script. The `all` target intentionally does not link Gemini; run `gemini` explicitly so existing real `~/.gemini/agents` or `~/.gemini/commands` directories are not silently replaced. The `hermes` target never edits `~/.hermes/config.yaml`; it prints the `skills.external_dirs` entry to add (see [`hermes/README.md`](hermes/README.md)).
+
+OpenCode uses built-in Build by default and keeps built-in Plan. Specialists
+are optional, with project-required DFWSC gates preserved. Its model assignments,
+global instructions, and terminal preferences are managed in this checkout.
+See [OpenCode](opencode/README.md) for safe migration, local credentials, and
+verification. Setup no longer installs the shared visual plan-review CLI.
 
 ### 1. OpenCode Installation
 

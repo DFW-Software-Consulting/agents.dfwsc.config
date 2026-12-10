@@ -5,7 +5,7 @@ import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..")
-const configPaths = ["global.opencode.json", "opencode.json"]
+const configPaths = ["global.opencode.json", "opencode.json", "../../opencode.json"]
 const deprecatedTopLevel = new Set([
   "provider",
   "agent",
@@ -30,11 +30,18 @@ const configs = configPaths.map((name) => {
   }
   if (!Array.isArray(value.plugins)) fail(`${name} must use the V2 plugins array`)
   if (!value.mcp?.servers) fail(`${name} must use mcp.servers`)
+  if (name !== "global.opencode.json" && (value.agents || value.model || value.default_agent)) {
+    fail(`${name} duplicates global model or agent defaults`)
+  }
+  if (JSON.stringify(value.plugins).toLowerCase().includes("plannotator")) fail(`${name} loads a retired plugin`)
   return [name, value]
 })
 
 const globalConfig = configs.find(([name]) => name === "global.opencode.json")[1]
 if (globalConfig.mcp.servers.slack) fail("Slack MCP must stay disabled until credentials are intentionally configured")
+if (!globalConfig.policies.some((p) => p.action === "skill.use" && p.resource === "plannotator*" && p.effect === "deny")) {
+  fail("Removed skills must also be blocked in compatibility discovery paths")
+}
 
 // Machine-specific MCP values stay as env placeholders; live values come from the local environment.
 const portableMcpValues = [
@@ -54,9 +61,10 @@ for (const [server, ok] of portableMcpValues) {
   const value = globalConfig.mcp.servers[server]
   if (!value || !ok(value)) fail(`global.opencode.json mcp.servers.${server} must use its {env:...} placeholder, not a literal`)
 }
-for (const [name, value] of configs) {
-  if (value.providers?.openai?.settings?.apiKey !== "{env:OPENAI_API_KEY}") fail(`${name} providers.openai apiKey must be {env:OPENAI_API_KEY}`)
-}
+if (globalConfig.providers?.openai?.settings?.apiKey !== "{env:OPENAI_API_KEY}") fail("OpenAI key must use an environment placeholder")
+if (globalConfig.default_agent !== "build") fail("Build must be the default")
+if (globalConfig.model.includes("#")) fail("Root model must not contain a variant")
+if (globalConfig.providers?.["claude-agent"]?.settings?.configDir !== "~/.claude-personal") fail("Preserve personal Claude account selection")
 
 for (const entry of globalConfig.plugins) {
   const target = typeof entry === "string" ? entry : entry.package
@@ -64,7 +72,7 @@ for (const entry of globalConfig.plugins) {
   const path = resolve(root, target)
   if (!statSync(path).isDirectory()) fail(`local plugin is not a directory: ${target}`)
 }
-for (const name of ["free-mode", "mixed-model-guard", "safety-guard", "dfwsc-reviewer-route"]) {
+for (const name of ["safety-guard", "dfwsc-reviewer-route"]) {
   const path = join(root, "plugins", name)
   if (!statSync(path).isDirectory()) fail(`required V2 plugin directory is missing: plugins/${name}`)
 }
@@ -74,22 +82,17 @@ for (const name of readdirSync(join(root, "agents"))) {
   const text = readFileSync(join(root, "agents", name), "utf8")
   const end = text.indexOf("\n---\n", 4)
   const frontmatter = text.slice(4, end)
+  if (/^model:/m.test(frontmatter)) fail(`${name} duplicates the central model assignments`)
+  if (["orchestrator.md", "orchestrator-mixed.md", "working.md"].includes(name)) fail(`${name} is retired`)
   if (/^permission:/m.test(frontmatter)) fail(`${name} retains V1 permission frontmatter`)
   if (/^\s+(bash|task):/m.test(frontmatter)) fail(`${name} retains a V1 permission action`)
   if (!/^permissions:/m.test(frontmatter)) fail(`${name} has no V2 permissions array`)
 }
 
-// The project-installed DFWSC reviewer: both coordinators allow it by exact name only,
-// and each config map carries a deny-all placeholder holding the personal model binding.
-for (const name of ["orchestrator.md", "orchestrator-mixed.md"]) {
-  const text = readFileSync(join(root, "agents", name), "utf8")
-  const frontmatter = text.slice(4, text.indexOf("\n---\n", 4))
-  const subagentResources = [...frontmatter.matchAll(/- action: "subagent"\n\s+resource: "([^"]+)"\n\s+effect: (\w+)/g)]
-  const allowed = subagentResources.filter(([, , effect]) => effect === "allow").map(([, resource]) => resource)
-  if (!allowed.includes("dfwsc-reviewer")) fail(`${name} does not allow the dfwsc-reviewer subagent`)
-  const wild = allowed.filter((resource) => /[*?]/.test(resource))
-  if (wild.length) fail(`${name} allows wildcard subagents: ${wild.join(", ")}`)
-  if (!text.includes('dfwsc-workflow-state.mjs --cwd "')) fail(`${name} does not run the DFWSC workflow preflight with a quoted --cwd`)
+// Built-in Build retains the project-required workflow without a custom coordinator.
+const instructions = readFileSync(join(root, "AGENTS.md"), "utf8")
+for (const phrase of ['dfwsc-workflow-state.mjs --cwd "', "Never fall back to the generic workflow", "two fix rounds", "dfwsc-stack verify"]) {
+  if (!instructions.includes(phrase)) fail(`Global instructions lack ${phrase}`)
 }
 // Activation must link the local plugins and the preflight tool the prompts call.
 const setup = readFileSync(resolve(root, "../../setup-agent-configs.sh"), "utf8")
@@ -101,7 +104,7 @@ for (const [source, target] of [
     fail(`setup-agent-configs.sh does not link ${source}`)
   }
 }
-for (const [name, value] of configs) {
+for (const [name, value] of configs.filter(([name]) => name === "global.opencode.json")) {
   const reviewer = value.agents?.["dfwsc-reviewer"]
   if (!reviewer) fail(`${name} has no dfwsc-reviewer binding`)
   if (reviewer.mode !== "subagent") fail(`${name} dfwsc-reviewer placeholder must be a subagent`)

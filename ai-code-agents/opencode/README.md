@@ -1,187 +1,118 @@
-# OpenCode Config
+# OpenCode
 
-Configuration for [OpenCode](https://opencode.ai) — terminal AI assistant.
+## Install and launch
 
-## Setup (New Machine)
+Run from the canonical checkout you intend to maintain:
 
-From the repo root, link OpenCode config into `~/.config/opencode/`:
-
-```bash
+```sh
 ./setup-agent-configs.sh opencode
-
-# Optional: install the Plannotator CLI used by the configured plugin/commands
-./setup-agent-configs.sh plannotator
+opencode
 ```
 
-Manual equivalent:
+Requires OpenCode V2, Python 3, Node.js/npm, and zsh for shell verification.
+Setup never installs OpenCode or changes Claude credentials. It links everything
+under `~/.config/opencode` to this checkout, including `AGENTS.md`, `cli.json`,
+agents, commands, skills, safety plugins, Git helpers, DB tools, and the DFWSC
+preflight. Existing customized regular files are refused, not overwritten.
+Identical instruction/preference files can be migrated with a retained backup.
+Use `SETUP_SKIP_NPM=1` to skip optional DB wrapper dependency installation.
 
-```bash
-mkdir -p ~/.config/opencode
-mkdir -p ~/.config/opencode/tools
+The installer removes known old shell wrappers/toggles from `.zshrc`, keeping a
+mode-600 backup. Unknown `opencode` wrappers require manual review. It removes
+only recognized provider-launcher symlinks from `~/.local/bin`; custom binaries
+are untouched. A new interactive shell then resolves plain `opencode` to the
+installed binary. No provider-profile wrapper or implicit `--standalone` is used.
 
-# Global config (model, providers, agent model assignments)
-ln -sf ~/dfwsc/agents.dfwsc.config/ai-code-agents/opencode/global.opencode.json ~/.config/opencode/opencode.json
-ln -sfn ~/dfwsc/agents.dfwsc.config/ai-code-agents/opencode/agents ~/.config/opencode/agents
-ln -sfn ~/dfwsc/agents.dfwsc.config/ai-code-agents/opencode/commands ~/.config/opencode/commands
-ln -sfn ~/dfwsc/agents.dfwsc.config/ai-code-agents/opencode/skills ~/.config/opencode/skills
+Config changes are watched; use `/reload` if necessary. Existing sessions may
+retain their agent/model choice; new sessions default to **Build**. Built-in
+**Plan** is still available for read-only planning. There is no custom Working
+or coordination mode.
 
-# Local V2 plugins (auto-loaded from this directory): safety-guard, mixed-model-guard,
-# free-mode, and dfwsc-reviewer-route. Without this link none of them load.
-ln -sfn ~/dfwsc/agents.dfwsc.config/ai-code-agents/opencode/plugins ~/.config/opencode/plugins
+## Configuration source
 
-# Read-only DB wrapper for working mode
-ln -sf ~/dfwsc/agents.dfwsc.config/ai-code-agents/opencode/tools/db-readonly.mjs ~/.config/opencode/tools/db-readonly.mjs
+`global.opencode.json` is the sole default/specialist model assignment source.
+The existing specialist models are retained, without profile overlays. Build uses
+`openai/gpt-5.6-sol#medium`, Plan uses `claude-agent/opus`; other assignments
+are in the global `agents` map. File-based specialists contain behavior and
+permissions, not model assignments. Project configs contain only integrations.
 
-# Read-only DFWSC workflow preflight used by the orchestrators
-ln -sf ~/dfwsc/agents.dfwsc.config/ai-code-agents/opencode/tools/dfwsc-workflow-state.mjs ~/.config/opencode/tools/dfwsc-workflow-state.mjs
-npm install --prefix ~/.config/opencode better-sqlite3 pg mysql2 mssql
+Work directly in Build; invoke specialists when useful, requested, or required
+by project instructions. `AGENTS.md` owns global workflow instructions and
+delegation announcements; `cli.json` owns terminal preferences.
+
+Only `safety-guard` and `dfwsc-reviewer-route` remain as local plugins.
+Git/secret policies remain in the global config. The independent reviewer guard
+reads its approved model from that same config and drops per-call overrides.
+No visual plan-review plugin, commands, or skills are loaded. Built-in Plan is
+unrelated to that removed integration. Other tools and shared executables are
+not removed. OpenCode policy blocks that integration's skills from compatibility
+directories too, so Claude/Codex copies cannot make it reappear here.
+
+## DFWSC project gates
+
+Before implementation/verification, review, or shipping, Build runs (directly or
+through `check`):
+
+```sh
+node ~/.config/opencode/tools/dfwsc-workflow-state.mjs --cwd "<repo>" --operation deliver
 ```
 
-Add your API keys to your shell profile:
-```bash
-export OPENAI_API_KEY=your-key-here
+Use `review` or `ship` for those operations. The preflight writes nothing;
+it may execute a trusted preinstalled stack CLI's `doctor`. `generic` follows
+normal project rules; `dfwsc` uses project DFWSC skills; `blocked` stops the
+operation without generic fallback. The CLI is never installed automatically.
+
+Keep the project-installed, read-only `dfwsc-reviewer`, primary-owned independent
+review, and the two-fix-round limit. The global reviewer entry is an inert,
+deny-all placeholder outside DFWSC projects. The approved route remains
+`claude-agent/sonnet`, without fallback. For shipping, require a clean committed
+non-default branch and a current `dfwsc-stack verify` stamp; passing checks alone
+are not the stamp. See `AGENTS.md` for the complete role/gate contract.
+
+## Machine-local credentials and helpers
+
+Keep credentials outside Git. Provider login uses `/connect`; Claude Agent uses
+the existing `~/.claude-personal` login via `providers.claude-agent.settings.configDir`.
+This does not change the normal Claude account or either account's files.
+
+The OpenCode server needs the configured environment variables:
+
+- `OPENAI_API_KEY` when using API-key auth rather than a connected account.
+- `GITHUB_TOKEN` (the local GitHub helper may also use `gh` auth).
+- `NEXTCLOUD_URL`, `NEXTCLOUD_USER`, `NEXTCLOUD_PASSWORD`.
+- `COOLIFY_URL`, `COOLIFY_TOKEN`.
+- `SUPABASE_MCP_PROJECT_REF`, `SUPABASE_ACCESS_TOKEN`.
+- `BRAIN_MCP_URL` for the remote Brain endpoint.
+- Stripe's existing machine-local helper sources `~/.secrets`.
+
+The ignored local `.env` and shell credential sources are not installed or
+rewritten by setup. Export required variables securely to the server environment;
+never print secret values during diagnostics.
+
+MCP helpers require `npx`, `uvx` (Nextcloud), `bun` (local Brain), and the
+machine-local `~/.config/opencode/github-mcp.sh` and
+`~/.config/opencode/tools/brain-mcp.ts`. They are not copied into this repository;
+provision/review them separately. Playwright needs its browser dependencies.
+The retained DB wrapper needs `better-sqlite3`, `pg`, `mysql2`, and `mssql`.
+
+Check `opencode mcp list` separately from config validation. For OAuth servers
+awaiting authentication, open `/mcps`, choose the server, and sign in.
+An unset variable, missing helper, or disconnected OAuth server is a machine
+integration issue, not a reason to bypass review/verification gates.
+
+## Verification
+
+```sh
+node ai-code-agents/opencode/tools/validate-v2-config.mjs
+bash tests/run-setup-agent-configs-tests.sh
+python3 -m unittest discover -s tests -p '*test.py'
+node --test ai-code-agents/opencode/test/*.test.mjs
+opencode debug agents
+opencode plugin list
+opencode mcp list
 ```
 
-## What's Included
-
-| Directory/File | Purpose |
-|---|---|
-| `agents/` | Subagents with per-agent model assignments |
-| `commands/` | Slash commands (`/qa`, `/git`, `/smallwins`, etc.) |
-| `skills/` | Reusable instruction sets |
-| `tools/` | Local utility scripts, including the read-only DB wrapper |
-| `global.opencode.json` | Global config — symlink to `~/.config/opencode/opencode.json` |
-| `opencode.json` | Project-level config with agent model assignments |
-
-## Model Strategy
-
-Launch an isolated OpenCode instance with a provider-only model profile:
-
-```bash
-opencode [directory]         # Mixed OpenCode Go and Claude subagent team
-opencode-codex [directory]   # OpenAI Codex: Sol, Terra, and Luna
-opencode-go [directory]      # OpenCode Go models only
-opencode-claude [directory]  # Claude Agent: Opus, Sonnet, and Haiku
-```
-
-Each command passes additional arguments through to OpenCode and uses
-`--standalone` so its model environment cannot leak into another profile through
-the shared background service. Run any launcher with `--print-env` to inspect its
-complete assignment without starting OpenCode.
-
-New sessions use the profile-appropriate orchestrator primary agent. It
-classifies each work unit, selects the narrowest specialist, and therefore
-selects that specialist's model from the active profile. Fast lookup/check work
-uses the fast tier, normal analysis and review use balanced specialists, and
-implementation or high-risk work uses flagship specialists. Existing sessions
-retain their previously selected primary agent; start a new session to use
-automatic routing.
-
-Mixed `opencode` sessions use `orchestrator-mixed`. On an explicit provider
-quota, rate-limit, overload, or temporary model-capacity failure, it retries the
-same specialist at the equivalent tier on the other allowed provider. Subagents
-use only OpenCode Go and Claude: OpenCode Go → Claude or Claude → OpenCode Go.
-Each is attempted at most once per work unit, then the orchestrator stops and
-reports the capacity blocker. Provider-only launchers continue to use the strict
-`orchestrator` and never cross their provider boundary.
-
-The mixed profile keeps its conversational primary model independent, but does
-not assign that model to any subagent. Mixed subagent environment overrides are
-accepted only when they use an `opencode-go/*` or `claude-agent/*` model; the
-launcher exits before starting OpenCode if an override, `OPENCODE_FREE_MODEL`, or
-any subagent's config binding resolves to another provider or to nothing. At
-runtime, `plugins/mixed-model-guard` pins any unbound subagent to an allowed
-model, drops disallowed per-call subagent model overrides, and blocks any
-remaining non-allowed model request from a child session.
-
-| Profile | Flagship | Balanced | Fast |
-|---|---|---|---|
-| Mixed (default) | OpenCode Go Qwen or Claude Opus | Claude Sonnet and OpenCode Go GLM/Kimi/MiniMax by specialty | OpenCode Go GLM Flash |
-| Codex | `openai/gpt-5.6-sol` | `openai/gpt-5.6-terra` | `openai/gpt-5.6-luna` |
-| OpenCode Go | `opencode-go/qwen3.8-max` | GLM, Kimi, MiMo, and MiniMax models | `opencode-go/glm-5.3-flash` |
-| Claude | `claude-agent/opus` | `claude-agent/sonnet` | `claude-agent/haiku` |
-
-`tools/model-profile.sh` contains the complete per-agent assignments and allows
-environment-variable overrides for individual tiers.
-
-## DFWSC projects
-
-Both orchestrators select a workflow before implementation, review, verification,
-or Git work by having `check` run the read-only preflight:
-
-```bash
-node ~/.config/opencode/tools/dfwsc-workflow-state.mjs --cwd <repo> --operation deliver|review|ship [--cli <path>]
-```
-
-It prints JSON with `state` (`generic`, `dfwsc`, or `blocked`), `reasons`,
-`effectiveRoot`, and per-operation `capabilities`, and exits 3 when blocked. Config
-is resolved like the stack's hooks: git toplevel, then the main worktree root, then
-the directory. No DFWSC files means `generic` (the existing workflow, unchanged).
-Malformed config, orphaned or modified installation files, a reviewer that is not
-default-deny read-only, an unhealthy `dfwsc-stack doctor`, an incompatible reviewer
-route, or (for `ship`) no preinstalled `dfwsc-stack` CLI means `blocked`: report it,
-never fall back to the generic flow. Git is run with inherited `GIT_*` variables
-removed; if git cannot run where a repository or DFWSC files exist above the cwd, the
-result is `blocked` (`git-unavailable`). Every loaded copy of the reviewer, skills, and
-plugin between the cwd and the worktree root must match the install manifest, and no
-project config may redefine `dfwsc-reviewer`.
-
-The preflight writes nothing, but it does execute the CLI's `doctor`, so the CLI must
-be trusted: `--cli` or `DFWSC_STACK_CLI` must be absolute, only absolute `PATH`
-entries are searched, and a CLI whose real path lies inside the inspected project is
-refused (`cli-untrusted`). A separate stack checkout or global install is allowed. The
-CLI is never installed.
-
-In a `dfwsc` project the DFWSC skills own delivery, review, verification, and
-shipping. Implementation workers change code, `check` runs verification and
-`dfwsc-stack verify` (the only command that writes the stamp), the coordinator
-invokes the project's `dfwsc-reviewer` directly, and `git-runner` performs only the
-authorized Git/PR steps. The generic `git-workflow` defers to DFWSC before its own
-phases.
-
-Reviewer routing is personal, never in the portable stack templates.
-`tools/model-profile.sh` binds `dfwsc-reviewer` to `claude-agent/sonnet` in the
-mixed and Claude profiles. In the Codex and Go profiles, and in mixed free mode, the
-route is reported as blocked (`OPENCODE_DFWSC_REVIEWER_ROUTE`), the reviewer is bound
-to an unroutable placeholder model, and `plugins/dfwsc-reviewer-route` refuses the
-reviewer call. The plugin also drops every per-call reviewer model override (there is
-no approved fallback route) and, in plain `opencode` without a launcher profile, pins
-the reviewer to `claude-agent/sonnet` explicitly. The `dfwsc-reviewer` entries in `global.opencode.json` and
-`opencode.json` are deny-all placeholders that carry the model binding; a project's
-own reviewer file supplies the real prompt and permissions.
-
-## Agents
-
-See the [`agents/`](agents/) directory for the active agent definitions and invocation guidance.
-
-## Additional Resources
-
-- [awesome-opencode](https://github.com/awesome-opencode/awesome-opencode) — curated list of OpenCode plugins, skills, agents, and community resources
-- [plannotator](https://plannotator.ai) — visual plan review UI (already configured as a plugin)
-- [OpenCode V2 docs](https://opencode.ai/v2/docs/)
-
-| Command | What it does |
-|---|---|
-| `/qa` | Code review — cleanliness, idioms, coupling, cohesion |
-| `/git` | Safe commit, push, PR, and issue workflows through `git-workflow` |
-| `/lint` | Run lint in the check subagent and summarize issues |
-| `/prettier` | Run Prettier check mode in the check subagent |
-| `/smallwins` | Read-only codebase audit — dead code, naming, lint drift |
-| `/ce/prompt` | Build or improve an agent prompt artifact |
-| `/ce/rr` | Research the codebase and save findings |
-| `/ce/QA` | Read-only QA review of recent changes |
-| `/ce/slop` | Remove AI-generated bloat from diff against main |
-| `/ce/cm` | Context compact — summarize state before token limit |
-| `/ce/kb-log` | Create a knowledge base entry |
-
-## Skills
-
-| Skill | What it does |
-|---|---|
-| `git-workflow` | Safe commit/push/PR lifecycle with pre-hook enforcement |
-| `worktree-hygiene` | Git worktree management scripts |
-| `codebase-research` | Structure map, symbol index, AST scan scripts |
-| `deep-review-workflow` | Autonomous code review + fix workflow |
-| `biome-autofix` | Run Biome linter and auto-fix issues |
-| `fallow` | JavaScript/TypeScript codebase health, dead-code, duplication, boundaries, and changed-code risk |
-| `new-skill` | Scaffold a new skill across all tools |
+Workflow tests use disposable repositories and a scripted model endpoint, never
+real provider calls or remote pushes. Full integration needs a sibling
+`dfwsc-stack` checkout (or `DFWSC_STACK_DIR`) and the installed OpenCode binary;
+unavailable prerequisites are reported as skips, not passes.

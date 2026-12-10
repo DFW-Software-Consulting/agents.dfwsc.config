@@ -516,6 +516,11 @@ tc_out="$(bash "$here/run-context-docs-start-tests.sh" 2>&1)"; tc_rc=$?
 if [ "$tc_rc" -eq 0 ]; then pass=$((pass + 1)); echo "ok   - context-docs-start tool card suite: $(tail -1 <<<"$tc_out")"
 else fail=$((fail + 1)); echo "FAIL - context-docs-start tool card suite"; grep -E '^FAIL|passed' <<<"$tc_out" | sed 's/^/       /'; fi
 
+# the no-google-url-redirect hook suite (its own script; counted here as one result)
+ng_out="$(bash "$here/run-no-google-url-redirect-tests.sh" 2>&1)"; ng_rc=$?
+if [ "$ng_rc" -eq 0 ]; then pass=$((pass + 1)); echo "ok   - no-google-url-redirect suite: $(tail -1 <<<"$ng_out")"
+else fail=$((fail + 1)); echo "FAIL - no-google-url-redirect suite"; grep -E '^FAIL|passed' <<<"$ng_out" | sed 's/^/       /'; fi
+
 # craft-stack-update-check suite (its own script; counted here as one result)
 cu_out="$(bash "$here/run-craft-update-check-tests.sh" 2>&1)"; cu_rc=$?
 if [ "$cu_rc" -eq 0 ]; then pass=$((pass + 1)); echo "ok   - craft update check suite: $(tail -1 <<<"$cu_out")"

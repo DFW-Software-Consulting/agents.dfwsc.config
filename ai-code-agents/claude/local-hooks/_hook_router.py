@@ -18,6 +18,7 @@ import tempfile
 import threading
 import time
 
+START = time.monotonic()
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOL_EVENTS = {"PreToolUse", "PostToolUse", "PostToolUseFailure"}
 TEXT_CONTEXT_EVENTS = {"UserPromptSubmit", "SessionStart", "PostToolUse", "PostToolUseFailure"}
@@ -43,7 +44,7 @@ def log(msg):
 
 
 def parse_headers(path):
-    h = {"matcher": None, "timeout": None, "swallow": False}
+    h = {"matcher": None, "timeout": None, "swallow": False, "payload_regex": None}
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
             for _, line in zip(range(20), f):
@@ -53,6 +54,9 @@ def parse_headers(path):
                 m = re.match(r"#\s*timeout:\s*(\d+)\s*$", line)
                 if m:
                     h["timeout"] = int(m.group(1))
+                m = re.match(r"#\s*payload-regex:\s*(.+?)\s*$", line)
+                if m:
+                    h["payload_regex"] = m.group(1)
                 if re.match(r"#\s*swallow-errors\s*$", line):
                     h["swallow"] = True
     except OSError:
@@ -60,7 +64,7 @@ def parse_headers(path):
     return h
 
 
-def list_children(event, tool_name):
+def list_children(event, tool_name, raw=""):
     out = []
     root = os.path.join(HERE, "domains")
     try:
@@ -85,13 +89,25 @@ def list_children(event, tool_name):
                 except re.error:
                     log("bad matcher in %s" % p)
                     continue
+            if h["payload_regex"] is not None:
+                try:
+                    if not re.search(h["payload_regex"], raw, re.S):
+                        continue
+                except re.error:
+                    log("bad payload-regex in %s" % p)
+                    continue
             out.append({"domain": dom, "name": n, "path": p, **h})
     return out
 
 
+def deadline(budget):
+    """One monotonic deadline from router start, leaving a margin inside --budget."""
+    return START + max(budget - 2, 1)
+
+
 def child_timeout(c, budget):
     t = c["timeout"] if c["timeout"] is not None else 10
-    return max(1, min(t, budget - 2))
+    return max(0.2, min(t, deadline(budget) - time.monotonic()))
 
 
 def run_child(c, data, budget, res, idx):
@@ -112,7 +128,7 @@ def run_child(c, data, budget, res, idx):
         except OSError:
             pass
         try:
-            p.communicate(timeout=5)
+            p.communicate(timeout=1)
         except Exception:
             pass
         log("timeout after %ss: %s" % (t, c["name"]))
@@ -164,11 +180,20 @@ def merge(event, results):
     stops = []
     sysmsgs = []
     suppress = []
+    extra = {}  # unknown hookSpecificOutput fields: first child (by name order) wins a conflict
+    KNOWN = {"hookEventName", "additionalContext", "permissionDecision", "permissionDecisionReason", "updatedInput"}
     for name, o in objs:
         hso = o.get("hookSpecificOutput")
         hso = hso if isinstance(hso, dict) else {}
         if isinstance(hso.get("additionalContext"), str) and hso["additionalContext"]:
             ctx.append((name, hso["additionalContext"]))
+        for k, v in hso.items():
+            if k in KNOWN:
+                continue
+            if k not in extra:
+                extra[k] = v
+            elif extra[k] != v:
+                log("conflicting hookSpecificOutput.%s from several hooks; keeping the first" % k)
         lvl = hso.get("permissionDecision")
         reason = hso.get("permissionDecisionReason") or ""
         if event == "PreToolUse":
@@ -212,6 +237,8 @@ def merge(event, results):
             hso_out["permissionDecision"] = final
             if reasons:
                 hso_out["permissionDecisionReason"] = "\n".join(reasons)
+    for k, v in extra.items():
+        hso_out[k] = v
     if hso_out:
         hso_out["hookEventName"] = event
         result["hookSpecificOutput"] = hso_out
@@ -229,40 +256,38 @@ def merge(event, results):
     return (2 if rc_any2 else 0), stdout, "\n".join(errs) + ("\n" if errs else "")
 
 
-def exec_single(c, data):
-    """Hand over to the child with the same stdin bytes; native exit code, stdout and stderr."""
+def run_single(c, data, budget):
+    """One matching child: same stdin bytes, stdout and stderr inherited (byte-identical), exit code
+    passed through, header timeout enforced on its process group. With swallow-errors the child's
+    stderr is dropped, its exit becomes 0 and stdout is kept."""
+    t = child_timeout(c, budget)
     tf = tempfile.TemporaryFile()
     tf.write(data)
     tf.flush()
     tf.seek(0)
-    os.dup2(tf.fileno(), 0)
-    tf.close()
-    os.execv(c["path"], [c["path"]])
-
-
-def run_swallowed(c, data, budget):
-    t = child_timeout(c, budget)
+    sys.stdout.flush()
     try:
-        p = subprocess.Popen([c["path"]], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                             stderr=subprocess.DEVNULL, start_new_session=True)
+        p = subprocess.Popen([c["path"]], stdin=tf, stderr=subprocess.DEVNULL if c["swallow"] else None,
+                             start_new_session=True)
+    except OSError as e:
+        log("cannot start %s: %s" % (c["name"], e))
+        return 0
+    try:
+        rc = p.wait(timeout=t)
+    except subprocess.TimeoutExpired:
         try:
-            out, _ = p.communicate(data, timeout=t)
-        except subprocess.TimeoutExpired:
-            try:
-                os.killpg(p.pid, signal.SIGKILL)
-            except OSError:
-                pass
-            try:
-                p.communicate(timeout=5)
-            except Exception:
-                pass
-            log("timeout after %ss: %s" % (t, c["name"]))
-            return 0
-        sys.stdout.buffer.write(out)
-        sys.stdout.buffer.flush()
-    except Exception as e:
-        log("error running %s: %s" % (c["name"], e))
-    return 0
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        try:
+            p.wait(timeout=1)
+        except Exception:
+            pass
+        log("timeout after %ss: %s" % (t, c["name"]))
+        return 0
+    if c["swallow"]:
+        return 0
+    return rc if rc >= 0 else 128 - rc
 
 
 def run(argv):
@@ -285,24 +310,20 @@ def run(argv):
         log("bad stdin for %s: %s" % (event, e))
         return 0
     tool_name = payload.get("tool_name") if isinstance(payload.get("tool_name"), str) else ""
-    children = list_children(event, tool_name)
+    children = list_children(event, tool_name, data.decode("utf-8", errors="replace"))
     if not children:
         return 0
     sys.path.insert(0, HERE)
     import _hook_domain
-    domains = _hook_domain.domains_for_payload(payload)
+    domains = _hook_domain.domains_for_payload(payload, deadline=deadline(budget))
+    if deadline(budget) - time.monotonic() < 0.3:
+        log("no time left after resolving the domain for %s" % event)
+        return 0
     chosen = sorted((c for c in children if c["domain"] in domains), key=lambda c: (c["name"], c["domain"]))
     if not chosen:
         return 0
     if len(chosen) == 1:
-        c = chosen[0]
-        if c["swallow"]:
-            return run_swallowed(c, data, budget)
-        try:
-            exec_single(c, data)
-        except OSError as e:
-            log("cannot exec %s: %s" % (c["name"], e))
-        return 0
+        return run_single(chosen[0], data, budget)
     res = [None] * len(chosen)
     threads = [threading.Thread(target=run_child, args=(c, data, budget, res, i)) for i, c in enumerate(chosen)]
     for t in threads:

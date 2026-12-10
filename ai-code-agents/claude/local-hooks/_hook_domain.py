@@ -18,10 +18,23 @@ the gate runs.
 import json
 import os
 import shlex
+import signal
 import subprocess
 import sys
+import time
 
 FILE_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit", "Read"}
+
+
+def _log(msg):
+    try:
+        base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.environ["HOME"], ".cache")
+        d = os.path.join(base, "claude-hooks")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "hook-router.log"), "a", encoding="utf-8") as f:
+            f.write("%s dom %s\n" % (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), msg.replace("\n", " ")[:500]))
+    except Exception:
+        pass
 
 
 def load_roots(home=None):
@@ -41,29 +54,53 @@ def load_roots(home=None):
                 if path.startswith("~"):
                     path = home + path[1:]
                 roots.append((name, os.path.realpath(path)))
-        return roots
+        if roots:
+            return roots
+        _log("hook-domains.conf has no valid lines; using the default roots")
     except OSError:
         pass
     return [("craft", os.path.realpath(os.path.join(home, "craftDigital"))),
             ("dfwsc", os.path.realpath(os.path.join(home, "dfwsc")))]
 
 
-def main_checkout(d):
-    """Root folder of the main checkout that holds directory d (a real, existing path)."""
+def main_checkout(d, deadline=None):
+    """Root folder of the main checkout that holds directory d (a real, existing path).
+    None when git did not answer in time (unknown)."""
+    t = 10
+    if deadline is not None:
+        t = min(t, deadline - time.monotonic())
+        if t <= 0:
+            return None
     try:
-        r = subprocess.run(
+        p = subprocess.Popen(
             ["git", "-C", d, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"],
-            capture_output=True, text=True, timeout=10)
-    except (OSError, subprocess.SubprocessError):
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, start_new_session=True)
+    except OSError:
         return d
-    lines = r.stdout.splitlines()
-    if r.returncode != 0 or len(lines) < 2:
+    try:
+        stdout, _ = p.communicate(timeout=t)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        try:
+            p.communicate(timeout=1)
+        except Exception:
+            pass
+        return None
+    lines = stdout.splitlines()
+    if p.returncode != 0 or len(lines) < 2:
         return d
     top = os.path.realpath(lines[0])
     common = os.path.realpath(lines[1])
     if os.path.basename(common) == ".git" and os.path.dirname(common) != top:
         return os.path.dirname(common)
     return top
+
+
+DIR_FLAG_TOOLS = {"git", "make", "gmake", "tar", "env"}
+OPS = {"&&", "||", ";", "|", "&", ";;", "(", ")"}
 
 
 def _cd_targets(cmd, cwd):
@@ -74,12 +111,16 @@ def _cd_targets(cmd, cwd):
         toks = list(lex)
     except ValueError:
         return out
-    for i, t in enumerate(toks[:-1]):
-        nxt = toks[i + 1]
-        if t in ("cd", "pushd") and nxt not in ("&&", "||", ";", "|", "&") and not nxt.startswith("-"):
-            out.append(nxt)
-    for i, t in enumerate(toks[:-1]):
-        if t == "-C":
+    for i, t in enumerate(toks):
+        if t in ("cd", "pushd"):
+            for n in toks[i + 1:]:
+                if n in OPS:
+                    break
+                if n.startswith("-"):
+                    continue  # options such as -P, -L, --, and a bare - (previous dir)
+                out.append(n)
+                break
+        elif t == "-C" and i > 0 and toks[i - 1] in DIR_FLAG_TOOLS and i + 1 < len(toks):
             out.append(toks[i + 1])
     res = []
     for p in out:
@@ -88,6 +129,17 @@ def _cd_targets(cmd, cwd):
             continue
         res.append(p if os.path.isabs(p) else os.path.join(cwd or "", p))
     return res
+
+
+def _existing_ancestor(d):
+    """Nearest existing directory at or above d (a file tool may write into a new directory)."""
+    d = os.path.abspath(d)
+    while not os.path.isdir(d):
+        parent = os.path.dirname(d)
+        if parent == d:
+            return None
+        d = parent
+    return d
 
 
 def candidate_dirs(payload):
@@ -107,17 +159,18 @@ def candidate_dirs(payload):
         except Exception:
             pass
         found += _cd_targets(cmd, cwd)
-        if found:
-            return found
-        return [cwd] if cwd else []
+        return found + ([cwd] if cwd else [])  # targets and cwd both count: the union of their domains
     if tool in FILE_TOOLS:
         fp = ti.get("file_path") or ti.get("notebook_path")
         if isinstance(fp, str) and fp:
-            return [os.path.dirname(fp)]
+            if not os.path.isabs(fp):
+                fp = os.path.join(cwd or "", fp)
+            anc = _existing_ancestor(os.path.dirname(fp))
+            return [anc] if anc else []
     return [cwd] if cwd else []
 
 
-def domains_for_payload(payload, home=None):
+def domains_for_payload(payload, home=None, deadline=None):
     roots = load_roots(home)
     matched = []
     seen = set()
@@ -128,7 +181,10 @@ def domains_for_payload(payload, home=None):
             continue
         if not os.path.isdir(real):
             continue
-        main = os.path.realpath(main_checkout(real))
+        main = main_checkout(real, deadline)
+        if main is None:
+            continue
+        main = os.path.realpath(main)
         for name, root in roots:
             if main == root or main.startswith(root.rstrip(os.sep) + os.sep):
                 if name not in seen:

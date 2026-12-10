@@ -2,6 +2,7 @@
 # matcher: Bash
 # timeout: 5
 # swallow-errors
+# payload-regex: (^|[^A-Za-z0-9_.-])git[^A-Za-z0-9_-].*push([^A-Za-z0-9_-]|$)|(^|[^A-Za-z0-9_.-])gh[^A-Za-z0-9_-].*pr[^A-Za-z0-9_-].*create([^A-Za-z0-9_-]|$)
 # Run by hook-router.sh for craft repos (headers above mirror the old direct registration).
 # PostToolUse hook (matcher Bash): warn-only reminder to run the brain-task-sync
 # skill after a push or a new pull request. It never blocks, denies or asks.

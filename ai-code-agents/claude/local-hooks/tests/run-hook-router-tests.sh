@@ -64,12 +64,21 @@ out="$(dom "$(cwdp "$gone")")"; eq "resolver: deleted cwd gives empty" "$out" ""
 [ ! -s "$tmp/dom.err" ] && ok "resolver: deleted cwd writes no error" || bad "resolver: deleted cwd writes no error" "$(cat "$tmp/dom.err")"
 eq "resolver: no cwd gives empty" "$(dom '{"tool_name":"Glob"}')" ""
 eq "resolver: payload that is not JSON gives empty" "$(dom 'not json')" ""
-eq "resolver: Bash cd into a craft repo from a dfwsc cwd" "$(dom "$(bashp "cd '$cr' && git status" "$dr")")" "craft"
-eq "resolver: Bash cd into craft then a non-git command" "$(dom "$(bashp "cd '$cr' && make test" "$dr")")" "craft"
-eq "resolver: Bash git -C into craft from dfwsc cwd" "$(dom "$(bashp "git -C '$cr' status" "$dr")")" "craft"
+eq "resolver: Bash cd into a craft repo from a dfwsc cwd (targets and cwd both count)" "$(dom "$(bashp "cd '$cr' && git status" "$dr")")" "craft dfwsc"
+eq "resolver: Bash cd into craft then a non-git command" "$(dom "$(bashp "cd '$cr' && make test" "$dr")")" "craft dfwsc"
+eq "resolver: Bash git -C into craft from dfwsc cwd" "$(dom "$(bashp "git -C '$cr' status" "$dr")")" "craft dfwsc"
+eq "resolver: Bash git -C into craft from a cwd outside the roots" "$(dom "$(bashp "git -C '$cr' status" "$tmp/elsewhere")")" "craft"
+eq "resolver: grep -C 3 is not a directory flag" "$(dom "$(bashp "grep -C 3 foo f" "$cr")")" "craft"
+eq "resolver: diff -C 3 is not a directory flag" "$(dom "$(bashp "diff -C 3 a b" "$cr")")" "craft"
+eq "resolver: cd to a dir outside the roots keeps the cwd domain" "$(dom "$(bashp "cd '$tmp/elsewhere' && git push" "$cr")")" "craft"
+eq "resolver: make -C is a directory flag" "$(dom "$(bashp "make -C '$cr' test" "$tmp/elsewhere")")" "craft"
+eq "resolver: cd -P skips the option" "$(dom "$(bashp "cd -P '$cr' && make" "$tmp/elsewhere")")" "craft"
+eq "resolver: cd -- skips the option marker" "$(dom "$(bashp "cd -- '$cr' && make" "$tmp/elsewhere")")" "craft"
 eq "resolver: Bash with no directory uses the cwd" "$(dom "$(bashp "ls -la" "$dr")")" "dfwsc"
-eq "resolver: Bash in a craft cwd that cds into dfwsc" "$(dom "$(bashp "cd '$dr' && ls" "$cr")")" "dfwsc"
+eq "resolver: Bash in a craft cwd that cds into dfwsc" "$(dom "$(bashp "cd '$dr' && ls" "$cr")")" "dfwsc craft"
 eq "resolver: Edit file_path decides, not cwd" "$(dom "$(filep Edit "$cr/src/a.ts" "$dr")")" "craft"
+eq "resolver: Write into a directory that does not exist yet (ancestor walk)" "$(dom "$(filep Write "$cr/new/dir/f.ts" "$dr")")" "craft"
+eq "resolver: Edit path with several missing levels in dfwsc" "$(dom "$(filep Edit "$dr/a/b/c/d.ts" "$cr")")" "dfwsc"
 eq "resolver: Write to a new file in an existing dir" "$(dom "$(filep Write "$dr/new.txt" "$cr")")" "dfwsc"
 eq "resolver: Read file_path" "$(dom "$(filep Read "$cr/x" "$dr")")" "craft"
 eq "resolver: CLAUDE_PROJECT_DIR is the fallback when cwd is absent" "$(printf '%s' '{"tool_name":"Glob"}' | CLAUDE_PROJECT_DIR="$cr" python3 -I -B "$hooks/_hook_domain.py")" "craft"
@@ -87,6 +96,9 @@ eq "resolver: conf order, first match wins (outer first)" "$(dom "$(cwdp "$HOME/
 printf 'inner=~/craftDigital/sub\nouter=~/craftDigital\n' >"$HOME/.claude/hook-domains.conf"
 eq "resolver: conf order, first match wins (inner first)" "$(dom "$(cwdp "$HOME/craftDigital/sub/r")")" "inner"
 eq "resolver: conf replaces the defaults" "$(dom "$(cwdp "$dr")")" ""
+printf '# only comments\nnot a valid line\n' >"$HOME/.claude/hook-domains.conf"
+eq "resolver: a conf with no valid lines falls back to the defaults" "$(dom "$(cwdp "$dr")")" "dfwsc"
+grep -q 'no valid lines' "$HOME/.cache/claude-hooks/hook-router.log" 2>/dev/null && ok "resolver: that fallback is logged" || bad "resolver: fallback logged"
 rm -f "$HOME/.claude/hook-domains.conf"
 eq "resolver: defaults return when the conf is gone" "$(dom "$(cwdp "$dr")")" "dfwsc"
 mkdir -p "$tmp/nogit"; for t in python3 dirname; do ln -s "$(command -v $t)" "$tmp/nogit/$t"; done
@@ -167,7 +179,7 @@ rr PostToolUse "$(tp PostToolUse Bash "$cr")"; eq "domains: craft repo runs only
 rr PostToolUse "$(tp PostToolUse Bash "$dr")"; eq "domains: dfwsc repo runs only the dfwsc child" "$out" "dfwsc-ran"
 rr PostToolUse "$(tp PostToolUse Bash "$tmp/elsewhere")"; eq "domains: a dir outside both roots runs nothing" "$out" ""
 rr PostToolUse "$(tp PostToolUse Bash "$tmp/wt/app-wt")"; eq "domains: a worktree outside the roots follows its main" "$out" "craft-ran"
-rr PostToolUse "$(bashp "cd '$cr' && ls" "$dr" | jq -c '.hook_event_name="PostToolUse"')"; eq "domains: Bash cd into craft from a dfwsc cwd runs the craft child" "$out" "craft-ran"
+rr PostToolUse "$(bashp "cd '$cr' && ls" "$dr" | jq -c '.hook_event_name="PostToolUse"')"; eq "domains: Bash cd into craft from a dfwsc cwd runs the craft child and the cwd's dfwsc child" "$(jqo '.hookSpecificOutput.additionalContext')" "$(printf '[who] craft-ran\n[who] dfwsc-ran')"
 rm -rf "$tmp/gone-cwd"; rr PostToolUse "$(tp PostToolUse Bash "$tmp/gone-cwd")"; eq "domains: a deleted cwd runs nothing, exit 0" "$out|$rc" "|0"
 
 # matcher filtering
@@ -274,6 +286,51 @@ X
 t0="$(now_ms)"; rr PostToolUse "$(tp PostToolUse Bash "$cr")" --budget 5; t1="$(now_ms)"
 [ $((t1 - t0)) -lt 5500 ] && ok "timeout: a header timeout above the budget is capped at budget-2 ($((t1 - t0)) ms)" || bad "timeout cap" "$((t1 - t0)) ms"
 
+# payload-regex: checked on the raw stdin before any resolver or git work
+clearchildren
+mkchild craft PostToolUse rx <<'X'
+#!/usr/bin/env bash
+# payload-regex: needle[0-9]+
+cat >/dev/null; echo rx-ran
+X
+rm -f "$tmp/git-called"
+out="$(printf '%s' "$(tp PostToolUse Bash "$cr")" | PATH="$tmp/stub:$PATH" bash "$rt" PostToolUse --budget 20 2>&1)"; rc=$?
+[ "$rc" -eq 0 ] && [ -z "$out" ] && [ ! -e "$tmp/git-called" ] && ok "payload-regex: no match means no resolver and no git call" || bad "payload-regex fast path" "rc=$rc out=$out called=$(cat "$tmp/git-called" 2>/dev/null)"
+rr PostToolUse "$(tp PostToolUse Bash "$cr" | jq -c '.tool_input.command="echo needle42"')"; eq "payload-regex: a match runs the child" "$out" "rx-ran"
+rr PostToolUse "$(tp PostToolUse Bash "$dr" | jq -c '.tool_input.command="echo needle42"')"; eq "payload-regex: a match still obeys the domain" "$out" ""
+
+# a stub git that hangs must not push the router past --budget
+clearchildren
+mkchild craft PostToolUse slowgit <<'X'
+#!/usr/bin/env bash
+cat >/dev/null; echo ran
+X
+mkdir -p "$tmp/hang"; printf '#!/bin/sh\nexec sleep 30\n' >"$tmp/hang/git"; chmod +x "$tmp/hang/git"
+t0="$(now_ms)"; out="$(printf '%s' "$(tp PostToolUse Bash "$cr")" | PATH="$tmp/hang:$PATH" bash "$rt" PostToolUse --budget 4 2>&1)"; rc=$?; t1="$(now_ms)"
+[ "$rc" -eq 0 ] && [ $((t1 - t0)) -lt 4000 ] && ok "budget: a hanging git is cut off, the router ends inside --budget 4 ($((t1 - t0)) ms)" || bad "budget with hanging git" "rc=$rc ${t1}-${t0} out=$out"
+
+# header timeout is enforced for a single non-swallow child too
+clearchildren; rm -f "$tmp/gc2.pid"
+mkchild craft PostToolUse single-slow <<EOF
+#!/usr/bin/env bash
+# timeout: 1
+cat >/dev/null
+sleep 30 &
+echo \$! >"$tmp/gc2.pid"
+echo partial
+sleep 30
+EOF
+t0="$(now_ms)"; rr PostToolUse "$(tp PostToolUse Bash "$cr")" --budget 20; t1="$(now_ms)"
+gp="$(cat "$tmp/gc2.pid" 2>/dev/null)"
+[ "$rc" -eq 0 ] && [ $((t1 - t0)) -lt 5000 ] && [ -n "$gp" ] && ! kill -0 "$gp" 2>/dev/null && ok "single child: the timeout header is enforced and the process group is killed ($((t1 - t0)) ms)" || { bad "single child timeout" "rc=$rc $((t1 - t0)) ms pid=$gp"; [ -n "$gp" ] && kill "$gp" 2>/dev/null; }
+
+# log size cap and the daily off line (shell side)
+rm -f "$logf" "$logf.1" "$logf.off-day"; mkdir -p "$(dirname "$logf")"; head -c 300000 /dev/zero | tr '\0' 'x' >"$logf"
+printf '%s' "$(tp PostToolUse Bash "$cr")" | CLAUDE_HOOK_ROUTER=off bash "$rt" PostToolUse --budget 20 >/dev/null 2>&1
+[ -s "$logf.1" ] && [ "$(stat -c %s "$logf")" -lt 1000 ] && ok "log: the shell side rotates the log at 256 KB" || bad "shell log rotation" "$(stat -c %s "$logf" 2>/dev/null)"
+for i in 1 2 3; do printf '%s' "$(tp PostToolUse Bash "$cr")" | CLAUDE_HOOK_ROUTER=off bash "$rt" PostToolUse --budget 20 >/dev/null 2>&1; done
+eq "log: the off state is logged once per day" "$(grep -c 'router off' "$logf")" "1"
+
 # ---------- merge table ----------
 jc() {  # DOMAIN EVENT NAME RC STDOUT [STDERR]
   { printf '#!/usr/bin/env bash\ncat >/dev/null\nprintf %%s %q\n' "$5"
@@ -356,12 +413,20 @@ mp $ev; eq "merge: JSON of an exit-2 child is read too" "$rc:$(jqo '.decision')"
 clearchildren; jc craft PostToolUse a 2 'plain text from an exit 2' 'e'; jc craft PostToolUse b 0 ''
 mp PostToolUse; eq "merge: plain stdout of an exit-2 child is ignored" "$rc:$out" "2:"
 
+# unknown hookSpecificOutput fields
+clearchildren; jc craft PostToolUse a 0 '{"hookSpecificOutput":{"hookEventName":"PostToolUse","updatedMCPToolOutput":"X"}}'; jc craft PostToolUse b 0 '{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"c"}}'
+mp PostToolUse; eq "merge: an unknown field set by exactly one child is passed through" "$(jqo '.hookSpecificOutput.updatedMCPToolOutput')" "X"
+eq "merge: the other child's context is still merged" "$(jqo '.hookSpecificOutput.additionalContext')" "[b] c"
+clearchildren; jc craft PostToolUse a 0 '{"hookSpecificOutput":{"hookEventName":"PostToolUse","sessionTitle":"first"}}'; jc craft PostToolUse b 0 '{"hookSpecificOutput":{"hookEventName":"PostToolUse","sessionTitle":"second"}}'
+: >"$logf"; mp PostToolUse; eq "merge: a conflicting unknown field keeps the first child's value" "$(jqo '.hookSpecificOutput.sessionTitle')" "first"
+grep -q 'conflicting hookSpecificOutput.sessionTitle' "$logf" && ok "merge: the conflict is logged" || bad "merge conflict logged" "$(cat "$logf")"
+
 # ---------- off switch ----------
 clearchildren; mkchild craft PostToolUse offc <<'X'
 #!/usr/bin/env bash
 cat >/dev/null; echo ran
 X
-: >"$logf"; printf '%s' "$(tp PostToolUse Bash "$cr")" | CLAUDE_HOOK_ROUTER=off bash "$rt" PostToolUse --budget 20 >"$tmp/o" 2>&1; rc=$?
+rm -f "$logf.off-day"; : >"$logf"; printf '%s' "$(tp PostToolUse Bash "$cr")" | CLAUDE_HOOK_ROUTER=off bash "$rt" PostToolUse --budget 20 >"$tmp/o" 2>&1; rc=$?
 [ "$rc" -eq 0 ] && [ ! -s "$tmp/o" ] && grep -q 'off' "$logf" && ok "off switch: CLAUDE_HOOK_ROUTER=off runs nothing and logs it" || bad "off env" "rc=$rc out=$(cat "$tmp/o") log=$(cat "$logf")"
 touch "$HOME/.claude/hook-router.off"
 rr PostToolUse "$(tp PostToolUse Bash "$cr")"; eq "off switch: a fresh off-file runs nothing" "$out|$rc" "|0"
@@ -405,6 +470,11 @@ out="$(printf '%s' "$(pp "$HOME/dfwsc/dfw-push")" | bash "$rrr" PostToolUse --bu
 [ -z "$out" ] && [ "$rc" -eq 0 ] && ok "moved reminder: silent through the router in a dfwsc repo" || bad "moved reminder dfwsc" "rc=$rc out=$out"
 out="$(printf '%s' "$(pp "$HOME/craftDigital/craft-push" | jq -c '.tool_name="Edit"')" | bash "$rrr" PostToolUse --budget 60 2>&1)"
 [ -z "$out" ] && ok "moved reminder: header matcher Bash keeps it off an Edit call" || bad "moved reminder matcher" "$out"
+rm -f "$tmp/git-called"
+out="$(printf '%s' "$(pp "$HOME/craftDigital/craft-push" | jq -c '.tool_input.command="ls -la"')" | PATH="$tmp/stub:$PATH" bash "$rrr" PostToolUse --budget 60 2>&1)"; rc=$?
+[ -z "$out" ] && [ "$rc" -eq 0 ] && [ ! -e "$tmp/git-called" ] && ok "moved reminder: a non-push Bash call starts no git (payload-regex prefilter)" || bad "moved reminder prefilter" "rc=$rc out=$out called=$(cat "$tmp/git-called" 2>/dev/null)"
+out="$(printf '%s' "$(pp "$HOME/craftDigital/craft-push" | jq -c '.tool_input.command="gh pr create --fill"')" | bash "$rrr" PostToolUse --budget 60 2>&1)"
+grep -q 'PR create' <<<"$out" && ok "moved reminder: the PR-create call passes the prefilter" || bad "moved reminder pr prefilter" "$out"
 out="$(printf '%s' "$(pp "$HOME/craftDigital/craft-push")" | bash "$hooks/brain-task-reminder.sh" 2>&1)"; rc=$?
 [ -z "$out" ] && [ "$rc" -eq 0 ] && ok "moved reminder: the old-path stub exits 0 silently" || bad "old-path stub" "rc=$rc out=$out"
 [ -x "$hooks/domains/craft/PostToolUse/brain-task-reminder.sh" ] && ok "moved reminder: executable at the new path" || bad "moved reminder path"

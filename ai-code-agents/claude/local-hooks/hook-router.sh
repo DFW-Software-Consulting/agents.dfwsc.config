@@ -10,7 +10,17 @@ set -uo pipefail
 export PYTHONDONTWRITEBYTECODE=1
 _dir="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" 2>/dev/null && pwd)" || exit 0
 _log="${XDG_CACHE_HOME:-${HOME:-/nonexistent}/.cache}/claude-hooks/hook-router.log"
-rlog() { { mkdir -p "$(dirname "$_log")" && printf '%s sh %s\n' "$(date -u +%FT%TZ)" "$*" >>"$_log"; } 2>/dev/null; return 0; }
+rlog() {  # size-capped like the python side (256 KB, one rotation)
+  { mkdir -p "$(dirname "$_log")"
+    [ "$(stat -c %s "$_log" 2>/dev/null || echo 0)" -gt 262144 ] && mv -f "$_log" "$_log.1"
+    printf '%s sh %s\n' "$(date -u +%FT%TZ)" "$*" >>"$_log"; } 2>/dev/null
+  return 0
+}
+rlog_daily() {  # the off state is logged at most once per day
+  local day; day="$(date -u +%F)"
+  [ "$(cat "$_log.off-day" 2>/dev/null)" = "$day" ] && return 0
+  rlog "$*"; printf '%s' "$day" >"$_log.off-day" 2>/dev/null; return 0
+}
 off=0
 [ "${CLAUDE_HOOK_ROUTER:-on}" = "off" ] && off=1
 if [ "$off" -eq 0 ] && [ -n "${HOME:-}" ] && source "$_dir/_gate-common.sh" 2>/dev/null; then
@@ -18,7 +28,7 @@ if [ "$off" -eq 0 ] && [ -n "${HOME:-}" ] && source "$_dir/_gate-common.sh" 2>/d
 fi
 if [ "$off" -eq 1 ]; then
   cat >/dev/null 2>&1 || true
-  rlog "router off ($*)"; exit 0
+  rlog_daily "router off ($*)"; exit 0
 fi
 if ! command -v python3 >/dev/null 2>&1; then
   cat >/dev/null 2>&1 || true

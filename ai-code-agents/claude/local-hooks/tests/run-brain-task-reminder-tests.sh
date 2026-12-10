@@ -291,6 +291,44 @@ run '{"tool_input":{"command":5}}'; silent "non-string command"
 run '{"tool_input":{}}'; silent "no command"
 
 # --- writes nothing ---
+# --- pending ask markers (read by brain-pr-ask-gate.sh) ---
+unset XDG_CACHE_HOME
+mdir="$HOME/.cache/claude-hooks"
+nmark() { find "$mdir" -maxdepth 1 -name 'brain-pr-ask-*' -type f 2>/dev/null | wc -l | tr -d ' '; }
+prout() { jq -nc --arg u "$1" '{tool_response:{stdout:$u,stderr:"",interrupted:false}}'; }
+rm -rf "$mdir"
+run "$(payload 'gh pr create --fill' "$r" "$(jq -c '. + {session_id:"sess-1"}' <<<"$(prout 'https://github.com/acme/widgets/pull/12')")")"
+says "PR with session still reminds (find then ask)" "ask the user before"
+[ "$(nmark)" = 1 ] && ok "successful PR writes one marker" || bad "successful PR writes one marker" "$(nmark)"
+mf="$(find "$mdir" -maxdepth 1 -name 'brain-pr-ask-*' -type f | head -1)"
+{ grep -qx 'state=pending' "$mf" && grep -qx 'branch=feat/x' "$mf" && grep -qx "repo=$r" "$mf" \
+  && grep -qx 'url=https://github.com/acme/widgets/pull/12' "$mf" && grep -qx 'task=4821' "$mf" && grep -q '^ts=[0-9]' "$mf" \
+  && grep -qx 'session=sess-1' "$mf"; } && ok "marker records repo, branch, url, task, state, time" || bad "marker fields" "$(cat "$mf")"
+run "$(payload 'gh pr create --fill' "$rp" '{"session_id":"sess-1","agent_type":"git-workflow"}')"
+silent "git-workflow PR: no additionalContext output"
+[ "$(nmark)" = 2 ] && ok "git-workflow PR writes a marker (several PRs per session)" || bad "git-workflow marker" "$(nmark)"
+grep -qx 'task=none' "$(grep -l 'feat/p' "$mdir"/brain-pr-ask-* | head -1)" && ok "marker without saved task records none" || bad "task none"
+run "$(payload 'gh pr create --fill' "$r" '{"session_id":"sess-2"}')"
+[ "$(nmark)" = 3 ] && ok "PR without a URL in the output still writes a marker" || bad "no-url marker" "$(nmark)"
+rm -rf "$mdir"
+run "$(payload 'gh pr create --fill' "$r" '{"session_id":"sess-9"}')"; sleep 1
+run "$(payload 'gh pr create --fill' "$r" '{"session_id":"sess-9"}')"
+[ "$(nmark)" = 2 ] && ok "two PRs without a URL, same branch and session, queue two markers" || bad "two no-url markers" "$(nmark)"
+rm -rf "$mdir"
+run "$(payload 'gh pr create --fill' "$r")"
+[ "$(nmark)" = 0 ] && ok "no session_id writes no marker" || bad "no session_id" "$(nmark)"
+run "$(payload 'gh pr create --fill' "$r" '{"session_id":"sess-1","tool_response":{"is_error":true}}')"
+[ "$(nmark)" = 0 ] && ok "error payload writes no marker" || bad "error payload" "$(nmark)"
+run "$(payload 'gh pr create --fill' "$rq" '{"session_id":"sess-1"}')"
+[ "$(nmark)" = 0 ] && ok "non-qualifying repo writes no marker" || bad "non-qualifying" "$(nmark)"
+run "$(payload 'git push origin feat/x' "$r" '{"session_id":"sess-1"}')"
+says "push output unchanged" "A push command ran on feat/x. This branch is on Brain task 4821. If it went through and brain-task-sync has not already run for it, run it now (event push) so the task gets its progress note. It never blocks."
+[ "$(nmark)" = 0 ] && ok "push writes no marker" || bad "push marker" "$(nmark)"
+run "$(payload 'git push origin feat/x' "$r" '{"session_id":"sess-1","agent_type":"git-workflow"}')"
+silent "git-workflow push stays silent"
+[ "$(nmark)" = 0 ] && ok "git-workflow push writes no marker" || bad "gw push marker" "$(nmark)"
+rm -rf "$mdir"
+
 touch "$tmp/marker"; sleep 1
 run "$(payload 'git push origin feat/x' "$r")"
 [ -z "$(find "$hooks" -name __pycache__ -o -name '*.pyc' | head -1)" ] || bad "bytecode in hook dir at end"

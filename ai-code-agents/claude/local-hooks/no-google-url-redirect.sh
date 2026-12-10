@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# PreToolUse hook (matcher: mcp__gmail__.*|mcp__.*__(send_email|send_message|create_draft|reply.*)|Bash).
-# Denies any outbound email that wraps a link in a google.com/url redirect; the
+# PreToolUse hook (matcher: mcp__.*(send|reply|forward|draft).*|Bash).
+# Denies any outbound message that wraps a link in a google.com/url redirect; the
 # deny reason tells the model to rewrite each link as its direct destination
 # URL and retry. Fails open on unreadable input (empty stdin, malformed JSON,
 # no tool_name). Bash is judged only when the command also names a mail sender.
@@ -18,19 +18,27 @@ tool="$(printf '%s' "$payload" | jq -r '.tool_name // empty' 2>/dev/null || true
 input="$(printf '%s' "$payload" | jq -c '.tool_input // {}' 2>/dev/null || echo '{}')"
 [ -z "$tool" ] && exit 0
 
-# Only judge outbound mail. Gmail MCP send/draft/reply tools carry a
-# recipient or body field; reads (list/get/search) don't, so a search for a
-# redirect link still passes. Bash mail sends carry a send command.
+# Any Google domain (google.com, google.co.uk, google.de, ...), with or without
+# scheme or www, case-insensitive, plain or percent-encoded slash, then /url.
+# googleapis.com and direct URLs do not match.
+redirect_re='google\.[a-z]{2,3}(\.[a-z]{2})?(/|%2f)url([^a-z0-9_-]|$)'
+has_redirect() { printf '%s' "$1" | grep -qiE "$redirect_re"; }
+
+# Judge any mcp__ tool whose last name segment (after the final "__") has
+# send, reply, forward or draft in it, by scanning its whole tool_input; a call
+# with no redirect link (get_draft, list_drafts) passes. Chat send tools are
+# judged too. Bash is judged only when the command also names a mail sender.
+last="${tool##*__}"
 case "$tool" in
-  mcp__gmail__*)
-    printf '%s' "$input" | grep -q 'google\.com/url' || exit 0
-    printf '%s' "$input" | grep -qE '"(to|cc|bcc|recipients|body|subject|message)"' || exit 0
-    ;;
-  mcp__*__send_email|mcp__*__send_message|mcp__*__create_draft|mcp__*__reply*)
-    printf '%s' "$input" | grep -q 'google\.com/url' || exit 0
+  mcp__*)
+    case "$(printf '%s' "$last" | tr '[:upper:]' '[:lower:]')" in
+      *send*|*reply*|*forward*|*draft*) ;;
+      *) exit 0 ;;
+    esac
+    has_redirect "$input" || exit 0
     ;;
   Bash)
-    printf '%s' "$input" | grep -q 'google\.com/url' || exit 0
+    has_redirect "$input" || exit 0
     cmd="$(printf '%s' "$input" | jq -r '.command // empty' 2>/dev/null || true)"
     printf '%s' "$cmd" | grep -qiE 'gmail|sendmail|msmtp|send_email|mutt|mailx' || exit 0
     ;;

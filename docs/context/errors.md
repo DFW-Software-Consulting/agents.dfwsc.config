@@ -24,6 +24,13 @@ Newest first. Before proposing a fix, search here for the failure's signature; a
 - Fix: `sleep_tick` right after that write. The hook is unchanged.
 - Guard: rule for tests: leave more than the hook's mtime slack between a write that stays dirty and the next baseline (`sleep_tick`, or backdate the file with `touch -d`).
 - Date: 2026-11-27
+## A heredoc commit denied as an unreadable message file because a directory path held a plain word (no-agent-mention.py)
+- Signature: "Cannot verify the commit-message file '-'" for a commit whose message comes from a here-document on standard input and whose directory, given to `git -C` or `cd`, contains a whole word from the redefine list (`config`, `hooks`, ...) as a path part; the same commit with a directory without such a word was accepted.
+- Cause: `_Sources.code()` joined every word of the settled segments, argument values included, and the redefine list was searched over that text, so a path part such as `config` looked like a command that can change how the message is built and the message reader gave up.
+- Fix: in `code()`, one plain path token (no leading dash, space, quote, glob, `=` or `:`) given to `cd` as its only argument, or as the word after `-C` before the `commit` word of a real git, is left out of the scanned text. The redefine list is unchanged.
+- Stays as it is, on purpose: `pushd` before a commit is still denied (the earlier-command check accepts only `cd`; the path word is not the reason, so it was never part of this false denial); file arguments to `git add`; pathspecs after `--`; `--git-dir=` and `--work-tree=` values; an attached `-Cpath`; anything after the `commit` word; `cd -P dir`, `cd a b` and `cd -`. A `-C` whose value begins with a dash is accepted by the option walk today (git itself rejects the command); not changed here. Only `-C` values among git's global options before the subcommand are left out (the walk is the one `plain_commit` uses, so `git add -- -C config` and `git add -C config` are still scanned whole). The separate fail-open defect, in the entry "Clean commits and commands that are not commits denied as "unreadable message file"" (another program's `-F` on a line holding both words), is unchanged.
+- Guard: the `path word:` cases in `tests/run-tests.sh` (allow cases, deny cases, and pins of the unchanged behaviour labelled pre-existing).
+- Date: 2026-11-25
 
 ## Differential suite failed only on some machines (`4:r1:c-cd`); checks gate recorded none_detected for this repo
 - Signature: `FAIL - 4:r1:c-cd [credit]: baseline denies, current allows (not a listed exception)` on `cd /tmp; git commit -F c.txt;`, 2 failed of 1964.

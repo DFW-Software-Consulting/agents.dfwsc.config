@@ -7,7 +7,7 @@
 # "oneshot" or "session", always under ${XDG_CACHE_HOME:-$HOME/.cache}/claude-hooks
 # (scratchpad_dir is deliberately not used: it may not be in every payload).
 
-REPLY_CAP_CHARS=1200
+REPLY_CAP_CHARS=1000
 # Phrases that approve one long reply (case-insensitive, whole phrase, never
 # inside a fenced code block). A one-shot phrase counts when the prompt is just
 # the phrase; or ends with it (after whitespace/punctuation); or starts with it

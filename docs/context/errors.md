@@ -230,3 +230,9 @@ Newest first. Before proposing a fix, search here for the failure's signature; a
 - Cause: the tokenizer splits a backtick into a separate `$` word, so the statement was not seen as an assignment and the old value stayed; brace, bracket, foreign tilde and escape values counted as literals.
 - Fix: the statement is merged into `NAME=$` (poisoned) and `certain_literal` rejects those forms. Pinned checks-gate results did not change.
 - Date: 2026-11-16
+
+## context-docs-start tests fail 3 cases inside a session that sets CLAUDE_HANDBACK_MAX_CHARS
+- Signature: `run-context-docs-start-tests.sh` reports 64 passed, 3 failed ("executor: output pin", "Explore: output pin", "executor: card is a suffix") when run from a Claude Code session; passes under `env -i`.
+- Cause: the hook writes the hand-back limit from `CLAUDE_HANDBACK_MAX_CHARS` (default 4000), and a session can export another value (6000). The fixtures pin the default, so the limit line differed. Only that one variable matters; unsetting any other CLAUDE_* variable changed nothing.
+- Fix: the test unsets `CLAUDE_HANDBACK_MAX_CHARS` next to `CLAUDE_ACCEPTANCE_GATE`. The hook is unchanged. A new test that depends on a hook env variable must unset it at the top.
+- Date: 2026-12-10

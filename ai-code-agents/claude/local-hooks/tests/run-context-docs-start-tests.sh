@@ -11,7 +11,7 @@ hooks="$(cd "$here/.." && pwd)"
 agents="${CONTEXT_DOCS_START_AGENTS:-$hooks/../agents}"
 export HOME; HOME="$(mktemp -d)"
 trap 'rm -rf "$HOME"' EXIT
-unset CLAUDE_ACCEPTANCE_GATE
+unset CLAUDE_ACCEPTANCE_GATE CLAUDE_HANDBACK_MAX_CHARS
 start="${CONTEXT_DOCS_START_HOOK:-$hooks/context-docs-start.sh}"
 pass=0; fail=0
 ok() { pass=$((pass + 1)); echo "ok   - $1"; }

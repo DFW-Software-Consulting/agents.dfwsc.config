@@ -5,7 +5,12 @@
 #   SubagentStop: inspects last_assistant_message, blocks.
 # A report must have an "Acceptance check" section with no "not met" line, whose
 # "met" criterion lines each carry evidence (what was run or inspected and the
-# result, not a bare met/done/yes/checkmark), and a "Context docs:" line. Each agent is sent back at most HANDBACK_SEND_BACK_CAP
+# result, not a bare met/done/yes/checkmark), and a "Context docs:" line. A
+# not met / unmet / partially met line is accepted when it names its blocker: the
+# segment after the status starts with "blocked" (or the status is "not met,
+# blocked") and a reason with letters or digits follows, e.g.
+# "X : not met : blocked by Y"; a "blocked" status line needs the same reason.
+# Each agent is sent back at most HANDBACK_SEND_BACK_CAP
 # times; after that the report goes through as is. For every agent type, exempt
 # ones included, a report longer than handback_max_chars (default 4000, env
 # CLAUDE_HANDBACK_MAX_CHARS) is also sent back. Fails open on any error.
@@ -90,7 +95,8 @@ fi
 verdict=SKIP
 if [ "$exempt" -eq 0 ]; then verdict="$(awk '
 function trim(s) { gsub(/^[ \t]+|[ \t]+$/, "", s); return s }
-# Status of a criterion line: "met" or "not"; "" when none found.
+# Status of a criterion line: "met", "not" or "blocked"; "" when none found.
+# "blocked" is a segment that is exactly "blocked" or starts with "blocked by ".
 function status(line,   t, n, f, i, w, nw, a, x, k) {
   t = tolower(line)
   sub(/^[ \t]*(>[ \t]*)?([-*+]|[0-9]+[.)]|✓|✔|✗|✘|✅|❌|☑|☐)?[ \t]*/, "", t)
@@ -100,6 +106,7 @@ function status(line,   t, n, f, i, w, nw, a, x, k) {
   for (i = 1; i <= n; i++) {
     k = f[i]; gsub(/\*\*|__|`/, "", k); k = trim(k); sub(/[.,;]+$/, "", k)
     if (k == "met") return "met"
+    if (k == "blocked" || k ~ /^blocked by /) return "blocked"
     if (k == "not met" || k == "unmet" || k == "partially met") return "not"
   }
   gsub(/[^a-z0-9]+/, " ", t)
@@ -110,6 +117,38 @@ function status(line,   t, n, f, i, w, nw, a, x, k) {
     if (w[i] == "met") return "met"
   }
   return ""
+}
+# 1 when a criterion line names its blocker. Find the status segment (as
+# status() does); the line counts when it is a "blocked" status, or a not met /
+# unmet / partially met status that itself continues with "blocked" or is
+# followed by a segment starting with the word "blocked", and a reason with
+# letters or digits follows ("blocked by Y", or the next segment).
+function blocker(line,   t, x, n, f, i, k, m, g, r, j) {
+  t = tolower(line)
+  sub(/^[ \t]*(>[ \t]*)?([-*+]|[0-9]+[.)]|✓|✔|✗|✘|✅|❌|☑|☐)?[ \t]*/, "", t)
+  x = t
+  gsub(/ - |—|–|\||:|\(/, "\001", x)
+  n = split(x, f, "\001"); m = 0
+  for (i = 1; i <= n; i++) {
+    k = f[i]; gsub(/\*\*|__|`/, "", k); k = trim(k); sub(/[.,;)]+$/, "", k); k = trim(k)
+    if (k != "") g[++m] = k
+  }
+  for (i = 1; i <= m; i++) {
+    k = g[i]
+    if (k == "blocked" || k ~ /^blocked by /) { r = k; sub(/^blocked( by)?/, "", r); return reason(r, g[i+1]) }
+    if (k ~ /^(not met|unmet|partially met)[,; ]+blocked( |$)/) { r = k; sub(/^(not met|unmet|partially met)[,; ]+blocked( by)?/, "", r); return reason(r, g[i+1]) }
+    if (k == "not met" || k == "unmet" || k == "partially met") {
+      k = g[i+1]
+      if (k == "blocked" || k ~ /^blocked /) { r = k; sub(/^blocked( by)?/, "", r); return reason(r, g[i+2]) }
+      return 0
+    }
+  }
+  return 0
+}
+# A reason is the leftover of the blocked segment, else the following segment.
+function reason(rest, nxt) {
+  if (rest ~ /[a-z0-9]/) return 1
+  return (nxt ~ /[a-z0-9]/)
 }
 # Evidence check for a criterion line already judged "met" (or a bare positive
 # such as done/yes/a checkmark, or a "not verified" / "unverified" / "not checked"
@@ -158,7 +197,8 @@ END {
   if (!found) { print "NOSECTION"; exit }
   for (i = 1; i <= nl; i++) {
     if (anycrit && !crit[i]) continue
-    if (status(lines[i]) == "not") { print "UNMET"; exit }
+    sti = status(lines[i])
+    if ((sti == "not" || sti == "blocked") && !blocker(lines[i])) { print "UNMET"; exit }
   }
   for (i = 1; i <= nl; i++) {
     if (anycrit && !crit[i]) continue
@@ -172,7 +212,7 @@ case "${verdict%%$'\n'*}" in
   NOSECTION)
     problems+=("Your report has no 'Acceptance check' section. Check every acceptance criterion from your brief against what you actually did, run the checks, fix what fails, and add a section headed 'Acceptance check' with one line per criterion: '<criterion> : met | not met : <evidence>'.") ;;
   UNMET)
-    problems+=("Your Acceptance check has criteria marked 'not met'. Fix the unmet criteria, or if you are truly blocked say what blocks it, then hand back again.") ;;
+    problems+=("Your Acceptance check has criteria marked 'not met' or 'blocked' without a named blocker. Fix the unmet criteria, then hand back again. If something outside your control blocks a criterion (a hook, a permission, an approval), mark it '<criterion> : not met : blocked by <what blocks it>' and it goes through.") ;;
   NOEVIDENCE)
     case "$bad_line" in
     *[Nn]ot\ verified*|*[Uu]nverified*|*[Nn]ot\ checked*)

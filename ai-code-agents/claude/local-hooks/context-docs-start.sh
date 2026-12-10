@@ -2,6 +2,8 @@
 # SessionStart / SubagentStart hook. Injects docs/context/INDEX.md when the repo
 # at cwd has opted in, and on SubagentStart adds standing instructions for
 # non-exempt agent types (read context docs, update them, acceptance check with evidence per criterion).
+# Every SubagentStart type, exempt ones included, also gets one line with the
+# hand-back length limit (handback_max_chars), unless the acceptance gate is off.
 # Fails open: any error, missing tool or bad input means no output, exit 0.
 set -uo pipefail
 payload="$(cat 2>/dev/null)" || exit 0
@@ -13,6 +15,11 @@ if ! source "$_dir/_handback-common.sh" 2>/dev/null; then
   HANDBACK_EXEMPT_TYPES="Explore codebase-locator codebase-analyzer context-synthesis check web-fetch claude-code-guide Plan statusline-setup antipattern-sniffer fork"
   acceptance_gate_is_off() { [ "${CLAUDE_ACCEPTANCE_GATE:-on}" = "off" ]; }
   acceptance_gate_expired_note() { :; }
+  handback_max_chars() {
+    local v="${CLAUDE_HANDBACK_MAX_CHARS:-}"
+    case "$v" in ''|*[!0-9]*) echo 4000; return ;; esac
+    v=$((10#$v)); [ "$v" -gt 0 ] || v=4000; echo "$v"
+  }
   handback_is_exempt() {
     local t="$1" e; [ -n "$t" ] || return 1
     for e in $HANDBACK_EXEMPT_TYPES; do [ "$e" = "$t" ] && return 0; done; return 1
@@ -37,12 +44,20 @@ if [ -n "$cwd" ] && [ -d "$cwd" ] && command -v git >/dev/null 2>&1; then
   fi
 fi
 
+limit_line=""
+if [ "$event" = "SubagentStart" ] && ! acceptance_gate_is_off; then
+  limit_line="Hand-back length: your final report must be at most $(handback_max_chars) characters; a longer one is sent back. Keep to conclusions, and put detail in a file if you can write files."
+fi
+
 if [ "$event" = "SubagentStart" ] && ! handback_is_exempt "$agent_type"; then
   add="Context docs: if the repo you work in has docs/context/INDEX.md, read it and the docs it marks relevant first. Before handing back, update those docs for what you changed. End your report with a line 'Context docs: updated <files>' or 'Context docs: no change needed, <reason>' or 'Context docs: none in this repo'."
   if ! acceptance_gate_is_off; then
-    add="$add"$'\n\n'"Acceptance: before handing back, check every acceptance criterion from your brief against what you actually did, run the checks, and fix what fails. Include a section headed 'Acceptance check' with one line per criterion: '<criterion> : met | not met : <evidence>'. Evidence is required on every line: what you ran or inspected and the result, for example '- tests pass : met : npm run test:unit -- foo, 14 passed'. A bare met, done, yes or checkmark is sent back. If a criterion is not met or could not be verified, say so and give the reason; a not verified line with no reason is sent back too."
+    add="$add"$'\n\n'"Acceptance: before handing back, check every acceptance criterion from your brief against what you actually did, run the checks, and fix what fails. Include a section headed 'Acceptance check' with one line per criterion: '<criterion> : met | not met : <evidence>'. If something outside your control blocks a criterion (a hook, a permission, an approval), mark it '<criterion> : not met : blocked by <what blocks it>'; that form is accepted the first time. Evidence is required on every line: what you ran or inspected and the result, for example '- tests pass : met : npm run test:unit -- foo, 14 passed'. A bare met, done, yes or checkmark is sent back. If a criterion is not met or could not be verified, say so and give the reason; a not verified line with no reason is sent back too."
   fi
   if [ -n "$ctx" ]; then ctx="$ctx"$'\n\n'"$add"; else ctx="$add"; fi
+fi
+if [ -n "$limit_line" ]; then
+  if [ -n "$ctx" ]; then ctx="$ctx"$'\n\n'"$limit_line"; else ctx="$limit_line"; fi
 fi
 
 [ -n "$ctx" ] || exit 0

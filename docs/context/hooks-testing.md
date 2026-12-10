@@ -13,6 +13,7 @@ Suites are in `ai-code-agents/claude/local-hooks/tests/`, named `run-<name>-test
 - `run-shared-db-tests.sh` : shared-db-write-gate and `_sql-write-check.py`.
 - `run-read-gate-tests.sh` : read-size-gate.
 - `run-clock-reminder-tests.sh` : clock-reminder.
+- `run-craft-update-check-tests.sh` : craft-stack-update-check, against a fake `CRAFT_STACK_SRC` whose `bin/craft-stack.mjs` prints canned JSON (no manifest, activation mode, 3 changes, 0 changes, conflicts, `ok` false, a CLI that hangs past `CRAFT_UPDATE_CHECK_TIMEOUT`, garbage output, missing CLI, bad input). `run-tests.sh` runs it as one counted result.
 - `run-brain-hint-tests.sh` : brain-schema-hint and `_brain-schema-hint.py`; a synthetic card with made-up names in a temporary HOME, never the real card (column, relation, enum, type and unknown-column hints; silent cases for other tools, non-schema errors, missing card, bad input; both event shapes; duplicate suppression; run time under 100 ms).
 - `run-reply-cap-tests.sh` : enforce-response-cap and reply-cap-prompt.
 - `run-completion-gate-tests.sh` : completion-gate (throwaway repos with local bare origins and real run-checks.sh stamps; linked worktrees, statements, off switches, modes, fail-open and subagent cases, timings). Also run once from `run-tests.sh` and counted there as one result.
@@ -39,6 +40,13 @@ Known gap: `behavior-doc-reminder.sh` and `personal-hooks/sync-memory.sh` have n
 This repo declares `bash ai-code-agents/claude/local-hooks/tests/run-tests.sh` in `.claude/git-checks`, so `run-checks.sh` (and the checks gate behind it) runs that suite before a push from here, about 35 seconds. Only `run-tests.sh` is declared; the other `run-*-tests.sh` suites still run by hand. Without the declaration the runner records `none_detected` and the gate passes any commit. `run-checks-tests.sh` asserts the declaration.
 
 ## How to run
+The Craft Stack notice suite records and enforces the exact dry-run arguments
+and project working directory, and checks that no applying invocation occurs.
+It also covers nonzero refusal JSON, zero/oversized timeout rejection, kill grace
+for a TERM-resistant child, missing timeout, payload-cwd fallback, and quoted
+source paths. The hanging fake exits on its own after eight seconds even against
+a broken implementation, so the regression test itself cannot hang forever.
+
 From the repository or worktree root, one suite at a time:
 
 ```

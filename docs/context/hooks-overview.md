@@ -42,6 +42,16 @@ The 12h off-file: a file under `~/.claude/` (path overridable by an environment 
 `run-checks.sh` (logic in `_run_checks.py`) runs a repo's checks for the current commit and writes a stamp file in the worktree's git dir. It is run on request by the `git-verify` skill (`skills/git-verify/SKILL.md`), never from a hook. `_checks_stamp.py` defines check detection and the stamp; it is used by `_run_checks.py` (writes) and, through `_git-guard-check.py`'s `stamp_info`, by git-guard's lease rule and checks-gate (read). Checks come from a `.claude/git-checks` file at the repository root, else the `typecheck`, `lint` and `test` scripts in package.json. This repo has a `.claude/git-checks` that runs `run-tests.sh`. `CLAUDE_CHECKS_TIMEOUT` sets seconds per command.
 
 ## Not a hook: git-facts
+`craft-stack-update-check.sh` is an opt-in SessionStart notice. With a project
+install manifest outside activation mode, it invokes the source CLI with exactly
+`update --dry-run --json` in the project directory. It reports changed-file counts
+or refusal JSON, including refusals returned with a nonzero exit. It requires
+`jq`, `node`, and GNU `timeout`; missing dependencies or unusable results are
+silent. `CRAFT_UPDATE_CHECK_TIMEOUT` accepts 1..30 seconds (default 5), with a
+one-second hard-kill grace. Source defaults to `~/craftDigital/craft-stack` and
+can be set with `CRAFT_STACK_SRC`. No network fetch or update application is
+requested. Register only after updating the live checkout; see hooks-shipping.md.
+
 `git-facts.sh` (logic in `_git_facts.py`) prints one JSON object of repository facts for the git skills (see git-workflow-skills.md). Read-only; `--dir <path>`; exits 2 with a JSON error outside a repository.
 
 ## Libraries

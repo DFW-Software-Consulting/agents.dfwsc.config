@@ -19,6 +19,9 @@ Two skills are committed as absolute links and still resolve through the primary
 7. If it needs a local config file, create one from the `*.conf.example`, outside the repo.
 8. Remove the worktree with `git worktree remove` after the merge.
 
+## Registering craft-stack-update-check.sh (owner step, outside the repo)
+Add `{"type": "command", "command": "bash <HOME>/.claude/local-hooks/craft-stack-update-check.sh"}` to the `hooks.SessionStart` hooks list, next to `context-docs-start.sh`, in each settings file your tool configuration uses. Register it only after the script is on the live checkout; before that the command points at a missing file.
+
 ## Registering merge-gate.sh (owner step, outside the repo)
 One script, two matchers, in each settings file your tool configuration uses (`~/.claude/settings.json` and `~/.claude-personal/settings.json`). Under `hooks.PreToolUse` add to the `Bash` matcher's hooks list, and add an `Edit|Write|NotebookEdit` matcher entry (the second is the transcript and switch tripwire):
 ```json
@@ -39,3 +42,11 @@ What it is: a guard against honest mistakes and casual self-approval, not a barr
 
 ## Registering handoff-pointer.sh (not registered by its change)
 Safe order: merge and update the live checkout first; create the conf from `handoff-pointer.conf.example`; pipe a sample payload to the live script and check the output; only then add, identically in every settings file, a `SessionStart` group with matcher `startup|clear`, a command of the form `bash <path to the hook> 2>/dev/null || true` and a 5 second timeout; then start one session in a repository and one in the home directory.
+
+## Registering the domain hook router (owner step, outside the repo)
+The old reminder path remains functional after a checkout update. Register and
+verify the router before removing that direct entry; shared session/tool IDs
+deduplicate the overlap, including PR ask markers. Until the direct entry is
+removed it retains its previous cross-domain behavior. No private settings are
+changed by installing the scripts.
+A hook that only matters for one domain (craft or dfwsc) is a file under `local-hooks/domains/<domain>/<Event>/` and needs no settings edit once the router is registered for its event. Go-live order: merge, fast-forward the live checkout, add one `hook-router.sh <Event> --budget <timeout>` entry per routed event (matcher `*` where matchers apply; `--budget` equals the registered timeout: 60, or 30 for UserPromptSubmit), then remove the direct entry for any hook that moved (brain-task-reminder). Sessions already running keep their old wiring until restarted. SessionEnd is not routed (its default timeout is too short). Safety gates and tool-keyed gates stay registered directly; see `local-hooks/domains/README.md`.

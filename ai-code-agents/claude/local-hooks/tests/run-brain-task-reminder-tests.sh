@@ -6,7 +6,7 @@
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 hooks="$(cd "$here/.." && pwd)"
-hook="$hooks/brain-task-reminder.sh"
+hook="$hooks/domains/craft/PostToolUse/brain-task-reminder.sh"
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp/home"; mkdir -p "$HOME/.claude"
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
@@ -150,14 +150,15 @@ jq -e . >/dev/null <<<"$out" && ok "odd branch name: valid JSON" || bad "odd bra
 
 # fail to silence
 out="$(printf '%s' "$(payload 'git push' "$r")" | env -u HOME bash "$hook" 2>&1)"; rc=$?; silent "HOME unset"
-iso="$tmp/iso"; mkdir -p "$iso/local-hooks" "$iso/skills/brain-task-sync"
-cp "$hooks/brain-task-reminder.sh" "$hooks/_brain-task-reminder-check.py" "$hooks/_cmd_dirs.py" "$hooks/_git-cmd-scan.py" "$hooks/_bash-write-check.py" "$hooks/_gate-common.sh" "$iso/local-hooks/"
+iso="$tmp/iso"; isohook="$iso/local-hooks/domains/craft/PostToolUse/brain-task-reminder.sh"; mkdir -p "$iso/local-hooks/domains/craft/PostToolUse" "$iso/skills/brain-task-sync"
+cp "$hook" "$isohook"
+cp "$hooks/_brain-task-reminder-check.py" "$hooks/_cmd_dirs.py" "$hooks/_git-cmd-scan.py" "$hooks/_bash-write-check.py" "$hooks/_gate-common.sh" "$iso/local-hooks/"
 cp "$hooks/../skills/brain-task-sync/brain-task.sh" "$iso/skills/brain-task-sync/"
-out="$(printf '%s' "$(payload 'git push' "$r")" | bash "$iso/local-hooks/brain-task-reminder.sh" 2>&1)"; rc=$?; says "isolated copy works (control)" "Brain task 4821"
+out="$(printf '%s' "$(payload 'git push' "$r")" | bash "$isohook" 2>&1)"; rc=$?; says "isolated copy works (control)" "Brain task 4821"
 rm "$iso/local-hooks/_gate-common.sh"
-out="$(printf '%s' "$(payload 'git push' "$r")" | bash "$iso/local-hooks/brain-task-reminder.sh" 2>&1)"; rc=$?; silent "_gate-common.sh missing"
+out="$(printf '%s' "$(payload 'git push' "$r")" | bash "$isohook" 2>&1)"; rc=$?; silent "_gate-common.sh missing"
 cp "$hooks/_gate-common.sh" "$iso/local-hooks/"; rm "$iso/skills/brain-task-sync/brain-task.sh"
-out="$(printf '%s' "$(payload 'git push' "$r")" | bash "$iso/local-hooks/brain-task-reminder.sh" 2>&1)"; rc=$?; silent "helper missing"
+out="$(printf '%s' "$(payload 'git push' "$r")" | bash "$isohook" 2>&1)"; rc=$?; silent "helper missing"
 
 # hot path: python starts only for a real candidate
 fake="$tmp/fakebin"; mkdir -p "$fake"; real_py="$(command -v python3)"

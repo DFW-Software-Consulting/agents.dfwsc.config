@@ -1,5 +1,10 @@
 # Repository layout
 
+`setup-agent-configs.sh` migrates legacy per-file directories only when each link
+resolves to the same named entry under the intended replacement source. It keeps
+the originals in a printed sibling `*.legacy.*/links` backup and restores them if
+link creation fails. A missing Python 3 leaves existing directories untouched.
+
 Central home for coding-agent configuration, engineering standards and workflow templates. The repository is public: do not commit hostnames, addresses, emails or machine names.
 
 ## Top level

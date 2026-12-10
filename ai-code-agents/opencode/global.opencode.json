@@ -8,6 +8,11 @@
         "apiKey": "{env:OPENAI_API_KEY}"
       }
     },
+    "claude-agent": {
+      "settings": {
+        "configDir": "~/.claude-personal"
+      }
+    },
     "opencode-go": {
       "package": "aisdk:@ai-sdk/anthropic",
       "name": "OpenCode Go",
@@ -16,8 +21,8 @@
       }
     }
   },
-  "default_agent": "orchestrator-mixed",
-  "model": "openai/gpt-5.6-sol#medium",
+  "default_agent": "build",
+  "model": "openai/gpt-5.6-sol",
   "agents": {
     "build": {
       "model": "openai/gpt-5.6-sol#medium"
@@ -185,6 +190,16 @@
     }
   ],
   "policies": [
+    {
+      "action": "skill.use",
+      "resource": "plannotator*",
+      "effect": "deny"
+    },
+    {
+      "action": "plugin.use",
+      "resource": "@plannotator/opencode",
+      "effect": "deny"
+    },
     {
       "action": "tool.use",
       "resource": "read:*.env",
@@ -591,14 +606,7 @@
       "effect": "deny"
     }
   ],
-  "plugins": [
-    {
-      "package": "@plannotator/opencode@latest",
-      "options": {
-        "workflow": "manual"
-      }
-    }
-  ],
+  "plugins": [],
   "mcp": {
     "servers": {
       "read-ai": {

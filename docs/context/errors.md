@@ -2,6 +2,13 @@
 
 Newest first. Before proposing a fix, search here for the failure's signature; an entry whose Status is not fixed, or with a `Tried and failed` line, changes the theory before another attempt. Entry fields: Signature (optional, the stable searchable part of the message or symptom), Cause, Fix, Tried and failed (optional, what was attempted that did not work and why), Guard (optional, the test, check or hook that now prevents a repeat), Status (optional: open, fixed or worked around; none means fixed), Date.
 
+## Explicit grep path is not protected by read-tool secret denies (OpenCode)
+- Signature: `LIMITATION-PROBE build: reviewer grep on explicit .env path returned the secret line: true`.
+- Cause: the existing secret policy denies `read` and shell reads, but the runtime's explicit-path `grep` does not consult the `read` action.
+- Status: open; observed using synthetic fixture data during configuration simplification, not introduced or fixed by that work.
+- Guard: `ai-code-agents/opencode/test/workflow-integration.test.mjs` reports the limitation separately from passing reviewer routing and write-denial assertions.
+- Date: 2026-12-10
+
 ## Main worktree removed: every hook link dangles, gates silently off or Bash denied (live worktree)
 - Signature: `~/.claude/{agents,commands,hooks,local-hooks,skills}` and `~/.claude-personal/{agents,commands,skills}` point at a missing path; hooks exit 127 (`bash <missing file>`), or exit 2 for the one registered as `python3 <missing file>`, and every Bash call is denied.
 - Cause: a cleanup removed the long-lived main worktree. Exit 127 is a non-blocking error, so each `bash` gate stopped enforcing without any message; exit 2 blocks.

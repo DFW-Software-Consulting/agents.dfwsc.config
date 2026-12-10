@@ -2,10 +2,10 @@
 set -euo pipefail
 
 usage() {
-  printf 'Usage: %s [claude|claude-personal|opencode|codex|gemini|hermes|plannotator|all]\n' "${0##*/}"
+  printf 'Usage: %s [claude|claude-personal|opencode|codex|gemini|hermes|all]\n' "${0##*/}"
 }
 
-repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 target="${1:-all}"
 hermes_skipped=0
 
@@ -68,50 +68,27 @@ link_path() {
   ln -s "$source" "$target_path"
 }
 
-install_opencode_model_profiles() {
-  local script="$repo_root/ai-code-agents/opencode/tools/model-profile.sh"
-  local bin_dir="$HOME/.local/bin"
-  local zshrc="$HOME/.zshrc"
-  local begin_marker="# >>> agents.dfwsc.config opencode mixed profile >>>"
-  local end_marker="# <<< agents.dfwsc.config opencode mixed profile <<<"
-  local block
-  local profile_command
-
-  chmod +x "$script"
-  mkdir -p "$bin_dir"
-
-  for profile_command in opencode-codex opencode-go opencode-claude; do
-    link_path "$script" "$bin_dir/$profile_command"
-  done
-
-  block=$(cat <<EOF
-$begin_marker
-_OC_MODEL_PROFILE="$script"
-opencode() {
-  "\$_OC_MODEL_PROFILE" mixed "\$@"
-}
-$end_marker
-EOF
-)
-
-  touch "$zshrc"
-  if grep -Fq "$begin_marker" "$zshrc"; then
-    python3 - "$zshrc" "$begin_marker" "$end_marker" "$block" <<'PY'
-from pathlib import Path
-import sys
-
-path = Path(sys.argv[1])
-begin = sys.argv[2]
-end = sys.argv[3]
-block = sys.argv[4]
-text = path.read_text()
-start = text.index(begin)
-finish = text.index(end, start) + len(end)
-path.write_text(text[:start] + block + text[finish:])
-PY
-  else
-    printf '\n%s\n' "$block" >> "$zshrc"
+link_managed_file() {
+  local source="$1" target_path="$2"
+  if [ -f "$target_path" ] && [ ! -L "$target_path" ]; then
+    if ! cmp -s "$source" "$target_path"; then
+      printf 'Refusing to replace customized file: %s (merge into the repo first)\n' "$target_path" >&2
+      return 1
+    fi
+    local backup
+    backup="$(mktemp "${target_path}.legacy.XXXXXX")"
+    cp -p "$target_path" "$backup"
+    printf 'Retained original file: %s\n' "$backup"
+    local replacement
+    replacement="$(mktemp "${target_path}.link.XXXXXX")"
+    rm "$replacement"
+    if ln -s "$source" "$replacement" && mv -T "$replacement" "$target_path"; then
+      return 0
+    fi
+    [ ! -L "$replacement" ] || rm "$replacement"
+    return 1
   fi
+  link_path "$source" "$target_path"
 }
 
 link_claude() {
@@ -136,6 +113,8 @@ link_opencode() {
   mkdir -p "$HOME/.config/opencode/tools"
 
   link_path "$repo_root/ai-code-agents/opencode/global.opencode.json" "$HOME/.config/opencode/opencode.json"
+  link_managed_file "$repo_root/ai-code-agents/opencode/AGENTS.md" "$HOME/.config/opencode/AGENTS.md"
+  link_managed_file "$repo_root/ai-code-agents/opencode/cli.json" "$HOME/.config/opencode/cli.json"
   link_path "$repo_root/ai-code-agents/opencode/agents" "$HOME/.config/opencode/agents"
   link_path "$repo_root/ai-code-agents/opencode/commands" "$HOME/.config/opencode/commands"
   link_path "$repo_root/ai-code-agents/opencode/skills" "$HOME/.config/opencode/skills"
@@ -144,9 +123,11 @@ link_opencode() {
   link_path "$repo_root/ai-code-agents/opencode/plugins" "$HOME/.config/opencode/plugins"
   link_path "$repo_root/ai-code-agents/opencode/tools/db-readonly.mjs" "$HOME/.config/opencode/tools/db-readonly.mjs"
   link_path "$repo_root/ai-code-agents/opencode/tools/dfwsc-workflow-state.mjs" "$HOME/.config/opencode/tools/dfwsc-workflow-state.mjs"
-  install_opencode_model_profiles
+  python3 "$repo_root/ai-code-agents/opencode/tools/simplify-local-wiring.py"
 
-  if command -v npm >/dev/null 2>&1; then
+  if [ "${SETUP_SKIP_NPM:-0}" = 1 ]; then
+    printf 'Skipping optional DB wrapper dependencies (SETUP_SKIP_NPM=1).\n'
+  elif command -v npm >/dev/null 2>&1; then
     npm install --prefix "$HOME/.config/opencode" better-sqlite3 pg mysql2 mssql
   else
     printf 'npm not found; skipping OpenCode DB wrapper dependencies.\n' >&2
@@ -209,15 +190,6 @@ setup_hermes() {
   printf 'Then restart the Hermes gateway. This script does not edit config.yaml.\n'
 }
 
-install_plannotator() {
-  if command -v plannotator >/dev/null 2>&1; then
-    printf 'Plannotator already installed: %s\n' "$(command -v plannotator)"
-    return
-  fi
-
-  curl -fsSL https://plannotator.ai/install.sh | bash
-}
-
 case "$target" in
   claude)
     link_claude
@@ -237,9 +209,6 @@ case "$target" in
   hermes)
     setup_hermes
     ;;
-  plannotator)
-    install_plannotator
-    ;;
   all)
     link_claude
     link_claude_personal
@@ -248,7 +217,6 @@ case "$target" in
     if [ -d "${HERMES_HOME:-$HOME/.hermes}" ]; then
       setup_hermes
     fi
-    install_plannotator
     printf 'Gemini is not included in all; run %s gemini explicitly to link ~/.gemini assets.\n' "${0##*/}"
     ;;
   -h|--help|help)
@@ -266,4 +234,4 @@ if [ "$target" = hermes ] && [ "$hermes_skipped" -eq 1 ]; then
 else
   printf 'Set up %s from %s\n' "$target" "$repo_root"
 fi
-printf 'Restart Claude Code/OpenCode/Codex (and the Hermes gateway, if used) after changing linked config files.\n'
+printf 'OpenCode watches linked configuration; use /reload if needed. Reload your shell after shell wiring changes. Restart other tools as required.\n'

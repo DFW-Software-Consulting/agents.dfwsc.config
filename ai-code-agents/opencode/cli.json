@@ -1,0 +1,11 @@
+{
+  "$schema": "https://opencode.ai/cli.json",
+  "keybinds": { "model.list": "ctrl+m" },
+  "diffs": { "wrap": "word" },
+  "session": {
+    "sidebar": "auto",
+    "scrollbar": false,
+    "thinking": "show"
+  },
+  "animations": true
+}

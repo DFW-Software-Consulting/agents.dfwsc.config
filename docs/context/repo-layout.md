@@ -10,13 +10,13 @@ Central home for coding-agent configuration, engineering standards and workflow 
 ## Top level
 - `ai-code-agents/` : per-tool configuration (below).
 - `engineering-principles/` : the SOP and the work issue and PR templates.
-- `setup-agent-configs.sh` : creates symlinks from a tool's config directory to files in this repository. Targets: claude, claude-personal, opencode, codex, gemini, hermes, plannotator, all (all does not link gemini).
+- `setup-agent-configs.sh` : creates symlinks from a tool's config directory to files in this repository. Targets: claude, claude-personal, opencode, codex, gemini, hermes, all (all does not link gemini). Shared executables for visual plan review are no longer installed.
 - OpenCode's `global.opencode.json` takes infrastructure values from environment variables (`{env:SUPABASE_MCP_PROJECT_REF}`, `{env:BRAIN_MCP_URL}`, `{env:SUPABASE_ACCESS_TOKEN}`) instead of literals; `claude/settings.json` uses `<your-project-ref>`-style placeholders in its prose. Real identifiers are never committed; the same goes for the private schema card read by brain-schema-hint. The brain-locate skill (Claude and Codex copies) reads the Brain project reference from the `PROJECT_REFS` line of the private `~/.claude/shared-db-gate.conf` and stops when it is missing.
 - `opencode.json`, `README.md` : an OpenCode config file and the repo overview.
 
 ## ai-code-agents/
 - `claude/` : Claude Code config: `CLAUDE.md`, `settings.json`, `agents/`, `commands/`, `skills/`, `hooks/`, `local-hooks/`, `personal-hooks/`, `claude_desktop_config.json`.
-- `opencode/` : `global.opencode.json`, `opencode.json`, `agents/`, `commands/`, `skills/`, `tools/`.
+- `opencode/` : `global.opencode.json` (sole model assignment source), `AGENTS.md` (global workflow), `cli.json` (terminal preferences), integration-only `opencode.json`, `agents/`, `commands/`, `skills/`, `plugins/`, `tools/`. Built-in Build is default; built-in Plan remains. Specialists are optional, except project-required DFWSC review/verification.
 - `codex/` : `AGENTS.md`, `config.toml`, `agents/`, `commands/`, `prompts/`, `skills/`.
 - `gemini/` : `GEMINI.md`, `agents/`, `commands/`, `skills/`.
 - `cline/` : `README.md`, `commands/`, `skills/`.
@@ -30,8 +30,9 @@ Central home for coding-agent configuration, engineering standards and workflow 
 - `opencode`, `codex` and `gemini` link their own files into the matching tool directories.
 - `hermes` links nothing; it prints the `skills.external_dirs` entry to add.
 - The script refuses to replace an existing real directory.
-- Live sessions read these from the main worktree through whole-directory links (hooks-shipping.md), not from the primary checkout. OpenCode skills, commands and agents follow the same rule since 2026-11-18; its `opencode.json` link still goes to the primary checkout. `setup-agent-configs.sh` links from the checkout it is run in, so running it from the primary re-creates the primary-pointing links.
-- It does not link `hooks/`, `local-hooks/` or `personal-hooks/`. How those reach a live session is in hooks-shipping.md.
+- Claude sessions use the main worktree links described in hooks-shipping.md. OpenCode now uses one canonical checkout for every managed link; setup chooses the checkout it runs from. Do not split its config, agents, commands, or skills across checkouts.
+- OpenCode setup links global instructions/preferences, refuses customized regular files, and removes known obsolete shell wrappers/toggles with private backups. Personal Claude authentication/configuration is untouched; the Claude Agent provider selects its personal config directory directly.
+- Claude hook directories are not linked by setup. OpenCode does link shared `claude/local-hooks` as `tools/git-hooks`; its remaining plugins are `safety-guard` and `dfwsc-reviewer-route`. DFWSC preflight, independent reviewer pinning, and verification-stamp gates remain. See the OpenCode README for local MCP helper dependencies.
 
 ## Claude directory notes
 - `agents/` includes same-named shadows of built-in agents (for example `Explore`, `Plan`, `general-purpose`).

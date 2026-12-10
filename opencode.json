@@ -1,1 +1,24 @@
-/home/messyginger0804/dfwsc/agents.dfwsc.config/ai-code-agents/opencode/opencode.json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "vllm": {
+      "package": "aisdk:@ai-sdk/openai-compatible",
+      "settings": { "baseURL": "http://localhost:8000/v1" },
+      "models": {
+        "qwen-coder": {
+          "modelID": "Qwen/Qwen2.5-Coder-3B-Instruct",
+          "limit": { "output": 24576 }
+        }
+      }
+    }
+  },
+  "mcp": {
+    "servers": {
+      "shopify": {
+        "type": "local",
+        "command": ["npx", "-y", "shopify-mcp-server"]
+      }
+    }
+  },
+  "plugins": []
+}

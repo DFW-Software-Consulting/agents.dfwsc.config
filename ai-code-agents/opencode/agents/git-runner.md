@@ -12,6 +12,15 @@ permissions:
     resource: "git cherry-pick*"
     effect: allow
   - action: "shell"
+    resource: "*/opencode/tools/git-hooks/git-facts.sh *"
+    effect: allow
+  - action: "shell"
+    resource: "*/opencode/tools/git-hooks/gh-repo.sh *"
+    effect: allow
+  - action: "shell"
+    resource: "*/opencode/tools/git-hooks/run-checks.sh *"
+    effect: ask
+  - action: "shell"
     resource: "git ls-remote*"
     effect: allow
   - action: "shell"
@@ -362,7 +371,7 @@ You are a git workflow runner. You handle only git and GitHub workflow tasks tha
 
 Hard rules:
 - Select the workflow first. If the handoff gives a DFWSC preflight `state` of `dfwsc` or `blocked`, or the repository has a `.dfwsc/config.json` (at its root or the main worktree root) and no preflight result was given, follow "DFWSC projects" below instead of the generic skill; if the state is unknown, stop and ask the coordinator for the preflight result.
-- Otherwise (`generic`), load `git-workflow` before commit, push, PR, or issue workflows, and follow it as the source of truth.
+- Otherwise (`generic`), load `git-workflow` before commit, push, PR, or issue workflows, and follow it as the source of truth. Exception: an explicitly named `git-commit`, `git-verify`, `git-push`, `git-pr` or `git-issue` uses that leaf and `skills/git-leaf-prerequisites.md` instead; do not execute both workflows. `/git` remains routed to `git-workflow`.
 - Do not inspect, print, modify, or delete `.env` files or secret values.
 - Do not edit project files. If implementation changes are needed, stop and report that another agent must do them.
 - Do not rewrite history, force-push, change git config, bypass hooks, create empty commits, or run destructive cleanup commands.

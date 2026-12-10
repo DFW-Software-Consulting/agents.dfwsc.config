@@ -139,6 +139,8 @@ link_opencode() {
   link_path "$repo_root/ai-code-agents/opencode/agents" "$HOME/.config/opencode/agents"
   link_path "$repo_root/ai-code-agents/opencode/commands" "$HOME/.config/opencode/commands"
   link_path "$repo_root/ai-code-agents/opencode/skills" "$HOME/.config/opencode/skills"
+  # Shared implementations, without requiring a separate Claude installation.
+  link_path "$repo_root/ai-code-agents/claude/local-hooks" "$HOME/.config/opencode/tools/git-hooks"
   link_path "$repo_root/ai-code-agents/opencode/plugins" "$HOME/.config/opencode/plugins"
   link_path "$repo_root/ai-code-agents/opencode/tools/db-readonly.mjs" "$HOME/.config/opencode/tools/db-readonly.mjs"
   link_path "$repo_root/ai-code-agents/opencode/tools/dfwsc-workflow-state.mjs" "$HOME/.config/opencode/tools/dfwsc-workflow-state.mjs"

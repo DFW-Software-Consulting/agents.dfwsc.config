@@ -48,6 +48,11 @@ check "Bash redirect into .craft/runtime allowed" allow "$gate" "$(bash_payload 
 check "Write into .craft/other denied" deny "$gate" "$(write_payload /tmp/x/repo/.craft/other/file.md)"
 check "Write into .craft/runtime-evil denied" deny "$gate" "$(write_payload /tmp/x/repo/.craft/runtime-evil/a.md)"
 check "Bash redirect .craft/runtime/../../src denied" deny "$gate" "$(bash_payload 'echo hi > /tmp/x/repo/.craft/runtime/../../src/a.ts')"
+check "Bash redirect into relative .craft/runtime allowed" allow "$gate" "$(bash_payload 'echo hi > .craft/runtime/reply.md')"
+check "Bash heredoc into relative .craft/runtime allowed" allow "$gate" "$(bash_payload $'cd /tmp/x/repo && cat > .craft/runtime/reply.md <<\'EOF\'\nhi\nEOF')"
+check "Bash redirect into ./.craft/runtime allowed" allow "$gate" "$(bash_payload 'echo hi > ./.craft/runtime/r.md')"
+check "Bash redirect into relative .craft/runtime-evil denied" deny "$gate" "$(bash_payload 'echo hi > .craft/runtime-evil/a.md')"
+check "Bash redirect relative .craft/runtime/../src denied" deny "$gate" "$(bash_payload 'echo hi > .craft/runtime/../src/a.ts')"
 check "Bash redirect into .craft/other denied" deny "$gate" "$(bash_payload 'echo hi > /tmp/x/repo/.craft/other/a.md')"
 
 # --- Bash gate ---

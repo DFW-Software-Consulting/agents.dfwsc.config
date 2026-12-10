@@ -71,7 +71,7 @@ path="$(jq -r '.tool_input.file_path // .tool_input.notebook_path // empty' <<<"
 
 # Config, memory, plans, the session scratchpad and the Craft Stack runtime
 # folder (*/.craft/runtime/*, where its stop gate asks for the reply draft)
-# stay writable.
+# stay writable. (The Bash path also accepts a relative .craft/runtime/*.)
 case "$path" in
   "$HOME"/.claude/*|"$HOME"/.claude-personal/*|*/.claude/*|*/.craft/runtime/*) exit 0 ;;
 esac

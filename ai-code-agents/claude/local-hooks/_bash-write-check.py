@@ -26,7 +26,8 @@ value is unknown, never its old value (_cmd_dirs.certain_literal).
 
 Env: CMD (the command), GATE_HOME, GATE_SCRATCH. Allowlist mirrors the
 Edit/Write case statement in delegate-gate.sh (config, memory, plans, the
-scratchpad and the Craft Stack runtime folder */.craft/runtime/*).
+scratchpad and the Craft Stack runtime folder */.craft/runtime/*, also written
+relative as .craft/runtime/*).
 """
 import fnmatch
 import os
@@ -258,6 +259,8 @@ def allowlisted(p):
     if fnmatch.fnmatchcase(p, "*/.claude/*"):
         return True
     if fnmatch.fnmatchcase(p, "*/.craft/runtime/*"):  # Craft Stack runtime folder
+        return True
+    if p.startswith(".craft/runtime/"):  # same folder, relative (p is normpath'd)
         return True
     return bool(SCRATCH) and p.startswith(SCRATCH + "/")
 

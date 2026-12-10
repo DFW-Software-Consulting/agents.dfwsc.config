@@ -9,6 +9,26 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 target="${1:-all}"
 hermes_skipped=0
 
+dir_contains_only_source_links() {
+  local dir="$1" source="$2"
+  [ -d "$source" ] || return 1
+  command -v python3 >/dev/null 2>&1 || return 1
+  python3 - "$dir" "$source" <<'PY'
+import os
+import sys
+
+directory, source = sys.argv[1:]
+try:
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            expected = os.path.join(source, entry.name)
+            if not entry.is_symlink() or os.path.realpath(entry.path) != os.path.realpath(expected):
+                sys.exit(1)
+except OSError:
+    sys.exit(1)
+PY
+}
+
 link_path() {
   local source="$1"
   local target_path="$2"
@@ -20,6 +40,24 @@ link_path() {
   if [ -e "$target_path" ] || [ -L "$target_path" ]; then
     if [ -L "$target_path" ]; then
       rm "$target_path"
+    elif [ -d "$target_path" ] && dir_contains_only_source_links "$target_path" "$source"; then
+      local backup
+      backup="$(mktemp -d "${target_path}.legacy.XXXXXX")" || return 1
+      if ! mv -- "$target_path" "$backup/links"; then
+        rmdir -- "$backup"
+        return 1
+      fi
+      if ln -s "$source" "$target_path"; then
+        printf 'Migrated legacy links: %s (originals retained in %s/links)\n' "$target_path" "$backup"
+        return 0
+      fi
+      printf 'Could not create replacement link; restoring %s\n' "$target_path" >&2
+      if mv -- "$backup/links" "$target_path"; then
+        rmdir -- "$backup"
+      else
+        printf 'Restore failed; original links remain in %s/links\n' "$backup" >&2
+      fi
+      return 1
     else
       printf 'Refusing to replace existing non-symlink path: %s\n' "$target_path" >&2
       printf 'Move it aside manually, then rerun setup if you want this repo linked there.\n' >&2

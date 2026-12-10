@@ -59,8 +59,9 @@ c="$(ctx_of)"; grep -q 'Context docs: updated' <<<"$c" && grep -q 'Acceptance ch
 expect "SubagentStart executor non-repo gets instructions" "$start" "$(sa "$nonrepo" executor)" ctx
 expect "SubagentStart Explore opted-in gets INDEX" "$start" "$(sa "$opted" Explore)" ctx
 c="$(ctx_of)"; grep -q 'read when changing auth' <<<"$c" && ! grep -q 'Acceptance check' <<<"$c" && ! grep -q 'Context docs: updated' <<<"$c" && ok "Explore gets only INDEX content" || bad "Explore content"
-expect "SubagentStart Explore plain repo silent" "$start" "$(sa "$plain" Explore)" none
-expect "SubagentStart Explore non-repo silent" "$start" "$(sa "$nonrepo" Explore)" none
+expect "SubagentStart Explore plain repo gets only the length line" "$start" "$(sa "$plain" Explore)" ctx
+c="$(ctx_of)"; grep -q 'characters' <<<"$c" && ! grep -q 'Acceptance check' <<<"$c" && ! grep -q 'Context docs' <<<"$c" && ok "Explore plain: length line only" || bad "Explore plain content" "$c"
+expect "SubagentStart Explore non-repo gets only the length line" "$start" "$(sa "$nonrepo" Explore)" ctx
 c="$(ctx_of)"; grep -q 'Tried and failed' <<<"$(call "$start" "$(sa "$opted" executor)"; ctx_of)" && grep -q 'bare met' <<<"$(call "$start" "$(sa "$plain" executor)"; ctx_of)" && ok "start text mentions Tried and failed and evidence rule" || bad "start text"
 # error-ledger fields: Signature, Status, Guard (start text, skill template, repo header)
 c="$(call "$start" "$(sa "$opted" executor)"; ctx_of)"
@@ -300,6 +301,66 @@ expect "evidence: attempt 1 sent back" "$hb" "$(pre "$bare" "$id")" deny
 expect "evidence: attempt 2 sent back" "$hb" "$(pre "$bare" "$id")" deny
 expect "evidence: attempt 3 passes by the cap" "$hb" "$(pre "$bare" "$id")" none
 expect "evidence: evidenced report passes first time" "$hb" "$(pre $'Acceptance check\n- a : met : ran x, ok\n\nContext docs: none' "evok-$run")" none
+
+# --- blocked criterion lines pass the first time (fix 1) ---
+n=0
+bk() { n=$((n + 1)); expect "$1" "$hb" "$(pre $'Acceptance check\n'"$2"$'\n\nContext docs: none' "bk$n-$run")" "$3"; }
+bk "blocked: not met naming its blocker passes" '- PR merged : not met : blocked by merge-gate denial' none
+bk "blocked: 'not met, blocked' status passes" '- X : not met, blocked : needs JC approval' none
+bk "blocked: blocked status passes" '- deploy : blocked : no prod access' none
+bk "blocked: only blocked lines section passes" $'- a : blocked : no access\n- b : blocked by hook denial' none
+bk "blocked: blocked line plus met line with evidence passes" $'- a : met : ran x, ok\n- b : not met : blocked by approval' none
+bk "blocked: table row passes" '| deploy | not met | blocked by approval |' none
+bk "blocked: unmet with blocked reason passes" '- X : unmet : blocked on credentials' none
+bk "blocked: bold status passes" '- X : **blocked** : hook denied the merge' none
+bk "blocked: BLOCKED upper case passes" '- X : Not Met : BLOCKED by permission prompt' none
+bk "blocked: reason words after the status do not count (blocked_users)" '- tests pass : not met : 2 failures in blocked_users test' deny
+bk "blocked: 'not blocked by anything' does not count" '- users : not met : 3 failures, not blocked by anything' deny
+bk "blocked: 'was blocked earlier' does not count" '- users : not met : was blocked earlier, now failing' deny
+bk "blocked: blocked in a later table cell does not count" '| tests | not met | 2 failures | blocked-users |' deny
+bk "blocked: criterion text with a separator and 'blocked' does not count" '- API: users blocked from login : not met : 2 failures' deny
+bk "blocked: parenthesised 'blocked' in the criterion does not count" '- Step 2 (blocked flow) : not met : 2 failures' deny
+bk "blocked: punctuation-only reason sent back" '- X : not met : blocked.' deny
+bk "blocked: 'blocked users rejected' before met is a met line (evidence precedes)" '- X : blocked users rejected : met' none
+bk "blocked: bare met line mentioning blocked still needs evidence" '- blocked users rejected : met' deny
+bk "blocked: 'blocked users rejected' met line with evidence passes" '- X : blocked users rejected : met : ran suite, 3 passed' none
+bk "blocked: 'blocked by' inline status passes" '- deploy : blocked by no prod access' none
+bk "blocked: not met - blocked by passes" '- X : not met - blocked by approval' none
+bk "blocked: not met : blocked : reason passes" '- X : not met : blocked : needs approval' none
+bk "blocked: 'not met, blocked' with no reason sent back" '- users : not met, blocked' deny
+bk "blocked: 'not met, blocked.' with no reason sent back" '- users: not met, blocked.' deny
+bk "blocked: 'not met; blocked' with no reason sent back" '- users : not met; blocked' deny
+bk "blocked: not met - blocked by X passes" '- X : not met - blocked by X' none
+bk "blocked: not met (blocked by X) passes" '- X : not met (blocked by X)' none
+bk "blocked: partially met : blocked by approval passes" '- X : partially met : blocked by approval' none
+bk "blocked: plain not met still sent back" '- tests pass : not met : 2 failures' deny
+bk "blocked: blocked status with no reason sent back" '- deploy : blocked :' deny
+bk "blocked: bare blocked status sent back" '- deploy : blocked' deny
+bk "blocked: not met with trailing empty blocked sent back" '- X : not met : blocked :' deny
+bk "blocked: unblocked does not count" '- X : not met : unblocked now but failing' deny
+bk "blocked: blocked only in the criterion text does not count" '- users blocked from login : not met : 2 failures' deny
+bk "blocked: plain not met next to blocked line sent back" $'- a : not met : blocked by approval\n- b : not met : 2 failures' deny
+bk "blocked: plain not met first then blocked sent back" $'- b : not met : 2 failures\n- a : blocked : no access' deny
+bk "blocked: blocked line next to a bare met sent back for evidence" $'- a : blocked : no access\n- b : met' deny
+expect "blocked: SubagentStop passes a blocker line" "$hb" "$(stp $'Acceptance check\n- X : not met : blocked by merge-gate\n\nContext docs: none' "bks1-$run")" none
+expect "blocked: SubagentStop still blocks a plain not met" "$hb" "$(stp $'Acceptance check\n- X : not met : 2 failures\n\nContext docs: none' "bks2-$run")" block
+CLAUDE_ACCEPTANCE_GATE=off call "$hb" "$(pre $'Acceptance check\n- X : not met : 2 failures\n\nContext docs: none' "bkoff-$run")"; [ -z "$out" ] && ok "blocked: off switch still allows everything" || bad "blocked off switch" "$out"
+bk "blocked: unmet message gives the blocked format" '- tests pass : not met : 2 failures' deny
+grep -q 'not met : blocked by' <<<"$(evr)" && ok "unmet reason gives the 'not met : blocked by' format" || bad "unmet reason format" "$(evr)"
+
+# --- length and blocked-line limits announced at SubagentStart (fix 2) ---
+c="$(CLAUDE_HANDBACK_MAX_CHARS=6000 bash -c 'printf "%s" "$1" | bash "$2"' _ "$(sa "$opted" executor)" "$start" | jq -r .hookSpecificOutput.additionalContext)"
+grep -q '6000 characters' <<<"$c" && grep -q 'not met : blocked by' <<<"$c" && grep -q 'Acceptance check' <<<"$c" && ok "executor start: length line from env limit plus blocked form" || bad "executor start limits" "$c"
+c="$(CLAUDE_HANDBACK_MAX_CHARS=6000 bash -c 'printf "%s" "$1" | bash "$2"' _ "$(sa "$opted" Explore)" "$start" | jq -r .hookSpecificOutput.additionalContext)"
+grep -q '6000 characters' <<<"$c" && grep -q 'read when changing auth' <<<"$c" && ! grep -q 'Acceptance check' <<<"$c" && ! grep -q 'not met' <<<"$c" && ok "exempt start: INDEX plus length line only" || bad "exempt start limits" "$c"
+c="$(CLAUDE_HANDBACK_MAX_CHARS=6000 bash -c 'printf "%s" "$1" | bash "$2"' _ "$(sa "$plain" antipattern-sniffer)" "$start" | jq -r .hookSpecificOutput.additionalContext)"
+[ "$c" != "" ] && grep -q '6000 characters' <<<"$c" && ! grep -q 'Context docs' <<<"$c" && ok "exempt start in plain repo: length line only" || bad "exempt plain start" "$c"
+call "$start" "$(sa "$plain" executor)"; grep -q '4000 characters' <<<"$(ctx_of)" && ok "default limit 4000 announced" || bad "default limit announced" "$(ctx_of)"
+call "$start" "$(ss "$plain")"; [ -z "$out" ] && ok "SessionStart plain repo gets no length line" || bad "SessionStart length line" "$out"
+call "$start" "$(ss "$opted")"; ! grep -q 'characters' <<<"$(ctx_of)" && ok "SessionStart opted-in gets no length line" || bad "SessionStart opted length"
+CLAUDE_ACCEPTANCE_GATE=off call "$start" "$(sa "$plain" executor)"; ! grep -q 'characters' <<<"$(ctx_of)" && ! grep -q 'not met' <<<"$(ctx_of)" && ok "gate off: no length or blocked line for executor" || bad "gate off limits" "$(ctx_of)"
+CLAUDE_ACCEPTANCE_GATE=off call "$start" "$(sa "$plain" Explore)"; [ -z "$out" ] && ok "gate off: exempt type in plain repo silent" || bad "gate off exempt" "$out"
+CLAUDE_ACCEPTANCE_GATE=off call "$start" "$(sa "$opted" Explore)"; ! grep -q 'characters' <<<"$(ctx_of)" && grep -q 'read when changing auth' <<<"$(ctx_of)" && ok "gate off: exempt type keeps INDEX, no length line" || bad "gate off exempt opted"
 
 # --- fail open: malformed and empty stdin, every script ---
 for s in "$start" "$req" "$hb"; do

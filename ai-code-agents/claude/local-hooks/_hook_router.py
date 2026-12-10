@@ -142,6 +142,15 @@ def text(b):
     return b.decode("utf-8", errors="replace")
 
 
+def string_field(obj, key, name):
+    """Ignore malformed fields, not the rest of this child or its siblings."""
+    value = obj.get(key, "")
+    if isinstance(value, str):
+        return value
+    log("invalid %s from %s: expected string" % (key, name))
+    return ""
+
+
 def merge(event, results):
     """results: list of (child, rc, stdout_bytes, stderr_bytes), sorted by child. Returns (rc, stdout_text, stderr_text)."""
     rc_any2 = False
@@ -194,21 +203,21 @@ def merge(event, results):
                 extra[k] = v
             elif extra[k] != v:
                 log("conflicting hookSpecificOutput.%s from several hooks; keeping the first" % k)
-        lvl = hso.get("permissionDecision")
-        reason = hso.get("permissionDecisionReason") or ""
         if event == "PreToolUse":
+            lvl = string_field(hso, "permissionDecision", name)
+            reason = string_field(hso, "permissionDecisionReason", name)
             if lvl not in RANK:
-                legacy = {"approve": "allow", "block": "deny"}.get(o.get("decision"))
+                legacy = {"approve": "allow", "block": "deny"}.get(string_field(o, "decision", name))
                 if legacy:
-                    lvl, reason = legacy, o.get("reason") or ""
+                    lvl, reason = legacy, string_field(o, "reason", name)
             if lvl in RANK:
                 decisions.append((lvl, reason))
             if "updatedInput" in hso and isinstance(hso["updatedInput"], dict):
                 updated.append(hso["updatedInput"])
-        elif o.get("decision") == "block":
-            blocks.append(o.get("reason") or "")
+        elif string_field(o, "decision", name) == "block":
+            blocks.append(string_field(o, "reason", name))
         if o.get("continue") is False:
-            stops.append(o.get("stopReason") or "")
+            stops.append(string_field(o, "stopReason", name))
         if isinstance(o.get("systemMessage"), str) and o["systemMessage"]:
             sysmsgs.append(o["systemMessage"])
         suppress.append(o.get("suppressOutput") is True)

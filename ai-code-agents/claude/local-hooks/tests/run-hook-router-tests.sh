@@ -413,6 +413,40 @@ mp $ev; eq "merge: JSON of an exit-2 child is read too" "$rc:$(jqo '.decision')"
 clearchildren; jc craft PostToolUse a 2 'plain text from an exit 2' 'e'; jc craft PostToolUse b 0 ''
 mp PostToolUse; eq "merge: plain stdout of an exit-2 child is ignored" "$rc:$out" "2:"
 
+# Malformed fields must not erase valid sibling decisions, context or exit 2.
+for invalid in '[]' '{}' '[1]' '{"unexpected":"object"}' 'true' '7' 'null'; do
+  for field in permissionDecision decision permissionDecisionReason reason stopReason; do
+    case "$field" in
+      permissionDecision|decision|permissionDecisionReason) ev=PreToolUse ;;
+      *) ev=Stop ;;
+    esac
+    case "$field" in
+      permissionDecision) malformed="{\"hookSpecificOutput\":{\"permissionDecision\":$invalid}}" ;;
+      decision) malformed="{\"decision\":$invalid}" ;;
+      permissionDecisionReason) malformed="{\"hookSpecificOutput\":{\"permissionDecision\":\"deny\",\"permissionDecisionReason\":$invalid}}" ;;
+      reason) malformed="{\"decision\":\"block\",\"reason\":$invalid}" ;;
+      stopReason) malformed="{\"continue\":false,\"stopReason\":$invalid}" ;;
+    esac
+    clearchildren
+    jc craft "$ev" a-valid 2 '{"decision":"block","reason":"valid reason","continue":false,"stopReason":"valid stop","hookSpecificOutput":{"additionalContext":"valid context"}}' 'valid stderr'
+    jc craft "$ev" b-malformed 0 "$malformed"
+    : >"$logf"; mp "$ev"
+    if [ "$ev" = PreToolUse ]; then
+      kept="$(jqo '.hookSpecificOutput.permissionDecision + ":" + .hookSpecificOutput.permissionDecisionReason')"
+      expected="deny:valid reason"
+    else
+      kept="$(jqo '.decision + ":" + .reason')"
+      expected="block:valid reason"
+    fi
+    [ "$rc" -eq 2 ] && [ "$err" = 'valid stderr' ] && [ "$kept" = "$expected" ] \
+      && [ "$(jqo '.continue')" = false ] && [ "$(jqo '.stopReason')" = 'valid stop' ] \
+      && [ "$(jqo '.hookSpecificOutput.additionalContext')" = '[a-valid] valid context' ] \
+      && grep -Fq "invalid $field from b-malformed" "$logf" \
+      && ok "merge: malformed $field=$invalid preserves siblings and exit 2" \
+      || bad "merge malformed $field=$invalid" "rc=$rc out=$out err=$err"
+  done
+done
+
 # unknown hookSpecificOutput fields
 clearchildren; jc craft PostToolUse a 0 '{"hookSpecificOutput":{"hookEventName":"PostToolUse","updatedMCPToolOutput":"X"}}'; jc craft PostToolUse b 0 '{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"c"}}'
 mp PostToolUse; eq "merge: an unknown field set by exactly one child is passed through" "$(jqo '.hookSpecificOutput.updatedMCPToolOutput')" "X"

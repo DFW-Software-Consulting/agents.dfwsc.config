@@ -39,6 +39,11 @@ Known gap: `behavior-doc-reminder.sh` and `personal-hooks/sync-memory.sh` have n
 This repo declares `bash ai-code-agents/claude/local-hooks/tests/run-tests.sh` in `.claude/git-checks`, so `run-checks.sh` (and the checks gate behind it) runs that suite before a push from here, about 35 seconds. Only `run-tests.sh` is declared; the other `run-*-tests.sh` suites still run by hand. Without the declaration the runner records `none_detected` and the gate passes any commit. `run-checks-tests.sh` asserts the declaration.
 
 ## How to run
+The router suite also pairs malformed decision and reason fields (arrays,
+objects, booleans, numbers and null) with valid blocking siblings. It verifies
+that decisions, stop reasons, context, exit 2 and stderr survive, and rejected
+fields are logged without discarding other output.
+
 Router migration coverage now exercises the functional old entry point rather
 than a no-op stub, router-only wiring, overlapping registrations in either order
 and concurrently, missing PR URLs, and the pending-marker-to-Stop flow. The old

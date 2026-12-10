@@ -3,6 +3,7 @@
 Suites are in `ai-code-agents/claude/local-hooks/tests/`, named `run-<name>-tests.sh` except `run-tests.sh`. Each pipes sample hook payloads into the repo copy of the scripts and checks the result. Each prints a summary line containing passed and failed counts; the punctuation differs between suites. The bar is 0 failed. Counts change with every change, so they are not recorded here (the two git-gates suites and run-cmd-dirs are the exception, noted below as written).
 
 ## Suites
+- `tests/run-setup-agent-configs-tests.sh` (from the repository root): real installer against a miniature checkout and temporary HOME; migration, dangling/dotfile/relative links, wrong-source and escaping targets, renamed mappings, real-file preservation, repeat runs, rollback, and empty directories. Also counted by `run-tests.sh`.
 - `run-tests.sh` : delegate-gate, delegate-reminder, require-agent-model, `../hooks/no-agent-mention.py` (261 passed when written: glued substitutions never a denial in the delegate gate; substitution in a prefix assignment never denied; variable and in-body write targets with the unresolvable forms still allowed; message files relative to a `cd`, `git -C`, `env -C` or body directory for commits and `gh pr`; variable and in-body messages; isolated copies with the walker missing, broken, copied beside, linked; message sources: here-documents on standard input, glued names, same-line message files, trailers, the redefinition guard, and a 100 KB repeated-`-F` line and a named pipe that must be denied within 5 seconds). It also runs `no-agent-mention-diff.py`: the synthetic spellings in `no-agent-mention-corpus.py` (four corpora, about 980 spellings, a crediting and a clean run each; the fourth is the review's own set, run in its own work directory) through the hook and through `no-agent-mention.baseline.py`, a pinned copy of the hook as it was on main before message-source resolution (checked against its git blob id). Every baseline denial must stay a denial except the tagged EXCEPTIONS; the lists of exceptions, of new denials (STRICTER) and of crediting runs both allow (KNOWN_GAPS) must match exactly. When a change to the hook is meant to alter a result, update those lists in the same change; never re-pin the baseline to a newer hook.
 - `run-handback-tests.sh` : context-docs-start, require-acceptance-criteria, handback-gate (including the error-ledger wording checks (where the start text, the skill template and scaffold step, and the errors.md header name Signature, Status and Guard); also the evidence-per-criterion cases, including not-verified needing a reason).
 - `run-worktree-tests.sh` : worktree-gate, `_worktree-gate-check.py` and `_git-cmd-scan.py` (311 passed when written, including glued substitutions, a quoted `<<` and a command in a double-quoted substitution, including variables, wrappers, escaped quotes, `env -C`, `mktemp -d` and its abuses, explicit git directories, unknown directories, the analysis budget); the gate runs with its own TMPDIR set to a directory outside any git work tree.
@@ -12,6 +13,7 @@ Suites are in `ai-code-agents/claude/local-hooks/tests/`, named `run-<name>-test
 - `run-shared-db-tests.sh` : shared-db-write-gate and `_sql-write-check.py`.
 - `run-read-gate-tests.sh` : read-size-gate.
 - `run-clock-reminder-tests.sh` : clock-reminder.
+- `run-craft-update-check-tests.sh` : craft-stack-update-check, against a fake `CRAFT_STACK_SRC` whose `bin/craft-stack.mjs` prints canned JSON (no manifest, activation mode, 3 changes, 0 changes, conflicts, `ok` false, a CLI that hangs past `CRAFT_UPDATE_CHECK_TIMEOUT`, garbage output, missing CLI, bad input). `run-tests.sh` runs it as one counted result.
 - `run-brain-hint-tests.sh` : brain-schema-hint and `_brain-schema-hint.py`; a synthetic card with made-up names in a temporary HOME, never the real card (column, relation, enum, type and unknown-column hints; silent cases for other tools, non-schema errors, missing card, bad input; both event shapes; duplicate suppression; run time under 100 ms).
 - `run-reply-cap-tests.sh` : enforce-response-cap and reply-cap-prompt.
 - `run-completion-gate-tests.sh` : completion-gate (throwaway repos with local bare origins and real run-checks.sh stamps; linked worktrees, statements, off switches, modes, fail-open and subagent cases, timings). Also run once from `run-tests.sh` and counted there as one result.
@@ -48,6 +50,13 @@ Router migration coverage now exercises the functional old entry point rather
 than a no-op stub, router-only wiring, overlapping registrations in either order
 and concurrently, missing PR URLs, and the pending-marker-to-Stop flow. The old
 registration must keep working before any private settings update.
+
+The Craft Stack notice suite records and enforces the exact dry-run arguments
+and project working directory, and checks that no applying invocation occurs.
+It also covers nonzero refusal JSON, zero/oversized timeout rejection, kill grace
+for a TERM-resistant child, missing timeout, payload-cwd fallback, and quoted
+source paths. The hanging fake exits on its own after eight seconds even against
+a broken implementation, so the regression test itself cannot hang forever.
 
 From the repository or worktree root, one suite at a time:
 

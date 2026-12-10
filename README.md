@@ -53,6 +53,12 @@ cd ~/dfwsc/agents.dfwsc.config
 
 The manual commands below do the same thing if you prefer to see each symlink.
 
+Re-running setup migrates a legacy directory of per-file links only when every
+entry resolves to the same named entry in the intended source directory.
+Unrelated links and real files are refused. Migration requires Python 3 and
+retains the original links in a printed sibling `*.legacy.*/links` directory;
+if creating the replacement fails, setup restores the original directory.
+
 Install Claude Code, OpenCode, and/or Codex separately before launching them. This repo links their config and installs helper dependencies, but it does not install the AI tools themselves.
 
 ### OpenCode

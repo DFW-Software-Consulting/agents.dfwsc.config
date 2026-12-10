@@ -450,6 +450,15 @@ ws_out="$(bash "$here/run-worktree-skill-tests.sh" 2>&1)"; ws_rc=$?
 if [ "$ws_rc" -eq 0 ]; then pass=$((pass + 1)); echo "ok   - worktree skill suite: $(tail -1 <<<"$ws_out")"
 else fail=$((fail + 1)); echo "FAIL - worktree skill suite"; grep -E '^FAIL|passed' <<<"$ws_out" | sed 's/^/       /'; fi
 
+# craft-stack-update-check suite (its own script; counted here as one result)
+cu_out="$(bash "$here/run-craft-update-check-tests.sh" 2>&1)"; cu_rc=$?
+if [ "$cu_rc" -eq 0 ]; then pass=$((pass + 1)); echo "ok   - craft update check suite: $(tail -1 <<<"$cu_out")"
+else fail=$((fail + 1)); echo "FAIL - craft update check suite"; grep -E '^FAIL|passed' <<<"$cu_out" | sed 's/^/       /'; fi
+
 echo
+setup_out="$(bash "$here/../../../../tests/run-setup-agent-configs-tests.sh" 2>&1)"; setup_rc=$?
+if [ "$setup_rc" -eq 0 ]; then pass=$((pass + 1)); echo "ok   - setup migration suite: $(tail -1 <<<"$setup_out")"
+else fail=$((fail + 1)); echo "FAIL - setup migration suite"; grep -E '^FAIL|passed' <<<"$setup_out"; fi
+
 echo "passed: $pass  failed: $fail"
 [ "$fail" -eq 0 ]

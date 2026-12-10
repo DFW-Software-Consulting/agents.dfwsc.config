@@ -444,6 +444,10 @@ else fail=$((fail + 1)); echo "FAIL - wt-reap suite"; grep -E '^FAIL|passed' <<<
 ws_out="$(bash "$here/run-worktree-skill-tests.sh" 2>&1)"; ws_rc=$?
 if [ "$ws_rc" -eq 0 ]; then pass=$((pass + 1)); echo "ok   - worktree skill suite: $(tail -1 <<<"$ws_out")"
 else fail=$((fail + 1)); echo "FAIL - worktree skill suite"; grep -E '^FAIL|passed' <<<"$ws_out" | sed 's/^/       /'; fi
+# the handoff-pointer hook suite (its own script; counted here as one result)
+hp_out="$(bash "$here/run-handoff-pointer-tests.sh" 2>&1)"; hp_rc=$?
+if [ "$hp_rc" -eq 0 ]; then pass=$((pass + 1)); echo "ok   - handoff-pointer suite: $(tail -1 <<<"$hp_out")"
+else fail=$((fail + 1)); echo "FAIL - handoff-pointer suite"; grep -E '^FAIL|passed' <<<"$hp_out" | sed 's/^/       /'; fi
 
 echo
 setup_out="$(bash "$here/../../../../tests/run-setup-agent-configs-tests.sh" 2>&1)"; setup_rc=$?

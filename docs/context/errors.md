@@ -24,6 +24,12 @@ Newest first. Before proposing a fix, search here for the failure's signature; a
 - Fix: `sleep_tick` right after that write. The hook is unchanged.
 - Guard: rule for tests: leave more than the hook's mtime slack between a write that stays dirty and the next baseline (`sleep_tick`, or backdate the file with `touch -d`).
 - Date: 2026-11-27
+## A clean heredoc commit is denied as an unreadable message file (commit-message check)
+- Signature: `Cannot verify the commit-message file '-' at hook time. Use git commit -m with an inline message instead.` on a `git -C <path> commit` that reads its message from a here-document on stdin.
+- Cause: `hooks/no-agent-mention.py` keeps the old, strict reading of a message file when any word on the line is a whole word in its REDEFINE list (config, hooks, export, source, exec, hash, HOME, command, PATH and others). The list is matched against argument values, not only command words, so a `-C` or `cd` path with such a word (every worktree path of this repo has one) turns a clean heredoc into a denial. The same line with a path that has no such word is accepted.
+- Fix: commit with `git commit -m "subject" -m "paragraph"`, one `-m` per paragraph; it is denied only for real attribution text. The tool card tells subagents this. The hook itself is not fixed; that is a separate change for the repo owner.
+- Tried and failed: advising `git commit -F - <<'EOF'` as its own command (first version of the tool card); it fails in any directory whose path contains a REDEFINE word.
+- Date: 2026-11-24
 
 ## Differential suite failed only on some machines (`4:r1:c-cd`); checks gate recorded none_detected for this repo
 - Signature: `FAIL - 4:r1:c-cd [credit]: baseline denies, current allows (not a listed exception)` on `cd /tmp; git commit -F c.txt;`, 2 failed of 1964.

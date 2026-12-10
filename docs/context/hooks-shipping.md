@@ -6,6 +6,14 @@ This repo is designed so that a long-lived main worktree serves the live scripts
 Since 2026-11-17 hooks, skills, agents and commands, in both Claude configuration directories, are whole-directory links into the long-lived main worktree. The primary checkout is not what sessions read. Since 2026-11-18 the OpenCode `skills`, `commands` and `agents` links (in `~/.config/opencode` and `~/.opencode`) point at the main worktree too; its `opencode.json` link still points into the primary checkout. Every change therefore ships the same way: worktree off main, tests, pull request, merge, fast-forward the main worktree. Two local prerequisites of that arrangement (neither is in the repo):
 - A helper link beside the main worktree, for the skills committed as relative links to a sibling skills repository.
 - A copy of the gitignored runtime `synced` folder inside the main worktree's skills directory.
+The main worktree is a DETACHED HEAD at `origin/main` and is LOCKED (`git worktree lock --reason "serves the live hooks, skills and agents; do not remove" <main worktree>`), because the primary checkout holds `main` and git allows a branch in one worktree only. A plain `git worktree remove` refuses a locked worktree. Never remove or unlock it in a cleanup. Update it with a fast-forward merge, not `pull --ff-only`, which fails on a detached HEAD.
+
+### If the main worktree is lost
+Removing it leaves every link into it dangling. A hook registered as `bash <missing file>` exits 127, a non-blocking error, so that gate silently stops enforcing; one registered as `python3 <missing file>` exits 2, which blocks, so every Bash call is denied. Recovery, with git run from the primary checkout:
+1. `git worktree add --detach <main worktree> origin/main`, at the same path as before: every link works again without relinking.
+2. `git worktree lock --reason "serves the live hooks, skills and agents; do not remove" <main worktree>`.
+3. Copy the gitignored `ai-code-agents/claude/skills/synced` folder from the primary checkout, and make sure the helper link beside the main worktree exists.
+4. Check with `readlink -f` that the links resolve, and smoke-run a registered hook with a benign payload.
 Two skills are committed as absolute links and still resolve through the primary checkout; fix those in the repo before relying on them from the main worktree. Check what a link serves with `readlink -f` before assuming a merged change is live (see errors.md).
 
 ## Steps
@@ -14,7 +22,7 @@ Two skills are committed as absolute links and still resolve through the primary
 2. Edit and test in the new worktree only (see hooks-testing.md). All suites must report 0 failed.
 3. Before pushing a long-lived local branch, run `git status -sb` and `git log origin/<branch>..HEAD` and scan the unpushed diff for identifiers (see errors.md). Open a pull request; to edit it later use `gh api -X PATCH repos/<owner>/<name>/pulls/<n>`, since `gh pr edit` fails here. Describe behavior, testing, known limits and how to switch it on. Text on this public repo must contain no hostnames, addresses, emails or machine names.
 4. Merge (a sub-session in auto mode may be refused `gh pr merge`; the person or the main session runs it, with `--match-head-commit`). Do not stack a pull request on an unmerged branch (see errors.md).
-5. Fast-forward the main worktree (`git -C <main worktree> pull --ff-only`) so what it serves picks up the merge.
+5. Fast-forward the main worktree (`git -C <main worktree> fetch origin && git -C <main worktree> merge --ff-only origin/main`) so what it serves picks up the merge.
 6. NEW hook only (skills, agents and commands need no registration): register it in each settings file your tool configuration uses (there can be more than one configuration directory) with the event and matcher from its header comment (see hooks-overview.md). A changed existing hook needs no registration.
 7. If it needs a local config file, create one from the `*.conf.example`, outside the repo.
 8. Remove the worktree with `git worktree remove` after the merge.
@@ -50,3 +58,16 @@ deduplicate the overlap, including PR ask markers. Until the direct entry is
 removed it retains its previous cross-domain behavior. No private settings are
 changed by installing the scripts.
 A hook that only matters for one domain (craft or dfwsc) is a file under `local-hooks/domains/<domain>/<Event>/` and needs no settings edit once the router is registered for its event. Go-live order: merge, fast-forward the live checkout, add one `hook-router.sh <Event> --budget <timeout>` entry per routed event (matcher `*` where matchers apply; `--budget` equals the registered timeout: 60, or 30 for UserPromptSubmit), then remove the direct entry for any hook that moved (brain-task-reminder). Sessions already running keep their old wiring until restarted. SessionEnd is not routed (its default timeout is too short). Safety gates and tool-keyed gates stay registered directly; see `local-hooks/domains/README.md`.
+
+## Settings registration (owner step, outside the repo)
+Current go-live set, identical in each settings file:
+- The router on 9 events (SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, PostToolUseFailure, Stop, SubagentStart, SubagentStop, PreCompact) as `bash <home>/.claude/local-hooks/hook-router.sh <Event> --budget <N>`, timeout equal to the budget (60; UserPromptSubmit 30), matcher `*` on the three tool events. SessionEnd is not routed.
+- brain-pr-ask-gate on Stop, timeout 15.
+- craft-stack-update-check on SessionStart next to context-docs-start.
+- handoff-pointer on SessionStart, matcher `startup|clear`, timeout 5, with a `handoff-pointer.conf` in the config dir whose HANDOFF_DIR is the folder the compaction command writes notes to.
+- no-google-url-redirect on PreToolUse, matcher `mcp__.*(send|reply|forward|draft).*|Bash`.
+- The direct brain-task-reminder PostToolUse entry is removed, only after a router-versus-direct check: feed the same qualifying push payload both ways (temp git repo on a branch with a saved task, temp HOME with a `hook-domains.conf` mapping the repo's folder to the craft domain, distinct session and tool-use ids) and `cmp` the outputs; they were byte-identical.
+After registering, smoke-run each new command with a benign payload (expect exit 0, no output) and confirm the router fault log stays absent.
+
+## Merge before the fix lands
+A pull request squash-merged while a review-fix commit is still being pushed loses that commit: GitHub stops updating a merged PR's head, which looks like head-sync lag. Check the PR's merged state before waiting on sync. If the fix missed the merge, cherry-pick it onto a new branch off main and open a new PR (see errors.md).

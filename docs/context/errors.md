@@ -2,6 +2,20 @@
 
 Newest first. Before proposing a fix, search here for the failure's signature; an entry whose Status is not fixed, or with a `Tried and failed` line, changes the theory before another attempt. Entry fields: Signature (optional, the stable searchable part of the message or symptom), Cause, Fix, Tried and failed (optional, what was attempted that did not work and why), Guard (optional, the test, check or hook that now prevents a repeat), Status (optional: open, fixed or worked around; none means fixed), Date.
 
+## Main worktree removed: every hook link dangles, gates silently off or Bash denied (live worktree)
+- Signature: `~/.claude/{agents,commands,hooks,local-hooks,skills}` and `~/.claude-personal/{agents,commands,skills}` point at a missing path; hooks exit 127 (`bash <missing file>`), or exit 2 for the one registered as `python3 <missing file>`, and every Bash call is denied.
+- Cause: a cleanup removed the long-lived main worktree. Exit 127 is a non-blocking error, so each `bash` gate stopped enforcing without any message; exit 2 blocks.
+- Fix: recreate the worktree at the same path as a detached HEAD at `origin/main` (the primary checkout holds `main`), lock it, restore the `synced` skills folder and the helper link. No relinking is needed. Steps in hooks-shipping.md.
+- Guard: the worktree is locked, so a plain `git worktree remove` refuses it. Cleanups must skip it and never unlock it.
+- Date: 2026-12-10
+
+## Pull request merged before its fix commit; looked like head sync lag (gh, GitHub)
+- Signature: a review-fix commit pushed to a PR branch does not appear in the PR head, and waiting does not help.
+- Cause: the PR was squash-merged from its first commit while the fix was being pushed. After a merge GitHub stops updating the PR head.
+- Fix: cherry-pick the fix commit onto a new branch off main and open a new PR.
+- Guard: before waiting on head sync, read the PR's merged state (`gh api repos/<owner>/<name>/pulls/<n>`).
+- Date: 2026-12-10
+
 ## Combined short flags passed the OpenCode guard; `.env.example` shell allow (safety-guard plugin, global.opencode.json, git-runner)
 - Signature: `git commit -nm x`, `git commit -anm x`, `git commit -sn -m x`, `git push -fu origin b` and `git push -uf origin b` were not blocked; `cat .env.example .env` was allowed through the `shell:* .env.example*` allow entry that followed the `.env` denies.
 - Cause: the plugin and the glob policies matched `-n` and `-f` only as whole words (or `-f` followed by a space), so a flag inside a cluster slipped by. The `.env.example` allow matched any command that merely mentioned the example file, so it could cover a read of `.env` as well.

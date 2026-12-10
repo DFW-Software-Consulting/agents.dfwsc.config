@@ -425,6 +425,11 @@ btr_out="$(bash "$here/run-brain-task-reminder-tests.sh" 2>&1)"; btr_rc=$?
 if [ "$btr_rc" -eq 0 ]; then pass=$((pass + 1)); echo "ok   - brain-task-reminder suite: $(tail -1 <<<"$btr_out")"
 else fail=$((fail + 1)); echo "FAIL - brain-task-reminder suite"; grep -E '^FAIL|passed' <<<"$btr_out" | sed 's/^/       /'; fi
 
+# the brain-pr-ask gate suite (its own script; counted here as one result)
+bpa_out="$(bash "$here/run-brain-pr-ask-gate-tests.sh" 2>&1)"; bpa_rc=$?
+if [ "$bpa_rc" -eq 0 ]; then pass=$((pass + 1)); echo "ok   - brain-pr-ask gate suite: $(tail -1 <<<"$bpa_out")"
+else fail=$((fail + 1)); echo "FAIL - brain-pr-ask gate suite"; grep -E '^FAIL|passed' <<<"$bpa_out" | sed 's/^/       /'; fi
+
 # the pr-wait script suite (its own script; counted here as one result)
 pw_out="$(bash "$here/run-pr-wait-tests.sh" 2>&1)"; pw_rc=$?
 if [ "$pw_rc" -eq 0 ]; then pass=$((pass + 1)); echo "ok   - pr-wait suite: $(tail -1 <<<"$pw_out")"

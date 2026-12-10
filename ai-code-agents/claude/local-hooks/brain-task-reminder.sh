@@ -107,6 +107,10 @@ eligible() {
   local -a parts; local f r src dst head prrepo remote url pl
   IFS=$'\t' read -r -a parts <<<"$1"
   event="${parts[0]:-}"; repo="${parts[1]:-}"
+  gw=0; sid=""; prurl=""
+  if [ "$event" = pr ]; then
+    gw="${parts[4]:-}"; gw="${gw#a=}"; sid="${parts[5]:-}"; sid="${sid#s=}"; prurl="${parts[6]:-}"; prurl="${prurl#u=}"
+  fi
   { [ "$event" = push ] || [ "$event" = pr ]; } && [ -d "$repo" ] || return 1
 
   got="$(bash "$helper" "$repo" get 2>/dev/null)" || return 1
@@ -161,7 +165,11 @@ if [ "$task" = none ] || ! [[ "$task" =~ ^([1-9][0-9]{0,6}|[0-9a-f]{8}-[0-9a-f]{
 if [[ "$branch" =~ ^[A-Za-z0-9._/-]{1,100}$ ]]; then where="$branch"; else where="this branch"; fi
 if [ "$event" = push ]; then what="A push command ran on $where"; else what="A PR create command ran on $where"; fi
 if [ -n "$task" ]; then
-  msg="$what. This branch is on Brain task $task. If it went through and brain-task-sync has not already run for it, run it now (event $event) so the task gets its progress note. It never blocks."
+  if [ "$event" = pr ]; then
+    msg="$what. This branch is on Brain task $task. If it went through, run brain-task-sync find (read-only, event pr) for it, then ask the user before any Brain write. It never blocks."
+  else
+    msg="$what. This branch is on Brain task $task. If it went through and brain-task-sync has not already run for it, run it now (event $event) so the task gets its progress note. It never blocks."
+  fi
 else
   find=0
   proj="$(bash "$helper" "$repo" project get 2>/dev/null | sed -n 's/^project=//p' | head -1)"
@@ -178,8 +186,28 @@ else
     fi
   fi
   [ "$find" -eq 1 ] || exit 0
-  msg="$what. No Brain task is saved for this branch. If it went through and brain-task-sync has not already run for it, run it in find mode to look for one, then the $event event. It never blocks."
+  if [ "$event" = pr ]; then
+    msg="$what. No Brain task is saved for this branch. If it went through, run brain-task-sync in find mode (read-only) to look for one (event pr), then ask the user before any Brain write. It never blocks."
+  else
+    msg="$what. No Brain task is saved for this branch. If it went through and brain-task-sync has not already run for it, run it in find mode to look for one, then the $event event. It never blocks."
+  fi
 fi
+
+# Pending ask marker (PR only, needs a session id). Best effort: any failure is ignored.
+if [ "$event" = pr ] && [ -n "$sid" ]; then
+  _cb="${XDG_CACHE_HOME:-}"; [ -n "$_cb" ] || _cb="$HOME/.cache"
+  _cd="$_cb/claude-hooks"
+  _key="$(printf '%s' "$sid" | tr -c 'A-Za-z0-9_-' '_')"; _key="${_key:0:100}"
+  [[ "$prurl" =~ ^https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/pull/[0-9]+$ ]] || prurl=""
+  _h="$(printf '%s|%s|%s' "$repo" "$branch" "$prurl" | cksum | cut -d' ' -f1)"
+  _f="$_cd/brain-pr-ask-${_key}-${_h}.marker"
+  if [ -n "$_key" ] && [ ! -e "$_f" ] && mkdir -p "$_cd" 2>/dev/null; then
+    _repo="$(printf '%s' "$repo" | tr -d '\n\r')"; _br="$(printf '%s' "$branch" | tr -d '\n\r')"
+    { printf 'state=pending\nsession=%s\nrepo=%s\nbranch=%s\nurl=%s\ntask=%s\nts=%s\n' \
+        "$_key" "$_repo" "$_br" "$prurl" "${task:-none}" "$(date +%s)" >"$_f.$$" && mv -f "$_f.$$" "$_f"; } 2>/dev/null || rm -f "$_f.$$" 2>/dev/null
+  fi
+fi
+[ "$gw" = 1 ] && exit 0   # the git-workflow agent runs the skill itself: marker only, no context line
 
 # msg holds only fixed text, a validated branch and a validated task id: no JSON escaping needed.
 printf '{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"%s"}}\n' "$msg"

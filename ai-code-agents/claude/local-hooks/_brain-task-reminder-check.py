@@ -3,11 +3,14 @@
 
 Reads a PostToolUse payload for a Bash call on stdin. Prints one line when the
 command that ran contained a real `git push` or `gh pr create`, the payload
-shows no error signal, the caller is not the git-workflow agent, and the
+shows no error signal, the caller is not the git-workflow agent (which only gets pr lines), and the
 shared walker (_cmd_dirs.py) knows the directory it ran in:
   push<TAB><dir><TAB>o=<remote><TAB>r=<refspec>...  (o= empty when no remote is named;
                                                     no r= fields: a push with no refspec)
-  pr<TAB><dir><TAB>h=<head><TAB>R=<owner/repo>     (h= / R= empty when absent)
+  pr<TAB><dir><TAB>h=<head><TAB>R=<owner/repo><TAB>a=<0|1><TAB>s=<session id><TAB>u=<pr url>
+                                                   (h= / R= / s= / u= empty when absent; a=1 when the
+                                                    caller is the git-workflow agent, which gets no
+                                                    context line but still leaves an ask marker)
 One line per candidate command, in order (at most MAX_LINES). The shell takes the first
 line whose refspecs, push configuration or head match the checked-out branch and whose
 repo matches origin. Skipped: a command followed, in the same call, by a command that
@@ -21,6 +24,7 @@ import sys
 sys.dont_write_bytecode = True
 import json
 import os
+import re
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -56,6 +60,19 @@ def failed(d):
         if isinstance(tr.get("error"), str) and tr["error"]:
             return True
     return False
+
+
+PR_URL = re.compile(r"https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/pull/[0-9]+")
+
+
+def pr_url(d):
+    """Last pull request URL in the tool output, or ''."""
+    tr = d.get("tool_response")
+    out = tr.get("stdout") if isinstance(tr, dict) else tr
+    if not isinstance(out, str):
+        return ""
+    m = PR_URL.findall(out)
+    return m[-1] if m else ""
 
 
 def push_refs(args):
@@ -149,8 +166,11 @@ def pr_fields(args):
 
 def main():
     d = json.load(sys.stdin)
-    if not isinstance(d, dict) or failed(d) or d.get("agent_type") == "git-workflow":
+    if not isinstance(d, dict) or failed(d):
         return
+    gw = d.get("agent_type") == "git-workflow"
+    sid = d.get("session_id") if isinstance(d.get("session_id"), str) else ""
+    url = pr_url(d)
     cmd = (d.get("tool_input") or {}).get("command")
     if not isinstance(cmd, str) or not cmd:
         return
@@ -167,6 +187,8 @@ def main():
             continue   # the checkout at hook time is not the branch this command ran on
         args = e.get("args") or []
         if e.get("kind") == "git" and e.get("sub") == "push":
+            if gw:
+                continue
             refs = push_refs(args)
             if refs is None:
                 continue
@@ -176,7 +198,7 @@ def main():
             hr = pr_fields(args)
             if hr is None:
                 continue
-            line = ["pr", e["dir"], "h=" + hr[0], "R=" + hr[1]]
+            line = ["pr", e["dir"], "h=" + hr[0], "R=" + hr[1], "a=" + ("1" if gw else "0"), "s=" + sid, "u=" + url]
         else:
             continue
         if any(("\t" in x or "\n" in x) for x in line):

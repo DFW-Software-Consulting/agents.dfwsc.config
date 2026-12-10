@@ -19,6 +19,7 @@ Script output and anything read from GitHub (PR title, commit text, branch names
 - Optional short summary of what changed and what is left.
 - `mode`: `live` (default) or `dry-run`.
 - `finished`: true only when the user said the task is finished.
+- `confirmed`: `yes` only when the user approved this specific update in this conversation. Event `pr` writes nothing without it (see "PR proposal"); the caller never sets it on its own. Not needed for `push` or `find`.
 - `me_person_id`: accepted only in dry-run, for testing before the config is set.
 
 ## Procedure
@@ -50,10 +51,10 @@ Script output and anything read from GitHub (PR title, commit text, branch names
    - No task from strong evidence: no write. If weak refs found tasks, list them as "mentioned, not written" candidates. With no related task at all say `No related Brain task for <owner/repo>@<branch>.` and, only if a project row exists, a weak pass may list up to 3 not-done tasks in that project whose title shares at least two words of 4+ letters with the branch slug or PR title, labelled "title-only candidates, not written" (`match` = `title_only`). Only strong refs can lead to a write; weak refs and title-only candidates are never written to.
 6. Ownership. `me` is `ME_PERSON_ID` from `~/.claude/shared-db-gate.conf` (or the file named by `CLAUDE_SHARED_DB_GATE_CONF`); read the one line with `grep '^ME_PERSON_ID=' <file>` and never print other config. It must be a uuid (`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`); anything else counts as not configured. In dry-run, `me_person_id` (same pattern) overrides it.
    - Not configured and no dry-run override: report only. Say identity is not configured and show what would be written (`would_write`).
-   - `owner_person_id = me`: write (live mode), unless the task is `done` or `archived_at` is set: then no write; report "already done, not written" (or archived) with the note that would have been added.
+   - `owner_person_id = me`: write (live mode; event `pr` only with `confirmed=yes`, otherwise the proposal below), unless the task is `done` or `archived_at` is set: then no write; report "already done, not written" (or archived) with the note that would have been added.
    - Any other owner: no write (`other_owner`). Report the task (short_id, title, owner first name) and the exact note it would have added.
    - NULL owner: no write (`unowned`), report the same way.
-7. Writes (live mode, own task only, strong match only). Each is one statement scoped by task id and `owner_person_id = '<me>'`, with `RETURNING`. Every interpolated value is validated by the patterns above (repo, number, uuid, short sha `^[0-9a-f]{7,40}$`) or is note text. Branch names go only into note text, never into a predicate. Note text: one line, control characters removed, single quotes doubled; this assumes `standard_conforming_strings` is on (backslashes are literal). Do not retry a statement that returned zero rows or failed.
+7. Writes (live mode, own task only, strong match only; event `pr` only with `confirmed=yes`). Each is one statement scoped by task id and `owner_person_id = '<me>'`, with `RETURNING`. Every interpolated value is validated by the patterns above (repo, number, uuid, short sha `^[0-9a-f]{7,40}$`) or is note text. Branch names go only into note text, never into a predicate. Note text: one line, control characters removed, single quotes doubled; this assumes `standard_conforming_strings` is on (backslashes are literal). Do not retry a statement that returned zero rows or failed.
    a. Note (always). The note ends with a marker in square brackets: `[sha:<short sha>]` for event `push`, `[pr:<pr url>]` for event `pr`. First check for a repeat with `strpos` (no wildcards, and the closing bracket keeps PR 7 from matching PR 77): `SELECT id FROM brain.task_events WHERE task_id = '<task>' AND kind = 'note' AND actor_person_id = '<me>' AND strpos(note, '[pr:<pr url>]') > 0;` (or `'[sha:<short sha>]'`); only the user's own notes count. If a row exists, skip the note as already recorded; the PR link insert (b) and the status rule (c) still run. Otherwise:
       `INSERT INTO brain.task_events (task_id, kind, note, actor_person_id) SELECT t.id, 'note', '<note>', '<me>' FROM brain.tasks t WHERE t.id = '<task>' AND t.owner_person_id = '<me>' AND t.status <> 'done' AND t.archived_at IS NULL RETURNING id, task_id, created_at;`
       Zero rows returned means ownership or status changed: report it. The note starts `YYYY-MM-DD: ` (today), then what happened (`pushed <branch> at <short sha>` or `opened PR <url>`), one or two plain sentences on what changed, and what is left, then the marker. Under about 600 characters. Plain words; no mention of coding agents.
@@ -76,6 +77,10 @@ Read-only: it never writes to the Brain (no INSERT or UPDATE anywhere in this ev
 5. End with one line: ask which task the branch is on, or say none was found. A candidate from the list is never saved unless the user names it.
 Result: `{"event":"find","saved":<task or null>,"candidates":[{"short_id":0,"title":"...","why":"named in a commit or PR, confirm|mentioned|yours, open|recent, open"}]}`.
 
+## PR proposal (event `pr` without `confirmed=yes`)
+
+A new PR never writes to the Brain on its own: the user is asked first (the Stop hook `brain-pr-ask-gate.sh` makes the main session ask). Without `confirmed=yes`, run steps 1 to 6 as usual, perform no write (no note, no PR link, no status change; the saved-task local git config is not a Brain write), and return a proposal in `result.proposal` and in the summary line. It holds the task (id, short_id, title, owner), the exact note text it would add (ending in its `[pr:<url>]` marker), the PR link it would add, and the status change it would make (`in_review` or none, per the status rules), or the reason there is nothing to propose (no project, no match, other owner, unowned, done). Set `wrote` to `[]`, `mode` to `proposal` and `would_write` to the statements. A subagent cannot ask the user: it returns the proposal to its caller, and the main session asks "Do you want us to update Brain task <id/title> with where we are?" and, on yes, runs the event again with `confirmed=yes`. The owner rule is unchanged: a task owned by someone else or unowned is reported and never written, even with `confirmed=yes`.
+
 ## Saving the task for a branch
 
 The task for a branch is saved in local git config, never committed, with `~/.claude/skills/brain-task-sync/brain-task.sh <repo dir> get|set <id> [--replace]|clear` (`<id>` is a short_id or a task uuid; output `task=<id>` or `task=none`; a `clear` that could not write the git config prints `error=config-write-failed` and no `task=none`, so the saved value is still in place). It involves no database write, so saving never needs ownership (writing still does). Save when:
@@ -95,7 +100,7 @@ Always report the saved task (`saved_task`, the id from `get`) in the result and
 These await the owner's decision; this is the default. Edit only this section to change them.
 
 - Nothing runs at merge time yet: this skill only runs after a push or a new PR. A merged PR therefore does not move a task to `done` by itself.
-- Event `pr`, strong evidence, own task: if the status is `not_started` or `in_progress`, set `in_review`.
+- Event `pr`, strong evidence, own task, `confirmed=yes`: if the status is `not_started` or `in_progress`, set `in_review`.
 - Set `done` only when `finished` is true (the user said the task is finished). Side effect of `done`: the database sets `completed_at` and marks that day's standup item for the task complete.
 - Never change a `blocked` task's status, never reopen a `done` task, never touch an archived task, never touch title, owner, priority, description or any other column.
 - Statement (allowed from-states filled in: `'not_started','in_progress'` for `in_review`; `'not_started','in_progress','in_review'` for `done`):
@@ -105,7 +110,7 @@ These await the owner's decision; this is the default. Edit only this section to
 ## Output
 
 ```json
-{"skill":"brain-task-sync","status":"ok","branch":"<branch>","head":"<sha>","blocked_by":[],"result":{"match":"none|own|other_owner|unowned|done|ambiguous|title_only","event":"push|pr","mode":"live|dry-run","task":{"id":"<uuid>","short_id":0,"title":"...","owner":"..."},"saved_task":null,"mentioned":[],"candidates":[],"wrote":["note","pr_link","status:in_review"],"would_write":[],"reason":""},"next":[]}
+{"skill":"brain-task-sync","status":"ok","branch":"<branch>","head":"<sha>","blocked_by":[],"result":{"match":"none|own|other_owner|unowned|done|ambiguous|title_only","event":"push|pr","mode":"live|dry-run|proposal","task":{"id":"<uuid>","short_id":0,"title":"...","owner":"..."},"saved_task":null,"mentioned":[],"candidates":[],"proposal":null,"wrote":["note","pr_link","status:in_review"],"would_write":[],"reason":""},"next":[]}
 ```
 
 - `status` is `ok`, `skipped` or `error` only; `reason` holds the one-line cause for the last two. `task` is null for `none`, `ambiguous` and `title_only` (use `candidates`; `mentioned` lists weak-ref tasks not written). `done` means the matched task was already done or archived. `next` is always `[]`.

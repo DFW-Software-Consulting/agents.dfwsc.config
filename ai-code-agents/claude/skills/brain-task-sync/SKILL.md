@@ -1,11 +1,11 @@
 ---
 name: brain-task-sync
-description: Use after a branch is pushed or a pull request is created (git-push or git-pr just succeeded, or a push or `gh pr create` happened another way) to record progress on the Craft Digital Brain task the work belongs to, when the current user owns that task; also in find mode, before work is committed, pushed or opened as a PR, to find or report which Brain task a branch is on.
+description: Use after a branch is pushed or a pull request is created (git-push or git-pr just succeeded, or a push or `gh pr create` happened another way) to record progress on the Craft Digital Brain task the work belongs to, when the current user owns that task (a push writes; a new PR only proposes the update until the user approves it); also in find mode, before work is committed, pushed or opened as a PR, to find or report which Brain task a branch is on.
 ---
 
 # Brain Task Sync
 
-One job: after a push or a new PR, find the Brain task the work belongs to and, only when the current user owns it, append a progress note and apply the status rules. It never blocks, delays, fails or undoes a push or PR, and never creates a task (that is `brain-story-split`'s job).
+One job: after a push or a new PR, find the Brain task the work belongs to and, only when the current user owns it, append a progress note and apply the status rules (for a new PR it only proposes that update until the user approves it with `confirmed=yes`). It never blocks, delays, fails or undoes a push or PR, and never creates a task (that is `brain-story-split`'s job).
 
 Brain SQL goes through `mcp__brain__execute_sql`; where a session exposes the Brain as `mcp__claude_ai_Supabase__execute_sql` instead (the name `brain-locate` uses), use that one with the Brain project. Both are deferred tools: load the one that exists with `ToolSearch("select:<name>")`. If neither is available, return status `skipped` with reason "Brain SQL tool not available". Check the private schema card `~/.claude/local-docs/brain-schema-card.md` for column names. Every statement below is shaped for the shared-database gate (`local-hooks/shared-db-write-gate.sh`); never work around a denial and never suggest switching the gate off.
 

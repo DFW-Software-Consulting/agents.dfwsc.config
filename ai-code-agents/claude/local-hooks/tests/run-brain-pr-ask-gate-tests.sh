@@ -61,7 +61,11 @@ mark new a feat/new u
 run "$(stop zzz)"
 [ ! -e "$mdir/brain-pr-ask-old-a.marker" ] && [ -e "$mdir/brain-pr-ask-new-a.marker" ] && ok "markers older than 7 days pruned, fresh kept" || bad "pruning"
 mark s6 a feat/q u
-out="$(stop s6 | PATH=/nonexistent "$(command -v bash)" "$gate" 2>&1)"; rc=$?; silent "missing dependencies exit 0 silently"
+bin="$tmp/bin"; mkdir -p "$bin"
+for t in bash cat dirname readlink; do ln -s "$(command -v $t)" "$bin/$t"; done   # no python3
+out="$(stop s6 | PATH="$bin" "$(command -v bash)" "$gate" 2>&1)"; rc=$?; silent "missing python3 exits 0 silently"
+[ "$(state_of s6 a)" = pending ] && ok "missing python3 leaves marker pending" || bad "missing python3 flips" "$(state_of s6 a)"
+out="$(stop s6 | PATH="$bin" "$(command -v bash)" "$gate" 2>&1)"; [ ! -e "$bin/python3" ] && ok "test PATH has no python3"
 
 echo; echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

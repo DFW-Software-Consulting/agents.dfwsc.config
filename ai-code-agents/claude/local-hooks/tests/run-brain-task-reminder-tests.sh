@@ -311,6 +311,10 @@ grep -qx 'task=none' "$(grep -l 'feat/p' "$mdir"/brain-pr-ask-* | head -1)" && o
 run "$(payload 'gh pr create --fill' "$r" '{"session_id":"sess-2"}')"
 [ "$(nmark)" = 3 ] && ok "PR without a URL in the output still writes a marker" || bad "no-url marker" "$(nmark)"
 rm -rf "$mdir"
+run "$(payload 'gh pr create --fill' "$r" '{"session_id":"sess-9"}')"; sleep 1
+run "$(payload 'gh pr create --fill' "$r" '{"session_id":"sess-9"}')"
+[ "$(nmark)" = 2 ] && ok "two PRs without a URL, same branch and session, queue two markers" || bad "two no-url markers" "$(nmark)"
+rm -rf "$mdir"
 run "$(payload 'gh pr create --fill' "$r")"
 [ "$(nmark)" = 0 ] && ok "no session_id writes no marker" || bad "no session_id" "$(nmark)"
 run "$(payload 'gh pr create --fill' "$r" '{"session_id":"sess-1","tool_response":{"is_error":true}}')"

@@ -199,7 +199,8 @@ if [ "$event" = pr ] && [ -n "$sid" ]; then
   _cd="$_cb/claude-hooks"
   _key="$(printf '%s' "$sid" | tr -c 'A-Za-z0-9_-' '_')"; _key="${_key:0:100}"
   [[ "$prurl" =~ ^https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/pull/[0-9]+$ ]] || prurl=""
-  _h="$(printf '%s|%s|%s' "$repo" "$branch" "$prurl" | cksum | cut -d' ' -f1)"
+  _uniq=""; [ -n "$prurl" ] || _uniq="$(date +%s%N 2>/dev/null)-$$"   # no URL: a second PR from the branch is its own marker
+  _h="$(printf '%s|%s|%s|%s' "$repo" "$branch" "$prurl" "$_uniq" | cksum | cut -d' ' -f1)"
   _f="$_cd/brain-pr-ask-${_key}-${_h}.marker"
   if [ -n "$_key" ] && [ ! -e "$_f" ] && mkdir -p "$_cd" 2>/dev/null; then
     _repo="$(printf '%s' "$repo" | tr -d '\n\r')"; _br="$(printf '%s' "$branch" | tr -d '\n\r')"

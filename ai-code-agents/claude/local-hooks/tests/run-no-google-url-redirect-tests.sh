@@ -43,6 +43,25 @@ check "connector-named reply tool with wrapped link denied" deny "$(tool_payload
 check "connector-named draft tool with direct link allowed" allow "$(tool_payload mcp__claude_ai_Gmail__create_draft "$DIRECT")"
 check "http (no s) wrapped link denied" deny "$(tool_payload mcp__gmail__send_email 'http://google.com/url?q=https://example.test')"
 
+# ---- tool-name rule: any mcp__ tool whose last segment has send/reply/forward/draft
+for t in mcp__nextcloud__nc_mail_send_message mcp__nextcloud__nc_mail_save_draft mcp__claude_ai_Gmail__forward mcp__claude_ai_Gmail__update_draft; do
+  check "$t with wrapped link denied" deny "$(tool_payload "$t" "$WRAPPED")"
+done
+check "chat send tool with wrapped link denied" deny "$(tool_payload mcp__slack__send_message "$WRAPPED")"
+check "get_draft with no link allowed" allow "$(jq -nc '{tool_name:"mcp__x__get_draft",tool_input:{id:"123"}}')"
+check "direct link in a send tool allowed" allow "$(tool_payload mcp__x__send_message 'see https://example.test/page')"
+check "wrapped link only in cc is judged (whole input scanned)" deny \
+  "$(jq -nc --arg w "$WRAPPED" '{tool_name:"mcp__x__send_email",tool_input:{to:"a@example.test",cc:$w}}')"
+
+# ---- link spellings
+check "uppercase scheme and host denied" deny "$(tool_payload mcp__x__send_email 'HTTPS://WWW.GOOGLE.COM/URL?q=https://example.test')"
+check "google.co.uk wrapper denied" deny "$(tool_payload mcp__x__send_email 'https://www.google.co.uk/url?q=https://example.test')"
+check "google.com without www or scheme-s denied" deny "$(tool_payload mcp__x__send_email 'http://google.com/url?q=https://example.test')"
+check "bare host without scheme denied" deny "$(tool_payload mcp__x__send_email 'google.de/url?q=https://example.test')"
+check "percent-encoded slash denied" deny "$(tool_payload mcp__x__send_email 'https://www.google.com%2Furl%3Fq%3Dhttps%3A%2F%2Fexample.test')"
+check "lowercase percent-encoded slash denied" deny "$(tool_payload mcp__x__send_email 'https://www.google.com%2furl%3Fq%3Dx')"
+check "googleapis.com/url path allowed" allow "$(tool_payload mcp__x__send_email 'https://storage.googleapis.com/url/x')"
+
 # ---- Bash: only email-sending commands are judged
 check "Bash mail send with wrapped link denied" deny "$(bash_payload "echo '$WRAPPED' | mailx -s hi a@example.test")"
 check "Bash mail send with direct link allowed" allow "$(bash_payload "echo '$DIRECT' | mailx -s hi a@example.test")"

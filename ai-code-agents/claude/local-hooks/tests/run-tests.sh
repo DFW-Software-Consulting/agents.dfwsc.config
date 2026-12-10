@@ -501,6 +501,11 @@ else fail=$((fail + 1)); echo "FAIL - wt-reap suite"; grep -E '^FAIL|passed' <<<
 ws_out="$(bash "$here/run-worktree-skill-tests.sh" 2>&1)"; ws_rc=$?
 if [ "$ws_rc" -eq 0 ]; then pass=$((pass + 1)); echo "ok   - worktree skill suite: $(tail -1 <<<"$ws_out")"
 else fail=$((fail + 1)); echo "FAIL - worktree skill suite"; grep -E '^FAIL|passed' <<<"$ws_out" | sed 's/^/       /'; fi
+# the pr-land suite (its own script; counted here as one result)
+pl_out="$(bash "$here/run-pr-land-tests.sh" 2>&1)"; pl_rc=$?
+if [ "$pl_rc" -eq 0 ]; then pass=$((pass + 1)); echo "ok   - pr-land suite: $(tail -1 <<<"$pl_out")"
+else fail=$((fail + 1)); echo "FAIL - pr-land suite"; grep -E '^FAIL|passed' <<<"$pl_out" | sed 's/^/       /'; fi
+
 # the handoff-pointer hook suite (its own script; counted here as one result)
 hp_out="$(bash "$here/run-handoff-pointer-tests.sh" 2>&1)"; hp_rc=$?
 if [ "$hp_rc" -eq 0 ]; then pass=$((pass + 1)); echo "ok   - handoff-pointer suite: $(tail -1 <<<"$hp_out")"

@@ -128,6 +128,108 @@ for badin in '' 'not json'; do
   [ "$rc" -eq 0 ] && [ -z "$out" ] && ok "silent on input: ${badin:-<empty>}" || bad "input '$badin'" "rc=$rc out=$out"
 done
 
+# --- auto-pull of the Craft Stack checkout (local bare origin, no network) ---
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
+gq() { git -c init.defaultBranch=main -c commit.gpgsign=false "$@" >/dev/null 2>&1; }
+pull_env() { # builds $HOME/pull/{origin.git,up,co}; co is the checkout, up pushes new commits
+  rm -rf "$HOME/pull"; mkdir -p "$HOME/pull"
+  gq init --bare "$HOME/pull/origin.git"
+  gq clone "$HOME/pull/origin.git" "$HOME/pull/up"
+  git -C "$HOME/pull/up" checkout -q -b main 2>/dev/null
+  mkdir -p "$HOME/pull/up/bin"; printf 'process.stdout.write(JSON.stringify({ok:true,changes:[1],conflicts:[]}));\n' > "$HOME/pull/up/bin/craft-stack.mjs"; echo one > "$HOME/pull/up/f.txt"
+  gq -C "$HOME/pull/up" add -A; gq -C "$HOME/pull/up" commit -m c1; gq -C "$HOME/pull/up" push -u origin main
+  git -C "$HOME/pull/origin.git" symbolic-ref HEAD refs/heads/main
+  gq clone "$HOME/pull/origin.git" "$HOME/pull/co"
+  pushc() { echo "$1" >> "$HOME/pull/up/f.txt"; gq -C "$HOME/pull/up" commit -am "$1"; gq -C "$HOME/pull/up" push origin main; }
+}
+prun() { # sets out, rc; committed fake CLI prints 1 change so the existing check output is observable
+  src="$HOME/pull/co"
+  out="$(jq -n --arg p "$proj" '{hook_event_name:"SessionStart",cwd:$p}' | CLAUDE_PROJECT_DIR="$proj" CRAFT_STACK_SRC="$src" CRAFT_UPDATE_CHECK_TIMEOUT=5 bash "$hook" 2>&1)"; rc=$?
+}
+head_of() { git -C "$HOME/pull/co" rev-parse HEAD; }
+manifest full
+rm -f "$HOME/.claude/craft-stack-auto-pull.off"; mkdir -p "$HOME/.claude"
+
+pull_env; pushc two; pushc three; before="$(head_of)"
+prun
+if [ "$rc" -eq 0 ] && [ "$(head_of)" = "$(git -C "$HOME/pull/origin.git" rev-parse main)" ] \
+  && jq -e '(.systemMessage|test("Craft Stack updated \\([0-9a-f]{7}\\.\\.[0-9a-f]{7}, 2 commits\\)")) and (.systemMessage|contains("/reload-plugins")) and (.hookSpecificOutput.additionalContext|contains("/reload-plugins")) and (.systemMessage|contains("update available"))' >/dev/null 2>&1 <<<"$out"
+then ok "pull (a): behind origin fast-forwards, reload line to user and model, update check still runs"; else bad "pull (a)" "rc=$rc out=$out"; fi
+
+prun
+if [ "$rc" -eq 0 ] && ! grep -q "reload-plugins" <<<"$out"; then ok "pull (b): up to date, no reload line"; else bad "pull (b)" "$out"; fi
+
+pull_env; pushg() { echo g > "$HOME/pull/up/g.txt"; gq -C "$HOME/pull/up" add g.txt; gq -C "$HOME/pull/up" commit -m g; gq -C "$HOME/pull/up" push origin main; }
+pushg; echo dirty >> "$HOME/pull/co/f.txt"; echo x > "$HOME/pull/co/untracked.txt"; before="$(head_of)"; d="$(cat "$HOME/pull/co/f.txt")"
+# upstream touches g.txt, the local edit is in f.txt: git alone would fast-forward, so only the hook's guard stops it
+if git -C "$HOME/pull/co" fetch -q origin main && git -C "$HOME/pull/co" merge-base --is-ancestor HEAD origin/main && git -C "$HOME/pull/co" diff --quiet HEAD origin/main -- f.txt; then ok "pull (c) setup: git itself would fast-forward past the local edit"; else bad "pull (c) setup"; fi
+prun
+if [ "$rc" -eq 0 ] && [ "$(head_of)" = "$before" ] && [ "$(cat "$HOME/pull/co/f.txt")" = "$d" ] && [ ! -e "$HOME/pull/co/g.txt" ] && ! grep -q "reload-plugins" <<<"$out"; then ok "pull (c): tracked change blocks the pull (guard, not git), file untouched"; else bad "pull (c)" "$out"; fi
+
+pull_env; pushc two; git -C "$HOME/pull/co" checkout -q -b feature; before="$(head_of)"
+prun
+if [ "$rc" -eq 0 ] && [ "$(head_of)" = "$before" ] && ! grep -q "reload-plugins" <<<"$out"; then ok "pull (d): other branch is not pulled"; else bad "pull (d)" "$out"; fi
+
+pull_env; echo local >> "$HOME/pull/co/f.txt"; gq -C "$HOME/pull/co" commit -am local; pushc remote; before="$(head_of)"
+prun
+if [ "$rc" -eq 0 ] && [ "$(head_of)" = "$before" ] && ! grep -q "reload-plugins" <<<"$out"; then ok "pull (e): diverged leaves the checkout alone, exit 0"; else bad "pull (e)" "rc=$rc out=$out"; fi
+
+pull_env; git -C "$HOME/pull/co" remote set-url origin "$HOME/pull/nonexistent.git"; before="$(head_of)"
+prun
+if [ "$rc" -eq 0 ] && [ "$(head_of)" = "$before" ] && jq -e '.systemMessage|contains("update available")' >/dev/null 2>&1 <<<"$out"; then ok "pull (f): unreachable origin, exit 0, update check still runs"; else bad "pull (f)" "rc=$rc out=$out"; fi
+
+pull_env; pushc two; before="$(head_of)"; touch "$HOME/.claude/craft-stack-auto-pull.off"
+prun
+if [ "$rc" -eq 0 ] && [ "$(head_of)" = "$before" ] && ! grep -q "reload-plugins" <<<"$out"; then ok "pull (g): off-file skips the pull"; else bad "pull (g)" "$out"; fi
+rm -f "$HOME/.claude/craft-stack-auto-pull.off"
+
+pull_env; pushc two; touch -d '13 hours ago' "$HOME/.claude/craft-stack-auto-pull.off"
+prun
+if [ "$rc" -eq 0 ] && [ "$(head_of)" = "$(git -C "$HOME/pull/origin.git" rev-parse main)" ] && grep -q "reload-plugins" <<<"$out"; then ok "pull (h): expired off-file (13h) does not skip the pull"; else bad "pull (h)" "rc=$rc out=$out"; fi
+rm -f "$HOME/.claude/craft-stack-auto-pull.off"
+
+pull_env; pushc two; git -C "$HOME/pull/co" checkout -q --detach; before="$(head_of)"
+prun
+if [ "$rc" -eq 0 ] && [ "$(head_of)" = "$before" ] && ! grep -q "reload-plugins" <<<"$out"; then ok "pull (i): detached HEAD is not pulled"; else bad "pull (i)" "rc=$rc out=$out"; fi
+
+pull_env; git -C "$HOME/pull/co" remote set-url origin "ext::sleep 8"; before="$(head_of)"
+s=$(date +%s%3N)
+GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=protocol.ext.allow GIT_CONFIG_VALUE_0=always prun
+e=$(date +%s%3N)
+if [ "$rc" -eq 0 ] && [ $((e - s)) -lt 3900 ] && [ "$(head_of)" = "$before" ] && jq -e '.systemMessage|contains("update available")' >/dev/null 2>&1 <<<"$out"; then ok "pull (j): hanging fetch is cut off within 3.9s (3s + 1s grace not exceeded), exit 0, update check still runs"; else bad "pull (j)" "rc=$rc ms=$((e - s)) out=$out"; fi
+
+
+# the local merge must never run under a kill timeout: record every timeout invocation
+pull_env; pushc two; rm -f "$HOME/timeout-log"
+printf '#!/bin/bash\nprintf "%%s\\n" "$*" >> "%s"\nexec "%s" "$@"\n' "$HOME/timeout-log" "$real_timeout" > "$shim/timeout"
+PATH="$shim:$PATH" prun
+if [ "$(head_of)" = "$(git -C "$HOME/pull/origin.git" rev-parse main)" ] && grep -q " fetch " "$HOME/timeout-log" && ! grep -q "merge" "$HOME/timeout-log"; then ok "pull (k): fetch is bounded by timeout, the merge is not"; else bad "pull (k)" "$(cat "$HOME/timeout-log" 2>/dev/null)"; fi
+
+# gtimeout is used when timeout is missing
+pull_env; pushc two
+gt="$HOME/gt-only"; mkdir -p "$gt"
+for tool in bash cat jq node git date stat env sed grep dirname mktemp rm mkdir sleep sh; do p="$(command -v "$tool")" && ln -sf "$p" "$gt/$tool"; done
+printf '#!/bin/bash\nexec "%s" "$@"\n' "$real_timeout" > "$gt/gtimeout"; chmod +x "$gt/gtimeout"
+PATH="$gt" prun
+if [ "$rc" -eq 0 ] && [ "$(head_of)" = "$(git -C "$HOME/pull/origin.git" rev-parse main)" ] && grep -q "reload-plugins" <<<"$out"; then ok "pull (l): gtimeout stands in when timeout is missing"; else bad "pull (l)" "rc=$rc out=$out head=$(head_of)"; fi
+
+# a stale ref lock (as a SIGKILLed fetch can leave): the pull fails safe, silently, and the lock is never deleted
+pull_env; pushc two; before="$(head_of)"
+lock="$HOME/pull/co/.git/refs/remotes/origin/main.lock"; : > "$lock"
+prun
+if [ "$rc" -eq 0 ] && [ "$(head_of)" = "$before" ] && [ -e "$lock" ] && ! grep -q "reload-plugins" <<<"$out" && jq -e '.systemMessage|contains("update available")' >/dev/null 2>&1 <<<"$out"; then ok "pull (m): stale ref lock skips the pull, lock kept, exit 0, update check still runs"; else bad "pull (m)" "rc=$rc out=$out"; fi
+
+# BSD/macOS stat: GNU `stat -c` is unavailable, only `stat -f %m` works (stub backed by the real GNU stat)
+bsd="$HOME/bsd-stat"; mkdir -p "$bsd"
+printf '#!/bin/bash\nfor a in "$@"; do [ "$a" = "-c" ] && exit 1; done\nexec "%s" -L -c %%Y "${@: -1}"\n' "$(command -v stat)" > "$bsd/stat"; chmod +x "$bsd/stat"
+pull_env; pushc two; before="$(head_of)"; touch "$HOME/.claude/craft-stack-auto-pull.off"
+PATH="$bsd:$PATH" prun
+if [ "$rc" -eq 0 ] && [ "$(head_of)" = "$before" ] && ! grep -q "reload-plugins" <<<"$out"; then ok "pull (n): BSD stat fallback reads a fresh off-file, skips the pull"; else bad "pull (n)" "rc=$rc out=$out"; fi
+touch -d '13 hours ago' "$HOME/.claude/craft-stack-auto-pull.off"
+PATH="$bsd:$PATH" prun
+if [ "$rc" -eq 0 ] && [ "$(head_of)" = "$(git -C "$HOME/pull/origin.git" rev-parse main)" ] && grep -q "reload-plugins" <<<"$out"; then ok "pull (o): BSD stat fallback sees an expired off-file, pulls"; else bad "pull (o)" "rc=$rc out=$out"; fi
+rm -f "$HOME/.claude/craft-stack-auto-pull.off"
+
 echo
 echo "passed: $pass  failed: $fail"
 [ "$fail" -eq 0 ]

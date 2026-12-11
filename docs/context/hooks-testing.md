@@ -75,7 +75,7 @@ HOME="$(mktemp -d)" TMPDIR=<scratch dir> PUBLIC_TEXT_GATE_NO_NETWORK=1 bash ai-c
 - `PUBLIC_TEXT_GATE_NO_NETWORK=1` stops the text gate looking up repository visibility; only that suite needs it.
 - Test the whole `ai-code-agents/claude/` tree: `run-tests.sh` calls `../hooks/no-agent-mention.py` (see errors.md).
 
-- Settings env leaks into the suite: `CLAUDE_HANDBACK_MAX_CHARS` and `CLAUDE_CODE_SUBAGENT_MODEL` set in the owner's settings fail 3 cases of the context-docs-start tool-card suite, also on unmodified main. Run the full suite as `env -u CLAUDE_HANDBACK_MAX_CHARS -u CLAUDE_CODE_SUBAGENT_MODEL bash ai-code-agents/claude/local-hooks/tests/run-tests.sh`.
+- Settings env and the context-docs-start suite: `CLAUDE_HANDBACK_MAX_CHARS` set in the owner's settings used to fail 3 cases of the tool-card suite (the hook writes it into the hand-back length line, the fixtures pin the default 4000). Fixed 2026-12-10: the suite unsets it. `CLAUDE_CODE_SUBAGENT_MODEL` was never the cause (unsetting it changed nothing). The full suite needs no `env -u` prefix now.
 - The no-google-url-redirect Bash branch denies any command that names a mailer and contains a redirect link, including a local test command. Build test links from parts (`g=google; u=url; "https://www.$g.com/$u?q=..."`) so no mail is sent and the gate is not tripped.
 - Pointing a suite at a script copied outside `local-hooks` (for example `NO_GOOGLE_URL_HOOK=<temp file>`) can add failures where the script sources `_gate-common.sh` relative to its own folder; test the script in place.
 

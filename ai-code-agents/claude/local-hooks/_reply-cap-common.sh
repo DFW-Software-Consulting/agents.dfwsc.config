@@ -113,3 +113,31 @@ reply_cap_set() {
   { printf '%s' "$3" >"$d/reply-cap-approval-$key"; } 2>/dev/null
   return 0
 }
+
+# reply_cap_condensed_set SESSION_ID SCRATCHPAD_DIR MESSAGE_ID: the MessageDisplay
+# hook condensed this session's reply on screen (mode 600; holds the message id).
+reply_cap_condensed_set() {
+  local key d
+  key="$(reply_cap_key "$1")"
+  [ -n "$key" ] || return 0
+  d="$(reply_cap_dirs "$2" | head -n 1)"
+  [ -n "$d" ] || return 0
+  mkdir -p "$d" 2>/dev/null || return 0
+  ( umask 077; printf '%s' "$3" >"$d/reply-cap-condensed-$key" ) 2>/dev/null
+  return 0
+}
+
+# reply_cap_condensed_take SESSION_ID SCRATCHPAD_DIR: prints yes and removes the
+# marker when one exists for the session; prints nothing otherwise.
+reply_cap_condensed_take() {
+  local key d found=""
+  key="$(reply_cap_key "$1")"
+  [ -n "$key" ] || return 0
+  while IFS= read -r d; do
+    [ -f "$d/reply-cap-condensed-$key" ] || continue
+    found=yes
+    rm -f "$d/reply-cap-condensed-$key" 2>/dev/null
+  done < <(reply_cap_dirs "$2")
+  [ -n "$found" ] && echo yes
+  return 0
+}

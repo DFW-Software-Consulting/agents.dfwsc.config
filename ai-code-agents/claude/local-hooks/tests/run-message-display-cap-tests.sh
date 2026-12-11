@@ -127,5 +127,67 @@ out="$(printf '%s' "$(batch "mj-$run" 0 true "$long")" | PATH="$nojq" /bin/bash 
 [ "$rc" -eq 0 ] && [ -z "$out" ] && ok "jq missing: exit 0, no output" || bad "jq missing" "rc=$rc out=$out"
 rm -rf "$nojq"
 
+# --- large reply (~200 KB) across batches is condensed, never silently dropped ---
+L c100 100 100; b=(); for i in $(seq 1 20); do b+=("$c100"); done; b+=("")
+res="$(shown "big-$run" "${b[@]}")"
+[ "$(clen "$res")" -le "$cap" ] && grep -q 'full reply was 200000 characters' <<<"$res" && ok "200 KB reply: condensed within the cap with the real total" || bad "200 KB reply" "$(clen "$res") ${res: -120}"
+[ -z "$(ls "$mdir" 2>/dev/null | grep msgdisp)" ] && ok "200 KB reply: state and held files removed at the end" || bad "big state left" "$(ls "$mdir")"
+
+# --- held state is private (mode 600) ---
+L h9 9 100
+call "$(batch "mode-$run" 0 false "$h9")"; call "$(batch "mode-$run" 1 false "$h9")"
+modes="$(stat -c %a "$mdir"/msgdisp-mode-* 2>/dev/null | sort -u | tr '\n' ' ')"
+[ -n "$modes" ] && [ "$modes" = "600 " ] && ok "per-message state and held files are mode 600" || bad "state modes" "$modes"
+call "$(batch "mode-$run" 2 true "")"
+
+# --- failure while holding releases the held text (fail open) ---
+corrupt() { printf 'garbage{' >"$mdir/msgdisp-$1"; }
+# 3 batches: 9 lines, 9 lines (second one starts holding), then the final one
+dcont() { local r; r="$(jq -j '.hookSpecificOutput.displayContent' <<<"$out" 2>/dev/null; echo .)"; DC="${r%.}"; }
+call "$(batch "fo1-$run" 0 false "$h9")"; dcont; s0="$DC"
+call "$(batch "fo1-$run" 1 false "$h9")"; d1="$out"; dcont; s1="$DC"
+jq -e '.hookSpecificOutput.displayContent == ""' <<<"$d1" >/dev/null 2>&1 && ok "fail-open setup: second batch is being held" || bad "fo1 setup" "$d1"
+corrupt "fo1-$run"
+call "$(batch "fo1-$run" 2 true "$h9")"
+dcont; dc="$s0$s1$DC"
+[ "$dc" = "$h9$h9$h9" ] && ok "final batch with unreadable state: whole reply reaches the screen" || bad "fail-open final" "$(clen "$dc")"
+# same on a middle batch, then the rest of the message passes through
+call "$(batch "fo2-$run" 0 false "$h9")"; dcont; s0="$DC"; call "$(batch "fo2-$run" 1 false "$h9")"; dcont; s1="$DC"
+corrupt "fo2-$run"
+call "$(batch "fo2-$run" 2 false "$h9")"
+dcont; dc="$s0$s1$DC"
+[ "$dc" = "$h9$h9$h9" ] && ok "mid-message failure: held text plus delta released, nothing missing" || bad "fail-open middle" "$(clen "$dc")"
+call "$(batch "fo2-$run" 3 false "$h9")"
+[ -z "$out" ] && ok "after a release the rest of the message shows as is" || bad "post-release" "$out"
+call "$(batch "fo2-$run" 4 true "")"
+[ -z "$out" ] && [ -z "$(ls "$mdir" | grep 'msgdisp-fo2')" ] && ok "release state cleaned at the final batch" || bad "fo2 final" "$out $(ls "$mdir")"
+
+# --- ~~~ and longer backtick fences are closed with their own marker ---
+tfence="$c5"$'~~~\n'"$c12$c12"
+res="$(shown "tf-$run" "$tfence" "")"
+[ "$(grep -c '^~~~' <<<"$res")" -eq 2 ] && [ "$(clen "$res")" -le "$cap" ] && ok "~~~ fence cut mid-block is closed with ~~~" || bad "tilde fence" "$res"
+qfence="$c5"$'````\n'"$c1"$'```\n'"$c12$c12"
+res="$(shown "qf-$run" "$qfence" "")"
+grep -q '^````$' <<<"$(tail -n 3 <<<"$res")" && [ "$(clen "$res")" -le "$cap" ] && ok "4-backtick fence (with an inner triple-backtick line) closed with 4 backticks" || bad "4-backtick fence" "$res"
+
+# --- the exemption is decided once per message and cached ---
+tdir="$(mktemp -d)"; printf '%s\n' '{"entrypoint":"sdk-cli","type":"user"}' >"$tdir/t.jsonl"
+tb() { jq -n --arg t "$tdir/t.jsonl" --argjson i "$1" --arg f "$2" --arg d "$3" '{hook_event_name:"MessageDisplay",session_id:"ep-s",turn_id:"t",message_id:"epm",index:$i,final:($f=="true"),delta:$d,transcript_path:$t}'; }
+call "$(tb 0 false "$c10")"; [ -z "$out" ] && ok "transcript says sdk-cli: exempt on the first batch" || bad "ep first" "$out"
+rm -f "$tdir/t.jsonl"
+call "$(tb 1 false "$c18")"; [ -z "$out" ] && ok "exempt decision cached: later batch needs no transcript" || bad "ep cached" "$out"
+call "$(tb 2 true "")"; rm -rf "$tdir"
+
+# --- Stop hook coordination marker ---
+ckey() { printf '%s' "$1" | tr -c 'A-Za-z0-9_-' '_'; }
+cmark="$mdir/reply-cap-condensed-$(ckey "cm-$run")"
+SID="cm-$run" shown "cm1-$run" "$c10" "$c18" "" >/dev/null
+[ -f "$cmark" ] && [ "$(stat -c %a "$cmark")" = 600 ] && ok "condensed final batch records a mode-600 session marker" || bad "condensed marker" "$(ls -l "$mdir" | grep condensed)"
+stopout="$(jq -n --arg m "$(filler 2000)" '{hook_event_name:"Stop",session_id:"cm-'"$run"'",last_assistant_message:$m}' | bash "$hooks/enforce-response-cap.sh" 2>&1)"
+[ -z "$stopout" ] && [ ! -e "$cmark" ] && ok "Stop hook stays silent for a condensed reply and clears the marker" || bad "stop after condense" "$stopout"
+rm -f "$cmark"
+SID="cm2-$run" shown "cm2-$run" "$c10" "" >/dev/null
+[ ! -e "$mdir/reply-cap-condensed-$(ckey "cm2-$run")" ] && ok "a reply within the cap leaves no marker" || bad "marker for short"
+
 echo "passed: $pass  failed: $fail"
 [ "$fail" -eq 0 ]

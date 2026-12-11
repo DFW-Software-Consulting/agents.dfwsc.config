@@ -12,50 +12,45 @@
 # failure the original text shows. Non-interactive runs get one call with the
 # whole message (index 0, final true).
 #
-# Batch handling: the hooks of one message are separate processes, so a small
-# per-message state file (under the claude-hooks cache dir, removed at the final
-# batch, stale ones swept after a day) keeps: chars seen, chars shown, text held,
-# and whether a ``` fence is open. Lines are shown verbatim while they fit in
-# cap minus a note reserve. The first line that does not fit starts HOLDING: that
-# batch and later ones display nothing (displayContent ""), because the total is
-# unknown until the final batch. At the final batch: total <= cap releases the held
-# text unchanged; total > cap shows a fence close (if one is open) and the note
-# with the real total. The shown part never exceeds the budget, so the whole
-# displayed reply stays within the cap.
+# Batch handling: the hooks of one message are separate processes, so per-message
+# files under the claude-hooks cache dir (mode 600; removed at the final batch,
+# stale ones swept after a day) keep: msgdisp-<id> (JSON: chars seen, chars shown,
+# the open code fence marker, or an exempt / released flag) and msgdisp-<id>.held
+# (the text held back, appended batch by batch). Lines are shown verbatim while
+# they fit in cap minus a note reserve. The first line that does not fit starts
+# HOLDING: that batch and later ones display nothing (displayContent ""), because
+# the total is unknown until the final batch. At the final batch: total <= cap
+# releases the held text unchanged; total > cap shows a fence close (if one is
+# open) and the note with the real total, and records a per-session marker
+# (reply-cap-condensed-<session>) so the Stop hook does not force an apology turn
+# for a reply the user only saw condensed. The shown part never exceeds the
+# budget, so the whole displayed reply stays within the cap.
+# Data goes to jq through files (never argv), so reply size is not limited by the
+# argument-size limit.
+# Fail open: once text is held, any failure (unreadable state, jq error, write
+# error) releases the held text plus the current delta as displayContent, so the
+# user sees the whole reply instead of a gap, and marks the message released (its
+# remaining batches then show unchanged). A message that is never finalized
+# (interrupted) leaves its held text only in the cache dir until swept.
 # Limits: the cut is at a line boundary, not a paragraph boundary (lines already
 # shown cannot be taken back); a reply near the cap shows its tail late (held
 # until the final batch); an empty displayContent is assumed to render nothing
-# (the docs only say that omitting it shows the original).
+# (the docs only say that omitting it shows the original; see
+# docs/context/hooks-overview.md for the live check).
 #
 # Same counting and exemptions as the Stop hook: code points, CRLF as one;
 # approvals from reply-cap-prompt.sh are READ here and never cleared (the Stop
-# hook clears a one-shot); sdk-cli / sdk-ts are exempt. Any error: exit 0 with no
-# output, so the original text shows.
+# hook clears a one-shot); sdk-cli / sdk-ts are exempt (decided on the first batch
+# of a message and kept in its state). Any error before text is held: exit 0 with
+# no output, so the original text shows.
 
+umask 077
 input=$(cat)
 command -v jq >/dev/null 2>&1 || exit 0
 jq -e 'type == "object" and (.delta | type == "string") and (.message_id | type == "string")' >/dev/null 2>&1 <<<"$input" || exit 0
 
 _dir="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" 2>/dev/null && pwd)"
 source "$_dir/_reply-cap-common.sh" 2>/dev/null || exit 0
-
-entrypoint="${CLAUDE_CODE_ENTRYPOINT:-}"
-if [ -z "$entrypoint" ]; then
-  _tp=$(printf '%s' "$input" | jq -r '.transcript_path // empty | strings' 2>/dev/null)
-  if [ -n "$_tp" ] && [ -f "$_tp" ]; then
-    # Same allow-list rule as enforce-response-cap.sh: a lone sdk-cli / sdk-ts value.
-    _eps=$(grep -oE '"entrypoint"[[:space:]]*:[[:space:]]*[^,}]*' "$_tp" 2>/dev/null | sed -E 's/^"entrypoint"[[:space:]]*:[[:space:]]*//; s/[[:space:]]+$//' | sort -u)
-    if [ "$(printf '%s\n' "$_eps" | grep -c .)" -eq 1 ]; then
-      case "$_eps" in
-        \"sdk-cli\") entrypoint=sdk-cli ;;
-        \"sdk-ts\") entrypoint=sdk-ts ;;
-      esac
-    fi
-  fi
-fi
-case "$entrypoint" in
-  sdk-cli|sdk-ts) exit 0 ;;
-esac
 
 sid=$(printf '%s' "$input" | jq -r '.session_id // empty | strings' 2>/dev/null)
 sdir=$(printf '%s' "$input" | jq -r '.scratchpad_dir // empty | strings' 2>/dev/null)
@@ -67,48 +62,118 @@ cdir="$(reply_cap_dirs "$sdir" | head -n 1)"
 [ -n "$cdir" ] || exit 0
 mkdir -p "$cdir" 2>/dev/null || exit 0
 sfile="$cdir/msgdisp-$mkey"
-find "$cdir" -maxdepth 1 -name 'msgdisp-*' -mmin +1440 -delete 2>/dev/null
+hfile="$sfile.held"
+final=$(printf '%s' "$input" | jq -r '.final == true' 2>/dev/null)
 
-state='{"total":0,"shown":0,"fence":false,"holding":false,"held":""}'
-[ -f "$sfile" ] && state=$(cat "$sfile" 2>/dev/null)
-jq -e 'type == "object"' >/dev/null 2>&1 <<<"$state" || state='{"total":0,"shown":0,"fence":false,"holding":false,"held":""}'
+ifile=""; rfile=""; heldtmp=""
+cleanup() { rm -f "$ifile" "$rfile" "$heldtmp" 2>/dev/null; }
+trap cleanup EXIT
+ifile="$(mktemp "$cdir/msgdisp-tmp.XXXXXX" 2>/dev/null)" || exit 0
+rfile="$(mktemp "$cdir/msgdisp-tmp.XXXXXX" 2>/dev/null)" || exit 0
+printf '%s' "$input" >"$ifile" || exit 0
 
-result=$(jq -n --argjson st "$state" --argjson cap "$REPLY_CAP_CHARS" --argjson in "$input" '
+# Bytes of held text before this batch (fail_open must not count this batch twice).
+hsize=0; [ -f "$hfile" ] && hsize=$(stat -c %s "$hfile" 2>/dev/null || echo 0)
+
+# fail_open: release the held text plus this batch's raw delta; mark the message
+# released. Nothing held: exit silently so the original delta shows.
+fail_open() {
+  if [ "${hsize:-0}" -gt 0 ] 2>/dev/null; then
+    heldtmp="$(mktemp "$cdir/msgdisp-tmp.XXXXXX" 2>/dev/null)" || exit 0
+    head -c "$hsize" "$hfile" >"$heldtmp" 2>/dev/null || exit 0
+    jq -c --rawfile held "$heldtmp" '{hookSpecificOutput: {hookEventName: "MessageDisplay", displayContent: ($held + .delta)}}' "$ifile" 2>/dev/null || exit 0
+  fi
+  rm -f "$hfile" 2>/dev/null
+  if [ "$final" = true ]; then rm -f "$sfile" 2>/dev/null; else printf '%s' '{"released":true}' >"$sfile" 2>/dev/null; fi
+  exit 0
+}
+
+fresh='{"total":0,"shown":0,"fence":"","holding":false}'
+if [ -f "$sfile" ]; then
+  jq -e 'type == "object"' "$sfile" >/dev/null 2>&1 || fail_open
+  if [ "$(jq -r '.released == true or .exempt == true' "$sfile" 2>/dev/null)" = true ]; then
+    [ "$final" = true ] && rm -f "$sfile" "$hfile" 2>/dev/null
+    exit 0
+  fi
+else
+  rm -f "$hfile" 2>/dev/null; hsize=0
+  find "$cdir" -maxdepth 1 \( -name 'msgdisp-*' -o -name 'reply-cap-condensed-*' \) -mmin +1440 -delete 2>/dev/null
+  # Exemption, decided once per message and kept in its state.
+  entrypoint="${CLAUDE_CODE_ENTRYPOINT:-}"
+  if [ -z "$entrypoint" ]; then
+    _tp=$(jq -r '.transcript_path // empty | strings' "$ifile" 2>/dev/null)
+    if [ -n "$_tp" ] && [ -f "$_tp" ]; then
+      # Same allow-list rule as enforce-response-cap.sh: a lone sdk-cli / sdk-ts value.
+      _eps=$(grep -oE '"entrypoint"[[:space:]]*:[[:space:]]*[^,}]*' "$_tp" 2>/dev/null | sed -E 's/^"entrypoint"[[:space:]]*:[[:space:]]*//; s/[[:space:]]+$//' | sort -u)
+      if [ "$(printf '%s\n' "$_eps" | grep -c .)" -eq 1 ]; then
+        case "$_eps" in
+          \"sdk-cli\") entrypoint=sdk-cli ;;
+          \"sdk-ts\") entrypoint=sdk-ts ;;
+        esac
+      fi
+    fi
+  fi
+  case "$entrypoint" in
+    sdk-cli|sdk-ts)
+      [ "$final" = true ] || printf '%s' '{"exempt":true}' >"$sfile" 2>/dev/null
+      exit 0 ;;
+  esac
+  printf '%s' "$fresh" >"$sfile" 2>/dev/null || exit 0
+fi
+
+[ -f "$hfile" ] || : >"$hfile" 2>/dev/null
+
+jq -n --slurpfile st "$sfile" --slurpfile in "$ifile" --rawfile held "$hfile" --argjson cap "$REPLY_CAP_CHARS" '
   def nl: gsub("\r\n"; "\n");
-  def fenceline: test("^[ \t]*```");
-  # reserve for "```\n" + the note (note is ~80 chars with a 4-digit total)
+  # code fence tracking: .fence is the open fence marker ("" when none). A closing
+  # fence uses the same character, at least as many of them, and nothing else.
+  def upd($l):
+    ($l | capture("^[ \t]*(?<m>`{3,}|~{3,})(?<r>[^\n]*)\n?$")? // null) as $c
+    | if $c == null then .
+      elif .fence == "" then (if ($c.m[0:1] == "`" and ($c.r | contains("`"))) then . else .fence = $c.m end)
+      elif ($c.m[0:1] == .fence[0:1]) and (($c.m | length) >= (.fence | length)) and ($c.r | test("^[ \t]*$")) then .fence = ""
+      else . end;
+  # reserve for the fence close + the note (note is ~80 chars with a 4-digit total)
   ($cap - 130) as $budget
+  | $in[0] as $in
   | ($in.delta | nl) as $delta
   | [$delta | match("[^\n]*\n|[^\n]+"; "g").string] as $ls
-  | reduce $ls[] as $l ($st + {out: ""};
+  | reduce $ls[] as $l ($st[0] + {out: "", heldadd: ""};
       .total += ($l | length)
-      | if .holding then .held += $l
+      | if .holding then .heldadd += $l
         elif (.shown + ($l | length)) <= $budget then
-          .out += $l | .shown += ($l | length)
-          | if ($l | fenceline) then .fence = (.fence | not) else . end
-        else .holding = true | .held += $l end)
+          .out += $l | .shown += ($l | length) | upd($l)
+        else .holding = true | .heldadd += $l end)
   | . as $s
+  | ($held + $s.heldadd) as $h
   | if $in.final == true then
       if $s.total <= $cap then
-        {changed: ($s.holding and $in.index != 0), display: ($s.out + $s.held), state: null}
+        {changed: ($s.holding and $in.index != 0), display: ($s.out + $h), state: null, heldadd: "", condensed: false}
       else
-        ( if $s.shown == 0 then ($s.held | .[0:$budget] | rtrimstr("\n")) + "\n" else "" end ) as $first
+        ( if $s.shown == 0 then ($h | .[0:$budget] | rtrimstr("\n")) + "\n" else "" end ) as $first
         | ( "… [Condensed: full reply was \($s.total) characters. Say \"expand\" to see it all.]" ) as $note
-        | {changed: true, state: null,
-           display: ($s.out + $first + (if $s.fence then "```\n" else "" end) + $note)}
+        | {changed: true, state: null, heldadd: "", condensed: true,
+           display: ($s.out + $first + (if $s.fence != "" then $s.fence + "\n" else "" end) + $note)}
       end
     else
-      {changed: $s.holding, display: $s.out,
-       state: ($s | del(.out))}
+      {changed: $s.holding, display: $s.out, heldadd: $s.heldadd, condensed: false,
+       state: ($s | del(.out, .heldadd))}
     end
-' 2>/dev/null) || exit 0
-[ -n "$result" ] || exit 0
+' >"$rfile" 2>/dev/null || fail_open
+[ -s "$rfile" ] || fail_open
 
-if [ "$(jq -r '.state == null' <<<"$result")" = true ]; then
-  rm -f "$sfile" 2>/dev/null
+if [ "$(jq -r '.state == null' "$rfile")" = true ]; then
+  if [ "$(jq -r '.condensed' "$rfile")" = true ]; then
+    reply_cap_condensed_set "$sid" "$sdir" "$(printf '%s' "$input" | jq -r '.message_id')" || true
+  fi
+  changed=$(jq -r '.changed' "$rfile" 2>/dev/null) || fail_open
+  out=$(jq -c '{hookSpecificOutput: {hookEventName: "MessageDisplay", displayContent: .display}}' "$rfile" 2>/dev/null) || fail_open
+  rm -f "$sfile" "$hfile" 2>/dev/null
 else
-  jq -c '.state' <<<"$result" >"$sfile" 2>/dev/null || exit 0
+  jq -j '.heldadd' "$rfile" >>"$hfile" 2>/dev/null || fail_open
+  jq -c '.state' "$rfile" >"$sfile" 2>/dev/null || fail_open
+  changed=$(jq -r '.changed' "$rfile" 2>/dev/null) || fail_open
+  out=$(jq -c '{hookSpecificOutput: {hookEventName: "MessageDisplay", displayContent: .display}}' "$rfile" 2>/dev/null) || fail_open
 fi
-[ "$(jq -r '.changed' <<<"$result")" = true ] || exit 0
-jq -c '{hookSpecificOutput: {hookEventName: "MessageDisplay", displayContent: .display}}' <<<"$result"
+[ "$changed" = true ] && [ -n "$out" ] && printf '%s\n' "$out"
 exit 0

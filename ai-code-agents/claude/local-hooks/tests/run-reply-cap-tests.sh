@@ -277,6 +277,19 @@ for s in "$cap" "$pr" "$iso/enforce-response-cap.sh" "$iso/reply-cap-prompt.sh";
   done
 done
 
+# --- display hook condensed the reply: no forced apology turn ---
+ckey() { printf '%s' "$1" | tr -c 'A-Za-z0-9_-' '_'; }
+cmark() { echo "$mdir/reply-cap-condensed-$(ckey "$1")"; }
+s="cd1-$run"; mkdir -p "$mdir"; ( umask 077; printf 'msg-1' >"$(cmark "$s")" )
+expect_stop "condensed marker present: over-cap reply not blocked" "$(stop "$long" "$s")" none
+[ ! -e "$(cmark "$s")" ] && ok "condensed marker cleared by the Stop hook" || bad "marker kept"
+expect_stop "marker is one-shot: the next over-cap reply is blocked" "$(stop "$long" "$s")" block
+s="cd2-$run"; printf 'msg-1' >"$(cmark "cd2other-$run")"
+expect_stop "another session's marker does not exempt" "$(stop "$long" "$s")" block
+s="cd3-$run"; printf 'msg-1' >"$(cmark "$s")"
+expect_stop "marker with a short reply: allowed" "$(stop "$short" "$s")" none
+[ ! -e "$(cmark "$s")" ] && ok "marker cleared after a short reply too" || bad "marker kept after short"
+
 echo
 echo "passed: $pass  failed: $fail"
 [ "$fail" -eq 0 ]

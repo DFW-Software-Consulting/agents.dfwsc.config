@@ -3,12 +3,16 @@
 # reply cap (1000 chars, see _reply-cap-common.sh and ~/.claude/CLAUDE.md
 # "Response length (default cap)").
 #
-# LIMITATION (by design of Claude Code's hook model): there is no hook that
-# can see or edit the assistant's text before it is displayed. This hook only
-# runs *after* the turn has already been shown to the user. So it cannot
-# truncate/hide an overlong reply that already rendered — it can only detect
-# the violation and force one corrective follow-up turn. reply-cap-prompt.sh
-# (UserPromptSubmit) states the cap up front to reduce that.
+# This hook runs *after* the turn has already been shown, so on its own it can
+# only detect an over-cap reply and force one corrective follow-up turn.
+# message-display-cap.sh (MessageDisplay) is the companion that condenses an
+# over-cap reply on screen as it is displayed; when it did, it leaves a
+# per-session marker (reply-cap-condensed-<session>) and this hook stays silent
+# for that reply (no apology turn for something the user only saw condensed) and
+# clears the marker. Without the marker (display hook not registered, failed, or
+# the reply was not condensed) the nag below applies unchanged.
+# reply-cap-prompt.sh (UserPromptSubmit) states the cap up front to reduce
+# over-cap replies in the first place.
 #
 # The count is the whole raw reply in Unicode code points (code blocks,
 # Markdown, links and newlines included), with CRLF normalized to LF first.
@@ -43,6 +47,7 @@ if ! source "$_dir/_reply-cap-common.sh" 2>/dev/null; then
   REPLY_CAP_CHARS=1000
   reply_cap_state() { echo none; }
   reply_cap_clear() { :; }
+  reply_cap_condensed_take() { :; }
 fi
 
 entrypoint="${CLAUDE_CODE_ENTRYPOINT:-}"
@@ -98,8 +103,11 @@ if [ -z "$len" ] || ! [ "$len" -eq "$len" ] 2>/dev/null; then
   exit 0
 fi
 
-if [ "$len" -gt "$REPLY_CAP_CHARS" ]; then
-  reason="Your last reply's reply ran ${len} characters, over the ${REPLY_CAP_CHARS}-character cap in ~/.claude/CLAUDE.md (the whole reply counts, code blocks included). That reply already displayed and can't be un-shown, but send a short follow-up acknowledging it and keep future replies under the cap unless the user has approved more."
+# One marker per condensed reply: taken (cleared) at every Stop that gets here.
+condensed="$(reply_cap_condensed_take "$sid" "$sdir")"
+
+if [ "$len" -gt "$REPLY_CAP_CHARS" ] && [ -z "$condensed" ]; then
+  reason="Your last reply ran ${len} characters, over the ${REPLY_CAP_CHARS}-character cap in ~/.claude/CLAUDE.md (the whole reply counts, code blocks included). That reply already displayed and can't be un-shown, but send a short follow-up acknowledging it and keep future replies under the cap unless the user has approved more."
   jq -n --arg reason "$reason" '{"decision":"block","reason":$reason}'
 fi
 exit 0

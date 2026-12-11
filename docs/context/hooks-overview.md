@@ -52,8 +52,13 @@ or refusal JSON, including refusals returned with a nonzero exit. It requires
 `jq`, `node`, and GNU `timeout`; missing dependencies or unusable results are
 silent. `CRAFT_UPDATE_CHECK_TIMEOUT` accepts 1..30 seconds (default 5), with a
 one-second hard-kill grace. Source defaults to `~/craftDigital/craft-stack` and
-can be set with `CRAFT_STACK_SRC`. No network fetch or update application is
-requested. Register only after updating the live checkout; see hooks-shipping.md.
+can be set with `CRAFT_STACK_SRC`. Before that check it fast-forwards the
+source checkout (only a git repo on `main` with no tracked changes; `fetch origin main`
+then `merge --ff-only origin/main`, about 5 seconds, every failure silent) and, when
+HEAD moved, tells the user and the model to run `/reload-plugins`. A regular file
+`~/.claude/craft-stack-auto-pull.off` under 12 hours old skips the pull
+(`CRAFT_STACK_AUTO_PULL_OFF_FILE` overrides the path). The project-copy update stays
+a dry-run notice. Register only after updating the live checkout; see hooks-shipping.md.
 
 `git-facts.sh` (logic in `_git_facts.py`) prints one JSON object of repository facts for the git skills (see git-workflow-skills.md). Read-only; `--dir <path>`; exits 2 with a JSON error outside a repository.
 

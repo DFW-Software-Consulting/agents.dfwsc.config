@@ -128,6 +128,58 @@ for badin in '' 'not json'; do
   [ "$rc" -eq 0 ] && [ -z "$out" ] && ok "silent on input: ${badin:-<empty>}" || bad "input '$badin'" "rc=$rc out=$out"
 done
 
+# --- auto-pull of the Craft Stack checkout (local bare origin, no network) ---
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
+gq() { git -c init.defaultBranch=main -c commit.gpgsign=false "$@" >/dev/null 2>&1; }
+pull_env() { # builds $HOME/pull/{origin.git,up,co}; co is the checkout, up pushes new commits
+  rm -rf "$HOME/pull"; mkdir -p "$HOME/pull"
+  gq init --bare "$HOME/pull/origin.git"
+  gq clone "$HOME/pull/origin.git" "$HOME/pull/up"
+  git -C "$HOME/pull/up" checkout -q -b main 2>/dev/null
+  mkdir -p "$HOME/pull/up/bin"; printf 'process.stdout.write(JSON.stringify({ok:true,changes:[1],conflicts:[]}));\n' > "$HOME/pull/up/bin/craft-stack.mjs"; echo one > "$HOME/pull/up/f.txt"
+  gq -C "$HOME/pull/up" add -A; gq -C "$HOME/pull/up" commit -m c1; gq -C "$HOME/pull/up" push -u origin main
+  git -C "$HOME/pull/origin.git" symbolic-ref HEAD refs/heads/main
+  gq clone "$HOME/pull/origin.git" "$HOME/pull/co"
+  pushc() { echo "$1" >> "$HOME/pull/up/f.txt"; gq -C "$HOME/pull/up" commit -am "$1"; gq -C "$HOME/pull/up" push origin main; }
+}
+prun() { # sets out, rc; committed fake CLI prints 1 change so the existing check output is observable
+  src="$HOME/pull/co"
+  out="$(jq -n --arg p "$proj" '{hook_event_name:"SessionStart",cwd:$p}' | CLAUDE_PROJECT_DIR="$proj" CRAFT_STACK_SRC="$src" CRAFT_UPDATE_CHECK_TIMEOUT=5 bash "$hook" 2>&1)"; rc=$?
+}
+head_of() { git -C "$HOME/pull/co" rev-parse HEAD; }
+manifest full
+rm -f "$HOME/.claude/craft-stack-auto-pull.off"; mkdir -p "$HOME/.claude"
+
+pull_env; pushc two; pushc three; before="$(head_of)"
+prun
+if [ "$rc" -eq 0 ] && [ "$(head_of)" = "$(git -C "$HOME/pull/origin.git" rev-parse main)" ] \
+  && jq -e '(.systemMessage|test("Craft Stack updated \\([0-9a-f]{7}\\.\\.[0-9a-f]{7}, 2 commits\\)")) and (.systemMessage|contains("/reload-plugins")) and (.hookSpecificOutput.additionalContext|contains("/reload-plugins")) and (.systemMessage|contains("update available"))' >/dev/null 2>&1 <<<"$out"
+then ok "pull (a): behind origin fast-forwards, reload line to user and model, update check still runs"; else bad "pull (a)" "rc=$rc out=$out"; fi
+
+prun
+if [ "$rc" -eq 0 ] && ! grep -q "reload-plugins" <<<"$out"; then ok "pull (b): up to date, no reload line"; else bad "pull (b)" "$out"; fi
+
+pull_env; pushc two; echo dirty >> "$HOME/pull/co/f.txt"; echo x > "$HOME/pull/co/untracked.txt"; before="$(head_of)"; d="$(cat "$HOME/pull/co/f.txt")"
+prun
+if [ "$rc" -eq 0 ] && [ "$(head_of)" = "$before" ] && [ "$(cat "$HOME/pull/co/f.txt")" = "$d" ] && ! grep -q "reload-plugins" <<<"$out"; then ok "pull (c): tracked change blocks the pull, file untouched"; else bad "pull (c)" "$out"; fi
+
+pull_env; pushc two; git -C "$HOME/pull/co" checkout -q -b feature; before="$(head_of)"
+prun
+if [ "$rc" -eq 0 ] && [ "$(head_of)" = "$before" ] && ! grep -q "reload-plugins" <<<"$out"; then ok "pull (d): other branch is not pulled"; else bad "pull (d)" "$out"; fi
+
+pull_env; echo local >> "$HOME/pull/co/f.txt"; gq -C "$HOME/pull/co" commit -am local; pushc remote; before="$(head_of)"
+prun
+if [ "$rc" -eq 0 ] && [ "$(head_of)" = "$before" ] && ! grep -q "reload-plugins" <<<"$out"; then ok "pull (e): diverged leaves the checkout alone, exit 0"; else bad "pull (e)" "rc=$rc out=$out"; fi
+
+pull_env; git -C "$HOME/pull/co" remote set-url origin "$HOME/pull/nonexistent.git"; before="$(head_of)"
+prun
+if [ "$rc" -eq 0 ] && [ "$(head_of)" = "$before" ] && jq -e '.systemMessage|contains("update available")' >/dev/null 2>&1 <<<"$out"; then ok "pull (f): unreachable origin, exit 0, update check still runs"; else bad "pull (f)" "rc=$rc out=$out"; fi
+
+pull_env; pushc two; before="$(head_of)"; touch "$HOME/.claude/craft-stack-auto-pull.off"
+prun
+if [ "$rc" -eq 0 ] && [ "$(head_of)" = "$before" ] && ! grep -q "reload-plugins" <<<"$out"; then ok "pull (g): off-file skips the pull"; else bad "pull (g)" "$out"; fi
+rm -f "$HOME/.claude/craft-stack-auto-pull.off"
+
 echo
 echo "passed: $pass  failed: $fail"
 [ "$fail" -eq 0 ]

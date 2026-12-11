@@ -7,8 +7,12 @@
 # `fetch origin main` and `merge --ff-only origin/main` (never reset, rebase, stash or force),
 # non-interactive. Only the network fetch is bounded (`timeout -k 1 3`, at most 4 seconds); the local
 # merge is never killed (a killed checkout can leave modified files and a stale index.lock) and lock
-# files are never deleted. Worst case with the default check timeout: about 10 seconds (4 fetch + 6 check);
-# CRAFT_UPDATE_CHECK_TIMEOUT adds up to 25 more (5 default -> 30 max, plus its 1 second grace). When HEAD moved it says so and asks for /reload-plugins
+# files are never deleted. Bounded worst case with the default check timeout: about 10 seconds (4 fetch + 6 check);
+# CRAFT_UPDATE_CHECK_TIMEOUT adds up to 25 more (5 default -> 30 max, plus its 1 second grace). That bound
+# excludes the local git work (rev-parse, status, merge, rev-list), which has no timeout by design: it is
+# normally milliseconds, but a very slow disk or a huge diff can stretch it. A fetch killed at the timeout can
+# leave a stale ref lock (e.g. refs/remotes/origin/main.lock); later fetches then fail, so the pull is skipped
+# silently until someone removes that lock by hand. When HEAD moved it says so and asks for /reload-plugins
 # (the plugin loads in place from the checkout). Every skip or failure (offline, timeout, dirty, other
 # branch, diverged, locked, missing) is silent. Off switch: a regular file ~/.claude/craft-stack-auto-pull.off
 # less than 12 hours old (CRAFT_STACK_AUTO_PULL_OFF_FILE overrides the path); touch it again to renew.

@@ -213,6 +213,23 @@ printf '#!/bin/bash\nexec "%s" "$@"\n' "$real_timeout" > "$gt/gtimeout"; chmod +
 PATH="$gt" prun
 if [ "$rc" -eq 0 ] && [ "$(head_of)" = "$(git -C "$HOME/pull/origin.git" rev-parse main)" ] && grep -q "reload-plugins" <<<"$out"; then ok "pull (l): gtimeout stands in when timeout is missing"; else bad "pull (l)" "rc=$rc out=$out head=$(head_of)"; fi
 
+# a stale ref lock (as a SIGKILLed fetch can leave): the pull fails safe, silently, and the lock is never deleted
+pull_env; pushc two; before="$(head_of)"
+lock="$HOME/pull/co/.git/refs/remotes/origin/main.lock"; : > "$lock"
+prun
+if [ "$rc" -eq 0 ] && [ "$(head_of)" = "$before" ] && [ -e "$lock" ] && ! grep -q "reload-plugins" <<<"$out" && jq -e '.systemMessage|contains("update available")' >/dev/null 2>&1 <<<"$out"; then ok "pull (m): stale ref lock skips the pull, lock kept, exit 0, update check still runs"; else bad "pull (m)" "rc=$rc out=$out"; fi
+
+# BSD/macOS stat: GNU `stat -c` is unavailable, only `stat -f %m` works (stub backed by the real GNU stat)
+bsd="$HOME/bsd-stat"; mkdir -p "$bsd"
+printf '#!/bin/bash\nfor a in "$@"; do [ "$a" = "-c" ] && exit 1; done\nexec "%s" -L -c %%Y "${@: -1}"\n' "$(command -v stat)" > "$bsd/stat"; chmod +x "$bsd/stat"
+pull_env; pushc two; before="$(head_of)"; touch "$HOME/.claude/craft-stack-auto-pull.off"
+PATH="$bsd:$PATH" prun
+if [ "$rc" -eq 0 ] && [ "$(head_of)" = "$before" ] && ! grep -q "reload-plugins" <<<"$out"; then ok "pull (n): BSD stat fallback reads a fresh off-file, skips the pull"; else bad "pull (n)" "rc=$rc out=$out"; fi
+touch -d '13 hours ago' "$HOME/.claude/craft-stack-auto-pull.off"
+PATH="$bsd:$PATH" prun
+if [ "$rc" -eq 0 ] && [ "$(head_of)" = "$(git -C "$HOME/pull/origin.git" rev-parse main)" ] && grep -q "reload-plugins" <<<"$out"; then ok "pull (o): BSD stat fallback sees an expired off-file, pulls"; else bad "pull (o)" "rc=$rc out=$out"; fi
+rm -f "$HOME/.claude/craft-stack-auto-pull.off"
+
 echo
 echo "passed: $pass  failed: $fail"
 [ "$fail" -eq 0 ]

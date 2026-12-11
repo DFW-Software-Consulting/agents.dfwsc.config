@@ -49,12 +49,12 @@ The 12h off-file: a file under `~/.claude/` (path overridable by an environment 
 install manifest outside activation mode, it invokes the source CLI with exactly
 `update --dry-run --json` in the project directory. It reports changed-file counts
 or refusal JSON, including refusals returned with a nonzero exit. It requires
-`jq`, `node`, and GNU `timeout`; missing dependencies or unusable results are
+`jq`, `node`, and `timeout` (or `gtimeout`); missing dependencies or unusable results are
 silent. `CRAFT_UPDATE_CHECK_TIMEOUT` accepts 1..30 seconds (default 5), with a
 one-second hard-kill grace. Source defaults to `~/craftDigital/craft-stack` and
 can be set with `CRAFT_STACK_SRC`. Before that check it fast-forwards the
 source checkout (only a git repo on `main` with no tracked changes; `fetch origin main`
-then `merge --ff-only origin/main`, about 5 seconds, every failure silent) and, when
+then `merge --ff-only origin/main`; only the fetch has a kill timeout, 3 seconds plus 1 of grace, and the local merge is never killed, so a killed checkout cannot leave a half-written tree or stale `index.lock`; every failure silent). Worst case at SessionStart with the default check timeout is about 10 seconds (4 fetch + 6 check); `CRAFT_UPDATE_CHECK_TIMEOUT` can raise the check part to 31 and, when
 HEAD moved, tells the user and the model to run `/reload-plugins`. A regular file
 `~/.claude/craft-stack-auto-pull.off` under 12 hours old skips the pull
 (`CRAFT_STACK_AUTO_PULL_OFF_FILE` overrides the path). The project-copy update stays

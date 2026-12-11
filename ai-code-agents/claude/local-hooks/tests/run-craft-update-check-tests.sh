@@ -159,9 +159,12 @@ then ok "pull (a): behind origin fast-forwards, reload line to user and model, u
 prun
 if [ "$rc" -eq 0 ] && ! grep -q "reload-plugins" <<<"$out"; then ok "pull (b): up to date, no reload line"; else bad "pull (b)" "$out"; fi
 
-pull_env; pushc two; echo dirty >> "$HOME/pull/co/f.txt"; echo x > "$HOME/pull/co/untracked.txt"; before="$(head_of)"; d="$(cat "$HOME/pull/co/f.txt")"
+pull_env; pushg() { echo g > "$HOME/pull/up/g.txt"; gq -C "$HOME/pull/up" add g.txt; gq -C "$HOME/pull/up" commit -m g; gq -C "$HOME/pull/up" push origin main; }
+pushg; echo dirty >> "$HOME/pull/co/f.txt"; echo x > "$HOME/pull/co/untracked.txt"; before="$(head_of)"; d="$(cat "$HOME/pull/co/f.txt")"
+# upstream touches g.txt, the local edit is in f.txt: git alone would fast-forward, so only the hook's guard stops it
+if git -C "$HOME/pull/co" fetch -q origin main && git -C "$HOME/pull/co" merge-base --is-ancestor HEAD origin/main && git -C "$HOME/pull/co" diff --quiet HEAD origin/main -- f.txt; then ok "pull (c) setup: git itself would fast-forward past the local edit"; else bad "pull (c) setup"; fi
 prun
-if [ "$rc" -eq 0 ] && [ "$(head_of)" = "$before" ] && [ "$(cat "$HOME/pull/co/f.txt")" = "$d" ] && ! grep -q "reload-plugins" <<<"$out"; then ok "pull (c): tracked change blocks the pull, file untouched"; else bad "pull (c)" "$out"; fi
+if [ "$rc" -eq 0 ] && [ "$(head_of)" = "$before" ] && [ "$(cat "$HOME/pull/co/f.txt")" = "$d" ] && [ ! -e "$HOME/pull/co/g.txt" ] && ! grep -q "reload-plugins" <<<"$out"; then ok "pull (c): tracked change blocks the pull (guard, not git), file untouched"; else bad "pull (c)" "$out"; fi
 
 pull_env; pushc two; git -C "$HOME/pull/co" checkout -q -b feature; before="$(head_of)"
 prun
@@ -179,6 +182,36 @@ pull_env; pushc two; before="$(head_of)"; touch "$HOME/.claude/craft-stack-auto-
 prun
 if [ "$rc" -eq 0 ] && [ "$(head_of)" = "$before" ] && ! grep -q "reload-plugins" <<<"$out"; then ok "pull (g): off-file skips the pull"; else bad "pull (g)" "$out"; fi
 rm -f "$HOME/.claude/craft-stack-auto-pull.off"
+
+pull_env; pushc two; touch -d '13 hours ago' "$HOME/.claude/craft-stack-auto-pull.off"
+prun
+if [ "$rc" -eq 0 ] && [ "$(head_of)" = "$(git -C "$HOME/pull/origin.git" rev-parse main)" ] && grep -q "reload-plugins" <<<"$out"; then ok "pull (h): expired off-file (13h) does not skip the pull"; else bad "pull (h)" "rc=$rc out=$out"; fi
+rm -f "$HOME/.claude/craft-stack-auto-pull.off"
+
+pull_env; pushc two; git -C "$HOME/pull/co" checkout -q --detach; before="$(head_of)"
+prun
+if [ "$rc" -eq 0 ] && [ "$(head_of)" = "$before" ] && ! grep -q "reload-plugins" <<<"$out"; then ok "pull (i): detached HEAD is not pulled"; else bad "pull (i)" "rc=$rc out=$out"; fi
+
+pull_env; git -C "$HOME/pull/co" remote set-url origin "ext::sleep 8"; before="$(head_of)"
+s=$(date +%s%3N)
+GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=protocol.ext.allow GIT_CONFIG_VALUE_0=always prun
+e=$(date +%s%3N)
+if [ "$rc" -eq 0 ] && [ $((e - s)) -lt 3900 ] && [ "$(head_of)" = "$before" ] && jq -e '.systemMessage|contains("update available")' >/dev/null 2>&1 <<<"$out"; then ok "pull (j): hanging fetch is cut off within 3.9s (3s + 1s grace not exceeded), exit 0, update check still runs"; else bad "pull (j)" "rc=$rc ms=$((e - s)) out=$out"; fi
+
+
+# the local merge must never run under a kill timeout: record every timeout invocation
+pull_env; pushc two; rm -f "$HOME/timeout-log"
+printf '#!/bin/bash\nprintf "%%s\\n" "$*" >> "%s"\nexec "%s" "$@"\n' "$HOME/timeout-log" "$real_timeout" > "$shim/timeout"
+PATH="$shim:$PATH" prun
+if [ "$(head_of)" = "$(git -C "$HOME/pull/origin.git" rev-parse main)" ] && grep -q " fetch " "$HOME/timeout-log" && ! grep -q "merge" "$HOME/timeout-log"; then ok "pull (k): fetch is bounded by timeout, the merge is not"; else bad "pull (k)" "$(cat "$HOME/timeout-log" 2>/dev/null)"; fi
+
+# gtimeout is used when timeout is missing
+pull_env; pushc two
+gt="$HOME/gt-only"; mkdir -p "$gt"
+for tool in bash cat jq node git date stat env sed grep dirname mktemp rm mkdir sleep sh; do p="$(command -v "$tool")" && ln -sf "$p" "$gt/$tool"; done
+printf '#!/bin/bash\nexec "%s" "$@"\n' "$real_timeout" > "$gt/gtimeout"; chmod +x "$gt/gtimeout"
+PATH="$gt" prun
+if [ "$rc" -eq 0 ] && [ "$(head_of)" = "$(git -C "$HOME/pull/origin.git" rev-parse main)" ] && grep -q "reload-plugins" <<<"$out"; then ok "pull (l): gtimeout stands in when timeout is missing"; else bad "pull (l)" "rc=$rc out=$out head=$(head_of)"; fi
 
 echo
 echo "passed: $pass  failed: $fail"

@@ -99,7 +99,7 @@ if [ -z "$len" ] || ! [ "$len" -eq "$len" ] 2>/dev/null; then
 fi
 
 if [ "$len" -gt "$REPLY_CAP_CHARS" ]; then
-  reason="Your last reply's reply ran ${len} characters, over the ${REPLY_CAP_CHARS}-character cap in ~/.claude/CLAUDE.md (the whole reply counts, code blocks included). That reply already displayed and can't be un-shown, but send a short follow-up acknowledging it and keep future replies under the cap unless the user has approved more."
+  reason="Your last reply ran ${len} characters, over the ${REPLY_CAP_CHARS}-character cap in ~/.claude/CLAUDE.md (the whole reply counts, code blocks included). That reply already displayed and can't be un-shown, but send a short follow-up acknowledging it and keep future replies under the cap unless the user has approved more."
   jq -n --arg reason "$reason" '{"decision":"block","reason":$reason}'
 fi
 exit 0

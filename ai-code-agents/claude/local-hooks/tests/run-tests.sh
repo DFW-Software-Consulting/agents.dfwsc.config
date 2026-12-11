@@ -545,6 +545,11 @@ cu_out="$(bash "$here/run-craft-update-check-tests.sh" 2>&1)"; cu_rc=$?
 if [ "$cu_rc" -eq 0 ]; then pass=$((pass + 1)); echo "ok   - craft update check suite: $(tail -1 <<<"$cu_out")"
 else fail=$((fail + 1)); echo "FAIL - craft update check suite"; grep -E '^FAIL|passed' <<<"$cu_out" | sed 's/^/       /'; fi
 
+# message-display-cap (MessageDisplay) suite (its own script; counted here as one result)
+md_out="$(bash "$here/run-message-display-cap-tests.sh" 2>&1)"; md_rc=$?
+if [ "$md_rc" -eq 0 ]; then pass=$((pass + 1)); echo "ok   - message-display-cap suite: $(tail -1 <<<"$md_out")"
+else fail=$((fail + 1)); echo "FAIL - message-display-cap suite"; grep -E '^FAIL|passed' <<<"$md_out" | sed 's/^/       /'; fi
+
 echo
 setup_out="$(bash "$here/../../../../tests/run-setup-agent-configs-tests.sh" 2>&1)"; setup_rc=$?
 if [ "$setup_rc" -eq 0 ]; then pass=$((pass + 1)); echo "ok   - setup migration suite: $(tail -1 <<<"$setup_out")"

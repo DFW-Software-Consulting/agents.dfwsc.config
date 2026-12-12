@@ -182,8 +182,60 @@ rem_ck "exit 0" '[ "$rem_rc" -eq 0 ]'
 rem_ck "names the no-polling rule" 'grep -qF "Never poll CI with sleep loops or a waiting subagent" <<<"$rem_out"'
 rem_ck "names pr-wait on PATH and no file redirects" 'grep -qF "pr-wait (if it is on PATH)" <<<"$rem_out" && grep -qF "no file redirects" <<<"$rem_out"'
 rem_ck "starts with Delegation mode" '[[ "$rem_out" == "Delegation mode"* ]]'
-rem_ck "ends with the main-thread sentence" '[[ "$rem_out" == *"The main thread plans, coordinates, reviews, and talks to JC." ]]'
-rem_ck "is a single line" '[ "$(printf "%s\n" "$rem_out" | wc -l)" -eq 1 ]'
+rem_first="$(printf '%s\n' "$rem_out" | head -n 1)"
+rem_ck "first line ends with the main-thread sentence" '[[ "$rem_first" == *"The main thread plans, coordinates, reviews, and talks to JC." ]]'
+rem_ck "is the delegation line plus the model-reason line" '[ "$(printf "%s\n" "$rem_out" | wc -l)" -eq 2 ]'
+rem_ck "last line is the model-reason reminder" '[ "$(printf "%s\n" "$rem_out" | tail -n 1)" = "Any model above haiku needs a line in the prompt starting \"Model reason:\" saying why haiku would not do; without it the call is denied." ]'
+# --- require-agent-model: model reason line ---
+mp() { jq -n --arg m "$1" --arg p "$2" --arg t "${3:-executor}" '{tool_name:"Agent",tool_input:({subagent_type:$t,prompt:$p} + (if $m == "" then {} else {model:$m} end))}'; }
+good_reason='Model reason: multi-file change with a race to debug, haiku would likely miss it'
+check "model: haiku, no reason, allowed" allow "$model" "$(mp haiku 'find the file')"
+check "model: full haiku ID, no reason, allowed" allow "$model" "$(mp claude-haiku-4-5-20251001 'find the file')"
+check "model: HAIKU upper case, allowed" allow "$model" "$(mp HAIKU 'x')"
+check "model: sonnet without reason denied" deny "$model" "$(mp sonnet 'do the thing')"
+check "model: sonnet with reason allowed" allow "$model" "$(mp sonnet "$good_reason")"
+check "model: opus without reason denied" deny "$model" "$(mp opus 'design it')"
+check "model: opus with reason allowed" allow "$model" "$(mp opus "$good_reason")"
+check "model: inherit without reason denied" deny "$model" "$(mp inherit 'x')"
+check "model: unknown name without reason denied" deny "$model" "$(mp fable 'x')"
+check "model: full sonnet ID without reason denied" deny "$model" "$(mp claude-sonnet-4-5 'x')"
+check "reason: lower case label allowed" allow "$model" "$(mp sonnet 'model reason: needs a judgment call across three modules')"
+check "reason: indented list marker allowed" allow "$model" "$(mp sonnet '  - Model reason: needs a judgment call across three modules')"
+check "reason: markdown bold allowed" allow "$model" "$(mp sonnet '**Model reason:** needs a judgment call across three modules')"
+check "reason: bold with colon outside allowed" allow "$model" "$(mp sonnet '**Model reason**: needs a judgment call across three modules')"
+check "reason: line in the middle of a multi-line prompt allowed" allow "$model" "$(mp sonnet $'Goal: fix it\n\nModel reason: needs a judgment call across three modules\n\nDone when: tests pass')"
+check "reason: label with empty text denied" deny "$model" "$(mp sonnet $'Model reason:\nDone when: x')"
+check "reason: three words denied" deny "$model" "$(mp sonnet 'Model reason: harder than it')"
+check "reason: placeholder <why> denied" deny "$model" "$(mp sonnet 'Model reason: <why>')"
+check "reason: TODO denied" deny "$model" "$(mp sonnet 'Model reason: TODO')"
+check "reason: n/a denied" deny "$model" "$(mp sonnet 'Model reason: n/a')"
+check "reason: suggested model denied" deny "$model" "$(mp sonnet 'Model reason: suggested model')"
+check "reason: the suggested model for this agent denied" deny "$model" "$(mp sonnet 'Model reason: the suggested model for this agent')"
+check "reason: only repeats the model name denied" deny "$model" "$(mp sonnet 'Model reason: sonnet sonnet sonnet sonnet')"
+check "reason: label mid-line does not count" deny "$model" "$(mp sonnet 'see the Model reason: needs a judgment call across three modules')"
+check "reason: inside a fenced block does not count" deny "$model" "$(mp sonnet $'Example:\n```\nModel reason: needs a judgment call across three modules\n```\nGo.')"
+check "reason: after a closed fenced block counts" allow "$model" "$(mp sonnet $'```\nx\n```\nModel reason: needs a judgment call across three modules')"
+globdir="$(mktemp -d)"; touch "$globdir"/a.txt "$globdir"/b.txt "$globdir"/c.txt
+check_in() { local d="$1" back="$PWD"; shift; cd "$d" || return 1; check "$@"; cd "$back" || return 1; }
+check_in "$globdir" "reason: 3 words with * is not glob-expanded, denied" deny "$model" "$(mp sonnet 'Model reason: fix * now')"
+check_in "$globdir" "reason: [ and ? kept literal, 3 words denied" deny "$model" "$(mp sonnet 'Model reason: [a-c].txt ?.txt')"
+check_in "$globdir" "reason: 4 words with * allowed" allow "$model" "$(mp sonnet 'Model reason: rewrite * matching files carefully')"
+rm -rf "$globdir"
+check "fork exempt without model" allow "$model" "$(mp '' 'x' fork)"
+check "fork exempt with sonnet and no reason" allow "$model" "$(mp sonnet 'x' fork)"
+check "missing model still denied" deny "$model" "$agent_nomodel"
+check "bad JSON allowed" allow "$model" 'not json {'
+check "non-string prompt with sonnet denied" deny "$model" '{"tool_name":"Agent","tool_input":{"subagent_type":"executor","model":"sonnet","prompt":5}}'
+mdeny() { printf '%s' "$1" | $model; }
+check_out() { if eval "$2"; then pass=$((pass + 1)); echo "ok   - $1"; else fail=$((fail + 1)); echo "FAIL - $1"; fi; }
+out_reason="$(mdeny "$(mp sonnet 'x')")"
+check_out "denial shows the exact line and an example" 'grep -q "Model reason:" <<<"$out_reason" && grep -q "haiku would likely miss it" <<<"$out_reason"'
+check_out "denial points lookups and mechanical edits at haiku" 'grep -qi "lookups" <<<"$out_reason" && grep -qi "mechanical edits" <<<"$out_reason"'
+check_out "sonnet denial does not carry the opus note" '! grep -qi "sonnet already failed" <<<"$out_reason"'
+out_opus="$(mdeny "$(mp opus 'x')")"
+check_out "opus denial adds the architecture or failed-sonnet note" 'grep -qi "architecture" <<<"$out_opus" && grep -qi "sonnet already failed" <<<"$out_opus"'
+out_nomodel="$(mdeny "$agent_nomodel")"
+check_out "missing-model denial also mentions the reason line" 'grep -q "Model reason:" <<<"$out_nomodel"'
 # --- Escape hatch: off-file TTL and env ---
 touch "$off"
 check "fresh off-file disables gate" allow "$gate" "$edit"

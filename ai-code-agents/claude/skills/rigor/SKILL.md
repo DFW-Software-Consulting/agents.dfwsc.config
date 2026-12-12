@@ -19,7 +19,7 @@ Read the repo's context docs and the error ledger. Name the readers and writers 
 
 ## 3. Challenge
 
-Send the plan, criteria and contracts to `antipattern-sniffer` (model sonnet, read-only). Ask it to attack the spec, the consumers, the edges and the premise. Resolve or explicitly accept each finding before building.
+Send the plan, criteria and contracts to `antipattern-sniffer` (model sonnet, read-only; the brief needs a `Model reason:` line, e.g. `Model reason: adversarial review of a high-risk plan, haiku would miss edge cases`). Ask it to attack the spec, the consumers, the edges and the premise. Resolve or explicitly accept each finding before building.
 
 ## 4. Build
 

@@ -115,6 +115,66 @@ done
 check "allow: echo \$'a>b'" allow "$gate" "$(bash_payload "echo \$'a>b'")"
 check "allow: backtick without write" allow "$gate" "$(bash_payload 'echo `date`')"
 
+# --- delegate-gate: tests, lint, typecheck and builds are not run by the main session ---
+# Probe commands are only strings inside JSON payloads; nothing here executes them.
+rm -f "$off"
+for c in 'npm test' 'npm run test' 'npm t' 'npm run test:unit' 'npm run test-unit -- --watch' 'npm run build' 'npm run lint' \
+  'npm run typecheck' 'npm run type-check' 'npm run check' 'npm run format:check' 'npm run e2e' 'npm run e2e:ui' \
+  'npm run build:prod' 'npm --prefix web test' 'npm run --prefix web build' 'npm run-script lint' \
+  'pnpm test' 'pnpm run build' 'pnpm build' 'pnpm lint' 'pnpm -C web build' 'pnpm --filter app run test' 'pnpm -r test' \
+  'yarn test' 'yarn build' 'yarn run lint' 'yarn --cwd web test' 'yarn workspace app build' \
+  'bun test' 'bun run build' 'bun run lint' \
+  'npx vitest' 'npx vitest run' 'npx --yes tsc --noEmit' 'npx -y eslint .' 'pnpm exec vitest' 'pnpm dlx tsc' 'pnpm exec -- jest' \
+  'yarn tsc' 'bunx vitest' 'bun x jest' 'npm exec tsc' 'npx playwright test' 'npx cypress run' 'npx next build' \
+  'vitest' 'jest --ci' 'playwright test' 'cypress run' 'tsc --noEmit' 'tsc -p tsconfig.json' 'eslint src' 'biome check .' 'biome lint' 'biome ci' \
+  'prettier --check .' 'next build' 'vite build' 'turbo run build' 'turbo run test' 'turbo build' 'turbo test' 'turbo run lint --filter app' \
+  'node --test' 'node --test test/' 'pytest' 'pytest -q tests' 'python -m pytest' 'python3 -m unittest discover' 'python3 -m pytest -x' \
+  'ruff check .' 'mypy src' 'cargo test' 'cargo build --release' 'cargo check' 'cargo clippy' 'cargo +nightly test' \
+  'go test ./...' 'go build ./...' 'go vet ./...' \
+  'make test' 'make build' 'make lint' 'make check' 'make typecheck' 'make -C sub test' 'make -j 4 build' 'just test' 'just build' 'just --justfile x lint' \
+  'docker build .' 'docker build -t x .' 'docker buildx build .' 'docker compose build' 'docker compose -f a.yml build' 'docker-compose build' \
+  'dbt run' 'dbt build' 'dbt test' 'dbt run --profiles-dir x' \
+  'run-checks.sh' './run-checks.sh' '/x/y/run-checks.sh' 'bash /x/run-checks.sh' 'run-tests.sh' 'bash ai-code-agents/claude/local-hooks/tests/run-tests.sh' \
+  'cd web && npm test' 'cd web; npm run build' 'git status | npm test' 'CI=1 npm test' 'FOO=1 BAR=2 pnpm build' 'env CI=1 npm test' 'env -i npm test' \
+  'time npm test' 'timeout 60 npm test' 'timeout -k 5 60 pytest' 'nice -n 5 make build' 'sudo make test' 'nohup npm run build' 'xargs -n1 npm test' \
+  'echo x && (cd a && npm test)' 'if true; then npm test; fi' 'for d in a b; do (cd $d && npm run build); done' 'npm test 2>&1 | tail -20' \
+  'npm test > /dev/null' "bash -c 'npm test'" "sh -c 'cd web && npm run build'" "eval 'cargo test'" "env -S 'npm test'" \
+  "bash -c \"bash -c 'pytest'\"" 'echo $(npm test)' '! npm test' \
+  'bash -x run-checks.sh' 'bash -e /x/run-tests.sh' 'make test-unit' 'make build-prod' 'make lint-staged' 'make test-fixtures-x' 'yarn check:types' 'make check:x' \
+  'cargo t' 'cargo b' 'cargo c' 'cargo +nightly t' 'uv run pytest' 'uv run mypy .' 'poetry run mypy .' 'poetry run pytest -q' 'uv run --with x pytest' 'uv run python -m pytest' \
+  'python -X dev -m pytest' 'python -W error -m pytest' 'python3 -X importtime -m unittest' 'go -C x test ./...'; do
+  check "deny check: $c" deny "$gate" "$(bash_payload "$c")"
+  check "subagent allowed: $c" allow "$gate" "$(sub_bash_payload "$c")"
+done
+for c in 'grep -r "npm test" .' 'echo "npm run build"' 'git log --grep=build' 'git commit -m "fix npm test"' 'git commit -m "run pytest and make build"' \
+  'cat package.json' 'ls build' 'cd build' 'gh pr checks' 'gh pr checks 12 --watch' 'gh run view 123' 'gh run list --workflow=build.yml' \
+  $'cat <<EOF\nnpm test\nmake build\nEOF' $'git commit -F - <<EOF\nnpm run build\nEOF' 'echo test' 'echo "pytest"' "printf '%s' 'cargo test'" \
+  'tsc --version' 'tsc -v' 'tsc --help' 'npm test --help' 'npm test -h' 'pytest --version' 'eslint --version' 'cargo test --help' 'go test -h' 'command -v tsc' 'command -v npm' \
+  'npm run dev' 'npm install' 'npm ci' 'npm ls' 'npm run start' 'npm run migrate' 'npm run format' 'pnpm dev' 'pnpm install' 'yarn install' 'yarn dev' 'bun install' 'bun run dev' 'pnpm exec prettier --write .' \
+  'npx prisma generate' 'vite' 'next dev' 'turbo run dev' 'prettier --write .' 'ruff format .' 'cargo run' 'cargo fmt' 'go run .' 'go mod tidy' 'make' 'make install' 'make dev' 'just --list' \
+  'docker ps' 'docker run --rm x' 'docker compose up' 'docker compose logs build' 'dbt compile' 'dbt docs generate' 'node app.js' 'node -e "1"' 'python script.py' 'python3 -m http.server' 'npx playwright install' \
+  'which tsc' 'type pytest' 'ls tests' 'cat run-tests.sh' 'git add run-checks.sh' 'vim run-checks.sh' 'bash other.sh' \
+  'pr-wait 12' 'pr-wait --pr 12' 'node /x/craft-stack.mjs packet --reviewed' 'node /x/craft-stack/bin/craft-stack.mjs check-reply draft.md' \
+  'node /x/craft-stack.mjs run start --check "npm test"' 'craft-stack run finish' 'craft-stack check-reply reply.md --session s1' 'node bin/craft-stack.mjs run verify' \
+  'bash -n run-checks.sh' 'sh -n /x/run-tests.sh' 'bash -n -x run-checks.sh' 'make check-env' 'yarn check-updates' 'make test-data' 'make test-fixtures' 'make test-env' 'uv run python app.py' 'poetry run python app.py' 'uv pip install x' 'uv sync' \
+  'echo done # npm test' 'npm run dev &' "echo 'bash -c \"npm test\"'" 'echo $((1>0))'; do
+  check "allow check: $c" allow "$gate" "$(bash_payload "$c")"
+done
+check "check: unparseable command allowed" allow "$gate" "$(bash_payload "npm test 'unterminated")"
+check "check denial names check agent, haiku and escape hatch" deny "$gate" "$(bash_payload 'npm test')"
+if bash "$hooks/delegate-gate.sh" <<<"$(bash_payload 'npm test')" | jq -e '.hookSpecificOutput.permissionDecisionReason | test("check agent") and test("haiku") and test("executor") and test("delegate-gate.off") and test("CLAUDE_DELEGATE_GATE=off") and test("npm test")' >/dev/null; then
+  pass=$((pass + 1)); echo "ok   - check denial message wording"
+else fail=$((fail + 1)); echo "FAIL - check denial message wording"; fi
+touch "$off"
+check "check: off-file disables the rule" allow "$gate" "$(bash_payload 'npm test')"
+rm -f "$off"
+check "check: CLAUDE_DELEGATE_GATE=off disables the rule" allow "env CLAUDE_DELEGATE_GATE=off $gate" "$(bash_payload 'pnpm build')"
+check "check: write check still denies alongside" deny "$gate" "$(bash_payload 'npm test > out.log')"
+iso="$(mktemp -d)"; cp "$hooks/delegate-gate.sh" "$hooks/_gate-common.sh" "$hooks/_bash-write-check.py" "$hooks/_bash-checks-check.py" "$iso/" 2>/dev/null
+check "check: no walker: plain command still denied" deny "bash $iso/delegate-gate.sh" "$(bash_payload 'npm test')"
+check "check: no walker: body not scanned (allowed)" allow "bash $iso/delegate-gate.sh" "$(bash_payload "bash -c 'npm test'")"
+rm -rf "$iso"
+
 # --- delegate-reminder text (gate on) ---
 rem_out="$(echo '{}' | $remind)"; rem_rc=$?
 rem_ck() { if eval "$2"; then pass=$((pass + 1)); echo "ok   - reminder: $1"; else fail=$((fail + 1)); echo "FAIL - reminder: $1: $rem_out"; fi; }

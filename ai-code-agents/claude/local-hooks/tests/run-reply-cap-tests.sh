@@ -156,11 +156,18 @@ expect_stop "without limit off, second long reply blocked" "$(stop "$long" "$s")
 
 # --- reminders ---
 call "$pr" "$(up "hello" "r1-$run")"; plain="$out"
-[ "$rc" -eq 0 ] && grep -q '1000' <<<"$plain" && grep -qi 'counting everything' <<<"$plain" && [ "$(wc -l <<<"$plain")" -eq 1 ] && ok "plain reminder: one line with cap and counting rule" || bad "plain reminder" "$plain"
+[ "$rc" -eq 0 ] && grep -q '1000' <<<"$plain" && grep -qi "everything counts" <<<"$plain" && [ "$(wc -l <<<"$plain")" -eq 1 ] && ok "plain reminder: one line with cap and counting rule" || bad "plain reminder" "$plain"
 call "$pr" "$(up "go long" "r2-$run")"; one="$out"
 call "$pr" "$(up "limit off" "r3-$run")"; sess="$out"
 grep -qi 'this turn' <<<"$one" && ! grep -q 'Reply length cap' <<<"$one" && ok "one-shot reminder says approved for this turn" || bad "one-shot reminder" "$one"
 grep -q 'limit on' <<<"$sess" && ok "session reminder mentions limit on" || bad "session reminder" "$sess"
+grep -q 'at most 850 characters' <<<"$plain" && grep -q '1000' <<<"$plain" && grep -qi 'hard limit' <<<"$plain" && ok "plain reminder: aims for 850, 1000 is the hard limit" || bad "plain reminder target" "$plain"
+! grep -q '850' <<<"$one$sess" && ok "approval reminders do not mention the 850 target" || bad "approval reminders mention 850" "$one $sess"
+[ "$one" = "Long reply approved for this turn: the 1000-character reply cap does not apply to this reply only." ] && ok "one-shot reminder text unchanged" || bad "one-shot text" "$one"
+[ "$sess" = 'Long replies approved for this session: the 1000-character reply cap is off until the user says "limit on".' ] && ok "session reminder text unchanged" || bad "session text" "$sess"
+expect_stop "900 characters not flagged" "$(stop "$(filler 900)" "t900-$run")" none
+expect_stop "1000 characters not flagged" "$(stop "$(filler 1000)" "t1000-$run")" none
+expect_stop "1001 characters flagged" "$(stop "$(filler 1001)" "t1001-$run")" block
 [ "$plain" != "$one" ] && [ "$one" != "$sess" ] && [ "$plain" != "$sess" ] && ok "reminder text differs by state" || bad "reminders identical"
 
 # --- enforcement with markers ---
@@ -268,6 +275,9 @@ call "$iso/enforce-response-cap.sh" "$(stop "$short" "$s")"; [ -z "$out" ] && ok
 jq -e '.reason|test("1000-character")' <<<"$(printf '%s' "$(stop "$long" "m2-$run")" | bash "$iso/enforce-response-cap.sh")" >/dev/null 2>&1 && ok "no shared file: cap is 1000" || bad "no shared file cap"
 s="m3-$run"; call "$iso/reply-cap-prompt.sh" "$(up "go long" "$s")"
 [ "$rc" -eq 0 ] && grep -q '1000' <<<"$out" && [ ! -e "$(marker "$s")" ] && ok "prompt script without shared file: plain reminder, no marker" || bad "prompt no shared" "$out"
+
+call "$iso/reply-cap-prompt.sh" "$(up "hello" "m4-$run")"
+grep -q 'at most 850 characters' <<<"$out" && grep -q '1000' <<<"$out" && grep -qi 'hard limit' <<<"$out" && ok "prompt script without shared file: fallback aims for 850" || bad "prompt no shared 850" "$out"
 
 # --- fail open: malformed and empty stdin ---
 for s in "$cap" "$pr" "$iso/enforce-response-cap.sh" "$iso/reply-cap-prompt.sh"; do

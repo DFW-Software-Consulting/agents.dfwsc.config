@@ -149,9 +149,10 @@ export function makeSetup(deps: RouterDeps = {}) {
 
   await ctx.session.hook("retry", (event: { error?: any; decision?: unknown }) => {
     try {
+      const now = Date.now()
+      if (routerOff(now)) return
       const family = classifyLimit(event.error)
       if (!family) return
-      const now = Date.now()
       const path = stateFile()
       const state = loadState(path, now)
       const until = resetTime(event.error, now, loadRoutes()?.cooldownMinutes ?? 60)

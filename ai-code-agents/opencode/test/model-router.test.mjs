@@ -195,3 +195,36 @@ test("wiring: the retry hook with the observed provider.go-limit error writes th
   await hooks["session:retry"](plain)
   assert.equal(plain.decision, undefined)
 })
+
+const limitEvent = () => ({ error: { type: "provider.go-limit", status: 429, message: "usage limit" } })
+
+test("wiring: with the env switch off the retry hook records nothing and leaves the decision alone", async () => {
+  const { deps } = tmpDeps()
+  const { ctx, hooks } = fakeCtx()
+  await router.makeSetup({ ...deps, env: { OPENCODE_MODEL_ROUTER: "off" } })(ctx)
+  const event = limitEvent()
+  await hooks["session:retry"](event)
+  assert.equal(event.decision, undefined)
+  assert.equal(existsSync(deps.statePath), false)
+})
+
+test("wiring: with a fresh off file the retry hook records nothing and leaves the decision alone", async () => {
+  const { dir, deps } = tmpDeps()
+  const { ctx, hooks } = fakeCtx()
+  await router.makeSetup(deps)(ctx)
+  writeFileSync(join(dir, "model-router.off"), "")
+  const event = limitEvent()
+  await hooks["session:retry"](event)
+  assert.equal(event.decision, undefined)
+  assert.equal(existsSync(deps.statePath), false)
+})
+
+test("wiring: with the switch not active the retry hook records the family and stops the retry", async () => {
+  const { deps } = tmpDeps()
+  const { ctx, hooks } = fakeCtx()
+  await router.makeSetup(deps)(ctx)
+  const event = limitEvent()
+  await hooks["session:retry"](event)
+  assert.deepEqual(event.decision, { retry: false })
+  assert.ok(JSON.parse(readFileSync(deps.statePath, "utf8")).exhausted["opencode-go"] > 0)
+})

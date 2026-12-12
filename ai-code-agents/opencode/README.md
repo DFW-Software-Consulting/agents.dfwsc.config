@@ -154,8 +154,8 @@ Touch them only when the owner asks. They honour `XDG_CONFIG_HOME`.
   limit, "Resets at ...", `retryAfterMs`) come from strings in the OpenCode
   binary and are unverified. The `decision` shape `{retry:false}` comes from the
   official plugin docs page (opencode.ai/docs/build/plugins/server/), not from
-  an observed run. The `context` reminder and the `retry` hook were not run in a
-  live session (no model run was allowed).
+  an observed run. The `retry` hook was not run in a live session (no model run
+  was allowed).
 - Two processes that mark a family exhausted at the same moment can overwrite
   each other's entry in the state file (a lost update; the write itself is
   atomic). The router imports the off-switch helper from the gate's folder. A
@@ -164,9 +164,10 @@ Touch them only when the owner asks. They honour `XDG_CONFIG_HOME`.
   changed by this work: `opencode-go/glm-5.2` (`codebase-analyzer`,
   `mobile-developer`) and `opencode-go/kimi-k2.7-code` (`deployment-engineer`)
   are not in the current catalog.
-- The delegation reminder is appended to the system parts of primary sessions,
-  but in a live run with the coordinator on the `claude-agent` provider the
-  model did not acknowledge it. Treat the reminder as unconfirmed on that
+- The `context` hook did run live: the delegation reminder was present in the
+  system parts of primary sessions and absent for subagent sessions. But with
+  the coordinator on the `claude-agent` provider the model did not acknowledge
+  it. Treat the reminder as unconfirmed on that
   provider; the tool-level block and `AGENTS.md` carry the rule.
 - The temp-directory exemption follows `TMPDIR`. Where `TMPDIR` points inside
   the home directory (for example `~/.cache/tmp`), everything under it stays

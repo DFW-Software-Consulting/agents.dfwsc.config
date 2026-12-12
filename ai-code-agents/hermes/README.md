@@ -28,14 +28,11 @@ Categories follow Hermes's own names (`software-development`, `devops`, `creativ
 | `qa` | `software-development/qa` | claude command |
 | `smallwins` | `software-development/smallwins` | claude command |
 | `ce-qa` | `software-development/ce-qa` | claude command |
-| `ce-rr` | `software-development/ce-rr` | claude command |
 | `ce-slop` | `software-development/ce-slop` | claude command |
 | `ce-cm` | `productivity/ce-cm` | claude command |
-| `ce-kb-log` | `productivity/ce-kb-log` | claude command |
-| `ce-prompt` | `productivity/ce-prompt` | claude command |
 | `standup-brief` | `productivity/standup-brief` | claude command |
 
-The `claude command` skills are ports of `../claude/commands/*.md` (the `ce/` commands are `ce-*`; `ce-prompt` because `/prompt` is a Hermes built-in). They use Hermes' `delegate_task` in place of Claude subagents. `standup-brief` needs Slack and Supabase MCP servers configured in Hermes. `firm` and `plannotator-annotate|last|review` are not ported: same-named skills already exist in `../claude/skills`.
+The `claude command` skills are ports of `../claude/commands/*.md` (the `ce/` commands are `ce-*`). They use Hermes' `delegate_task` in place of Claude subagents. `standup-brief` needs Slack and Supabase MCP servers configured in Hermes. `firm` and `plannotator-annotate|last|review` are not ported: same-named skills already exist in `../claude/skills`.
 
 Each skill's `agents/openai.yaml` is upstream metadata that Hermes ignores. The `writing-*` skills are marked in-progress upstream.
 
@@ -98,4 +95,13 @@ Claude skills that could move over but need changes first:
 - `grill-with-docs`: depends on upstream `grilling` (now included) and `domain-modeling` (vendor it to enable this), and it writes ADRs/glossary into a repo.
 - `domain-modeling`: check that it does not rely on Claude-only tools or file locations.
 - `agent-prompt-builder`: re-aim at Hermes profiles and SOUL files instead of Claude subagent definitions.
+- `codebase-research`: replace the instruction to deploy 3 parallel Claude subagents with Hermes `delegate_task`, and vendor or document its `scripts/` (they need `ast-grep` installed).
 - `local-ci`: depends on an external skills checkout; vendor it or document the path.
+
+Hermes has no port of `agent-prompt-builder` or `codebase-research` yet. Adding the claude skills folder to `skills.external_dirs` makes them available as written, not adapted for Hermes:
+
+```yaml
+skills:
+  external_dirs:
+    - ~/dfwsc/agents.dfwsc.config/ai-code-agents/claude/skills
+```

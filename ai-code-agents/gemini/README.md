@@ -36,12 +36,9 @@ This links `GEMINI.md`, `agents/`, and `commands/` into `~/.gemini/`, and links 
 | `/qa` | Code review — cleanliness, idioms, coupling, cohesion |
 | `/git` | Safe commit, push, PR, and issue workflows through `git-workflow` |
 | `/smallwins` | Read-only codebase audit — dead code, naming, lint drift |
-| `/ce:prompt` | Build an agent prompt and save it to `memory-bank/prompt/` |
 | `/ce:QA` | Read-only post-execution QA review |
 | `/ce:slop` | Remove AI-generated bloat from diff against main |
 | `/ce:cm` | Context compact — summarize state before token limit |
-| `/ce:kb-log` | Create a knowledge base entry |
-| `/ce:rr` | Read-only codebase research synthesis |
 
 ## Skills
 

@@ -194,7 +194,8 @@ The reduction step stays conceptually the same:
 - evolution over time
 - corrective prompt instructions
 
-Use `model: "sonnet"` for reduction agents, same as Plannotator mode. The
+Use `model: "sonnet"` for reduction agents, same as Plannotator mode, with a
+`Model reason:` line in each brief (the model gate denies sonnet without one). The
 two-stage reduce (partial reduces for 21+ extraction files) also applies when
 there are many part files.
 

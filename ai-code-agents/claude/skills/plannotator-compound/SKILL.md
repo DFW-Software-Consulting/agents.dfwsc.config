@@ -261,7 +261,10 @@ file to see how far it got before timing out.
 
 Once ALL extraction agents have completed (or all files have been read for tiny
 datasets), proceed with the reduction. Reduction agents should use `model: "sonnet"`
-— this phase requires real analytical reasoning, not just file reading.
+— this phase requires real analytical reasoning, not just file reading. Put a
+`Model reason:` line in each reduction brief (for example `Model reason: pattern
+analysis across many extraction files, haiku would likely miss it`); the
+model gate denies a sonnet call without one.
 
 ### Reduction Strategy
 

@@ -25,6 +25,20 @@
 # a literal path or a variable); an unexported outer variable is assumed visible
 # inside a single-quoted body. If the shared walker cannot be loaded, one line
 # goes to standard error and only literal targets are judged.
+#
+# Also on the Bash tool: in the main session, tests, lint, typecheck and builds
+# are denied, so their noisy output stays out of the main context and the
+# command goes to the check agent (model haiku). _bash-checks-check.py reads the
+# line with the same tokenizer and walker as the write check, judges words in
+# command position only (so `grep -r "npm test"`, a commit message or here-document
+# text pass), sees through `cd X &&`, env assignments, env/time/timeout/nice/sudo
+# wrappers, options before the subcommand and `bash -c`/`eval` bodies, and allows
+# --help/--version queries, dev servers, installs and every craft-stack command.
+# Covered tools and script-name rule: see the helper's header. Limits: a command
+# inside double quotes, a command word from an expansion, an unknown value-taking
+# option before the subcommand and a script merely resembling a check name
+# (`npm run verify`) are not seen; a parse error, a missing python3 or a missing
+# helper allows. The same off switch disables it. Subagents are unaffected.
 set -uo pipefail
 payload="$(cat)"
 
@@ -58,13 +72,23 @@ tool_name="$(jq -r '.tool_name // empty' <<<"$payload")"
 command_str="$(jq -r '.tool_input.command // empty' <<<"$payload")"
 if [ "$tool_name" = "Bash" ] || [ -n "$command_str" ]; then
   [ -z "$command_str" ] && exit 0
-  # Cheap prefilter so ordinary read-only commands skip python startup.
-  printf '%s' "$command_str" | grep -qE '>|\btee\b|\b(sed|perl|awk|gawk)\b' || exit 0
+  # Cheap prefilters so ordinary read-only commands skip python startup.
+  want_write=0; want_check=0
+  printf '%s' "$command_str" | grep -qE '>|\btee\b|\b(sed|perl|awk|gawk)\b' && want_write=1
+  printf '%s' "$command_str" | grep -qE '(npm|pnpm|yarn|bun) +(t|tst)\b|\bcargo\b|test|build|lint|check|e2e|vitest|jest|cypress|\btsc\b|eslint|biome|prettier|mypy|ruff|clippy|\bvet\b|\bdbt\b|run-checks|run-tests' && want_check=1
+  [ "$want_write" = 0 ] && [ "$want_check" = 0 ] && exit 0
   command -v python3 >/dev/null 2>&1 || exit 0
-  target="$(CMD="$command_str" GATE_HOME="$HOME" GATE_SCRATCH="$scratch" \
-    python3 "$_gate_dir/_bash-write-check.py")" || exit 0
-  [ -z "$target" ] && exit 0
-  deny "Delegation gate: the main session does not write files, including through Bash. Writes go through a subagent (Agent tool, usually executor; pick the smallest model that fits). Escape hatch: touch ~/.claude/delegate-gate.off (expires after 12 hours) or launch with CLAUDE_DELEGATE_GATE=off. Blocked write target: $target"
+  if [ "$want_write" = 1 ]; then
+    target="$(CMD="$command_str" GATE_HOME="$HOME" GATE_SCRATCH="$scratch" \
+      python3 "$_gate_dir/_bash-write-check.py")" || target=""
+    [ -n "$target" ] && deny "Delegation gate: the main session does not write files, including through Bash. Writes go through a subagent (Agent tool, usually executor; pick the smallest model that fits). Escape hatch: touch ~/.claude/delegate-gate.off (expires after 12 hours) or launch with CLAUDE_DELEGATE_GATE=off. Blocked write target: $target"
+  fi
+  if [ "$want_check" = 1 ] && [ -f "$_gate_dir/_bash-checks-check.py" ]; then
+    blocked_cmd="$(CMD="$command_str" GATE_HOME="$HOME" \
+      python3 "$_gate_dir/_bash-checks-check.py" 2>/dev/null)" || blocked_cmd=""
+    [ -n "$blocked_cmd" ] && deny "Delegation gate: the main session does not run tests, lint, typecheck or builds; their output is long and noisy. Dispatch the check agent (Agent tool, model haiku) to run it and report the result; use executor when a build needs fixes. Escape hatch: touch ~/.claude/delegate-gate.off (expires after 12 hours) or launch with CLAUDE_DELEGATE_GATE=off. Blocked command: $blocked_cmd"
+  fi
+  exit 0
 fi
 
 path="$(jq -r '.tool_input.file_path // .tool_input.notebook_path // empty' <<<"$payload")"

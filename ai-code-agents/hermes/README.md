@@ -95,4 +95,13 @@ Claude skills that could move over but need changes first:
 - `grill-with-docs`: depends on upstream `grilling` (now included) and `domain-modeling` (vendor it to enable this), and it writes ADRs/glossary into a repo.
 - `domain-modeling`: check that it does not rely on Claude-only tools or file locations.
 - `agent-prompt-builder`: re-aim at Hermes profiles and SOUL files instead of Claude subagent definitions.
+- `codebase-research`: replace the instruction to deploy 3 parallel Claude subagents with Hermes `delegate_task`, and vendor or document its `scripts/` (they need `ast-grep` installed).
 - `local-ci`: depends on an external skills checkout; vendor it or document the path.
+
+Hermes has no port of `agent-prompt-builder` or `codebase-research` yet. Adding the claude skills folder to `skills.external_dirs` makes them available as written, not adapted for Hermes:
+
+```yaml
+skills:
+  external_dirs:
+    - ~/dfwsc/agents.dfwsc.config/ai-code-agents/claude/skills
+```

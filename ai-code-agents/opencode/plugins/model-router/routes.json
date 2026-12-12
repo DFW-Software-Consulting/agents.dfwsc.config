@@ -1,0 +1,44 @@
+{
+  "order": ["openai", "opencode-go", "claude-agent"],
+  "pinned": ["dfwsc-reviewer", "antipattern-sniffer", "spec-reviewer"],
+  "cooldownMinutes": 60,
+  "tiers": {
+    "fast": {
+      "openai": "openai/gpt-6-luna",
+      "opencode-go": "opencode-go/glm-5.3-flash",
+      "claude-agent": "claude-agent/haiku"
+    },
+    "standard": {
+      "openai": "openai/gpt-6.2-sol",
+      "opencode-go": "opencode-go/qwen3.8-max",
+      "claude-agent": "claude-agent/sonnet"
+    },
+    "deep": {
+      "openai": "openai/gpt-6.3-astra",
+      "opencode-go": "opencode-go/qwen3.8-max",
+      "claude-agent": "claude-agent/opus"
+    }
+  },
+  "agents": {
+    "check": { "tier": "fast" },
+    "codebase-locator": { "tier": "fast" },
+    "explore": { "tier": "fast" },
+    "git-runner": { "tier": "fast" },
+    "sql-runner": { "tier": "fast" },
+    "codebase-analyzer": { "tier": "standard" },
+    "mobile-developer": { "tier": "standard" },
+    "executor": { "tier": "standard" },
+    "backend-architect": { "tier": "standard" },
+    "backend-fix-workunit": { "tier": "standard" },
+    "database-optimizer": { "tier": "standard" },
+    "devops-troubleshooter": { "tier": "standard" },
+    "deployment-engineer": { "tier": "standard" },
+    "performance-engineer": { "tier": "standard", "models": { "opencode-go": "opencode-go/minimax-m3" } },
+    "test-automator": { "tier": "standard" },
+    "general": { "tier": "standard" },
+    "cloud-architect": { "tier": "deep" },
+    "context-synthesis": { "tier": "deep" },
+    "frontend-developer": { "tier": "deep" },
+    "frontend-fix-workunit": { "tier": "deep" }
+  }
+}

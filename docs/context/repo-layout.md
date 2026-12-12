@@ -16,7 +16,7 @@ Central home for coding-agent configuration, engineering standards and workflow 
 
 ## ai-code-agents/
 - `claude/` : Claude Code config: `CLAUDE.md`, `settings.json`, `agents/`, `commands/`, `skills/`, `hooks/`, `local-hooks/`, `personal-hooks/`, `claude_desktop_config.json`.
-- `opencode/` : `global.opencode.json` (sole model assignment source), `AGENTS.md` (global workflow), `cli.json` (terminal preferences), integration-only `opencode.json`, `agents/`, `commands/`, `skills/`, `plugins/`, `tools/`. Built-in Build is default; built-in Plan remains. Specialists are optional, except project-required DFWSC review/verification.
+- `opencode/` : `global.opencode.json` (sole model assignment source), `AGENTS.md` (global workflow), `cli.json` (terminal preferences), integration-only `opencode.json`, `agents/`, `commands/`, `skills/`, `plugins/`, `tools/`. Built-in Build is default and runs as a delegation-mode coordinator on `claude-agent/sonnet` (the `delegate-gate` plugin blocks its file writes; the `model-router` plugin picks subagent models by family from `plugins/model-router/routes.json`); built-in Plan remains. Project-required DFWSC review/verification still applies.
 - `codex/` : `AGENTS.md`, `config.toml`, `agents/`, `commands/`, `prompts/`, `skills/`.
 - `gemini/` : `GEMINI.md`, `agents/`, `commands/`, `skills/`.
 - `cline/` : `README.md`, `commands/`, `skills/`.
@@ -32,7 +32,7 @@ Central home for coding-agent configuration, engineering standards and workflow 
 - The script refuses to replace an existing real directory.
 - Claude sessions use the main worktree links described in hooks-shipping.md. OpenCode now uses one canonical checkout for every managed link; setup chooses the checkout it runs from. Do not split its config, agents, commands, or skills across checkouts.
 - OpenCode setup links global instructions/preferences, refuses customized regular files, and removes known obsolete shell wrappers/toggles with private backups. Personal Claude authentication/configuration is untouched; the Claude Agent provider selects its personal config directory directly.
-- Claude hook directories are not linked by setup. OpenCode does link shared `claude/local-hooks` as `tools/git-hooks`; its remaining plugins are `safety-guard` and `dfwsc-reviewer-route`. DFWSC preflight, independent reviewer pinning, and verification-stamp gates remain. See the OpenCode README for local MCP helper dependencies.
+- Claude hook directories are not linked by setup. OpenCode does link shared `claude/local-hooks` as `tools/git-hooks`; its local plugins are `safety-guard`, `dfwsc-reviewer-route`, `delegate-gate` and `model-router`, found by directory discovery under `~/.config/opencode/plugins` (the config `plugins` array stays empty). The router's model ids are checked against the captured catalog `opencode/test/fixtures/opencode-models.txt` by `validate-v2-config.mjs`; routing is reactive only (see the OpenCode README). DFWSC preflight, independent reviewer pinning, and verification-stamp gates remain. See the OpenCode README for local MCP helper dependencies.
 
 ## Claude directory notes
 - `agents/` includes same-named shadows of built-in agents (for example `Explore`, `Plan`, `general-purpose`).

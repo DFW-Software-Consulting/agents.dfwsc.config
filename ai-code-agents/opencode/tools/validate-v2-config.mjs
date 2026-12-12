@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { execFileSync } from "node:child_process"
 import { readFileSync, readdirSync, statSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -63,6 +64,7 @@ for (const [server, ok] of portableMcpValues) {
 }
 if (globalConfig.providers?.openai?.settings?.apiKey !== "{env:OPENAI_API_KEY}") fail("OpenAI key must use an environment placeholder")
 if (globalConfig.default_agent !== "build") fail("Build must be the default")
+if (globalConfig.model !== "claude-agent/sonnet" || globalConfig.agents?.build?.model !== "claude-agent/sonnet") fail("The coordinator (Build) must run on claude-agent/sonnet")
 if (globalConfig.model.includes("#")) fail("Root model must not contain a variant")
 if (globalConfig.providers?.["claude-agent"]?.settings?.configDir !== "~/.claude-personal") fail("Preserve personal Claude account selection")
 
@@ -72,7 +74,7 @@ for (const entry of globalConfig.plugins) {
   const path = resolve(root, target)
   if (!statSync(path).isDirectory()) fail(`local plugin is not a directory: ${target}`)
 }
-for (const name of ["safety-guard", "dfwsc-reviewer-route"]) {
+for (const name of ["safety-guard", "dfwsc-reviewer-route", "delegate-gate", "model-router"]) {
   const path = join(root, "plugins", name)
   if (!statSync(path).isDirectory()) fail(`required V2 plugin directory is missing: plugins/${name}`)
 }
@@ -87,6 +89,34 @@ for (const name of readdirSync(join(root, "agents"))) {
   if (/^permission:/m.test(frontmatter)) fail(`${name} retains V1 permission frontmatter`)
   if (/^\s+(bash|task):/m.test(frontmatter)) fail(`${name} retains a V1 permission action`)
   if (!/^permissions:/m.test(frontmatter)) fail(`${name} has no V2 permissions array`)
+}
+
+// Model router: routes.json must be well formed, name only known agents, and use ids from the model catalog.
+const routes = JSON.parse(readFileSync(join(root, "plugins/model-router/routes.json"), "utf8"))
+if (JSON.stringify(routes.order) !== JSON.stringify(["openai", "opencode-go", "claude-agent"])) fail("routes.json order must be openai, opencode-go, claude-agent")
+const agentFiles = new Set(readdirSync(join(root, "agents")).filter((n) => n.endsWith(".md")).map((n) => n.slice(0, -3)))
+const knownAgent = (name) => agentFiles.has(name) || Boolean(globalConfig.agents?.[name])
+for (const name of routes.pinned) if (routes.agents[name]) fail(`routes.json agent ${name} is both pinned and routed`)
+for (const name of ["dfwsc-reviewer", "antipattern-sniffer", "spec-reviewer"]) if (!routes.pinned.includes(name)) fail(`routes.json must pin ${name}`)
+for (const [name, entry] of Object.entries(routes.agents)) {
+  if (!knownAgent(name)) fail(`routes.json routes unknown agent ${name}`)
+  if (!routes.tiers[entry.tier]) fail(`routes.json agent ${name} uses unknown tier ${entry.tier}`)
+}
+const routeIds = [
+  ...Object.values(routes.tiers).flatMap((tier) => Object.values(tier)),
+  ...Object.values(routes.agents).flatMap((entry) => Object.values(entry.models ?? {})),
+]
+for (const family of routes.order) {
+  for (const [tier, ids] of Object.entries(routes.tiers)) if (!ids[family]?.startsWith(`${family}/`)) fail(`routes.json tier ${tier} lacks a ${family} model`)
+}
+const catalogs = [["captured catalog fixture", readFileSync(join(root, "test/fixtures/opencode-models.txt"), "utf8")]]
+if (process.env.OPENCODE_MODELS_LIVE === "1") {
+  // Zero-token command; set OPENCODE_MODELS_LIVE=1 to also check the installed catalog.
+  catalogs.push(["live `opencode models`", execFileSync("opencode", ["models"], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 })])
+}
+for (const [label, text] of catalogs) {
+  const known = new Set(text.split("\n").map((line) => line.trim()).filter(Boolean))
+  for (const id of routeIds) if (!known.has(id)) fail(`routes.json model ${id} is not in the ${label}`)
 }
 
 // Built-in Build retains the project-required workflow without a custom coordinator.

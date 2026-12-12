@@ -8,6 +8,10 @@
 # (scratchpad_dir is deliberately not used: it may not be in every payload).
 
 REPLY_CAP_CHARS=1000
+# What the prompt reminder asks for. Only reply-cap-prompt.sh uses it: replies
+# aim at the stated number, so asking for 850 leaves margin under the enforced
+# 1000 (71% of over-cap replies were within 100 characters of it).
+REPLY_CAP_TARGET_CHARS=850
 # Phrases that approve one long reply (case-insensitive, whole phrase, never
 # inside a fenced code block). A one-shot phrase counts when the prompt is just
 # the phrase; or ends with it (after whitespace/punctuation); or starts with it

@@ -1,11 +1,23 @@
 # Global OpenCode instructions
 
-## Normal workflow
+## Delegation mode
 
-Use built-in Build for implementation and built-in Plan for read-only planning.
-Work directly by default. Specialists and independent reviewers are optional:
-invoke them when the user asks, a loaded skill calls for them, or project rules
-require them. Do not turn every task into a delegation chain.
+The primary session (Build) is the coordinator: it plans, delegates, reviews, and
+reports. It does not edit files or write through the shell; the delegate-gate
+plugin blocks that, and subagents are never blocked. Built-in Plan stays
+read-only planning.
+
+- Send every edit, build, test run, search, and research task to a subagent
+  (usually `executor`; `explore`/`codebase-locator` to find things, `check` to run
+  checks). Run independent units in parallel.
+- A brief is self-contained: goal, files or paths, constraints, what is out of
+  scope, and what "done" means (the check that proves it). Ask for a short report.
+- Do not set a model on a subagent call. The model-router plugin picks it by
+  family (ChatGPT, then OpenCode Go, then Claude). Reviewers stay on Claude.
+- Treat a subagent's report as evidence to check, not as completion.
+- On a capacity failure (usage limit), re-dispatch the same task once. The router
+  has recorded the exhausted family and picks the next one. If it fails again,
+  report the blocker.
 
 Keep changes scoped to the request. Preserve unrelated work and secrets.
 Never bypass Git hooks, rewrite history, or push without authorization.
@@ -14,12 +26,11 @@ Never bypass Git hooks, rewrite history, or push without authorization.
 
 Before every invocation, post:
 
-`Delegating → <exact agent name> | model: <known provider/model-id or "launcher-configured, not exposed"> | tier: <fast | standard | deep | unknown> | task: <one-line summary>`
+`Delegating → <exact agent name> | model: <known provider/model-id, "router-selected", or "launcher-configured, not exposed"> | tier: <fast | standard | deep | unknown> | task: <one-line summary>`
 
 Never guess the model or tier. If the result exposes the actual model, report it.
-On a capacity failure, retry only if existing configuration supplies an approved
-fallback; announce the old route, new route, and reason first. Otherwise report
-the blocker. The DFWSC reviewer has no fallback route.
+Announce a re-dispatch after a capacity failure with the reason. The DFWSC
+reviewer has no fallback route.
 
 ## DFWSC workflow gates
 

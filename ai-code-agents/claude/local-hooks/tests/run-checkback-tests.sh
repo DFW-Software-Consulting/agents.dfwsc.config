@@ -161,6 +161,13 @@ TZ=America/Chicago add_ok --at 07:00 --say x
 check "add --at uses the local zone (06:00 local now, 07:00 is today 13:00Z)" '[ "$out" = "CHECKBACK $id armed due=2026-11-24T13:00:00Z" ]' "out=[$out] err=[$err]"
 TZ=America/Chicago add_ok --at 05:00 --say x
 check "add --at in the local zone, already passed: tomorrow 11:00Z" '[ "$out" = "CHECKBACK $id armed due=2026-11-25T11:00:00Z" ]' "out=[$out] err=[$err]"
+# tomorrow keeps its wall-clock time in zones east and west of UTC and across a daylight-saving change
+CHECKBACK_NOW=2026-11-24T12:00:00Z TZ=Asia/Tokyo add_ok --at 09:00 --say x
+check "add --at east of UTC, already passed: tomorrow 09:00 local is 00:00Z" '[ "$out" = "CHECKBACK $id armed due=2026-11-25T00:00:00Z" ]' "out=[$out] err=[$err]"
+CHECKBACK_NOW=2026-03-07T20:00:00Z TZ=America/Chicago add_ok --at 09:00 --say x
+check "add --at tomorrow across spring-forward: 09:00 CDT is 14:00Z, not 15:00Z" '[ "$out" = "CHECKBACK $id armed due=2026-03-08T14:00:00Z" ]' "out=[$out] err=[$err]"
+CHECKBACK_NOW=2026-10-31T20:00:00Z TZ=America/Chicago add_ok --at 09:00 --say x
+check "add --at tomorrow across fall-back: 09:00 CST is 15:00Z, not 14:00Z" '[ "$out" = "CHECKBACK $id armed due=2026-11-01T15:00:00Z" ]' "out=[$out] err=[$err]"
 
 # text sanitising
 fresh; add_ok --in 5m --say $'line1\nline2\x01\x7f tail; rm $(x) `y` <z>'

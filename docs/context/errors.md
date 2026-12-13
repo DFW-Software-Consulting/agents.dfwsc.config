@@ -2,6 +2,14 @@
 
 Newest first. Before proposing a fix, search here for the failure's signature; an entry whose Status is not fixed, or with a `Tried and failed` line, changes the theory before another attempt. Entry fields: Signature (optional, the stable searchable part of the message or symptom), Cause, Fix, Tried and failed (optional, what was attempted that did not work and why), Guard (optional, the test, check or hook that now prevents a repeat), Status (optional: open, fixed or worked around; none means fixed), Date.
 
+## checkback add --at HH:MM already passed was due at the wrong hour under GNU date (bin/checkback)
+- Signature: `checkback add --at 09:15` after 09:15 printed `due=2026-11-25T08:15:00Z` (zone UTC) instead of tomorrow 09:15; suite cases "add --at earlier than now: tomorrow", "exactly now counts as passed: tomorrow" and the local-zone "already passed" case failed under GNU coreutils date and passed under uutils date.
+- Cause: the code ran `date -d "$day $at:00 + 1 day"`. GNU date reads a signed number after a clock time as a UTC offset, so `+ 1` shifted the time by an hour instead of adding a day; uutils date accepts the relative item, which hid it.
+- Fix: resolve in two steps: tomorrow's calendar date (`date -d "$day + 1 day" +%Y-%m-%d`), then `date -d "$tomorrow $at:00"`. Never put a signed relative item after a clock time. Checked with GNU 9.4 and uutils 0.10 in Asia/Tokyo, America/Chicago (spring-forward and fall-back days) and UTC.
+- Guard: `local-hooks/tests/run-checkback-tests.sh` runs the three cases above plus an east-of-UTC case and the two daylight-saving cases; run it under GNU date as well as on a host with uutils date.
+- Status: fixed
+- Date: 2026-12-13
+
 ## Explicit grep path is not protected by read-tool secret denies (OpenCode)
 - Signature: `LIMITATION-PROBE build: reviewer grep on explicit .env path returned the secret line: true`.
 - Cause: the existing secret policy denies `read` and shell reads, but the runtime's explicit-path `grep` does not consult the `read` action.

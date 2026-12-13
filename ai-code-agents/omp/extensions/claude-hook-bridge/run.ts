@@ -1,6 +1,6 @@
 // Runs the bridged scripts one by one with the payload on stdin. First block wins.
 import { spawn } from "node:child_process"
-import { existsSync, statSync, realpathSync } from "node:fs"
+import { accessSync, constants, existsSync, statSync, realpathSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { CLAUDE_DIR_ENV, SCRIPTS, type BridgedScript } from "./manifest.ts"
@@ -8,6 +8,11 @@ import { buildPayload, type BridgeAgent } from "./payload.ts"
 import { parseHookResult, type RawResult } from "./result.ts"
 
 export const TIMEOUT_MS = 10_000
+// One deadline for the whole chain. omp stops waiting on a tool_call handler after 30 s
+// (extensionHandlers.toolCallTimeoutMs) and blocks, so the bridge ends first and cleanly.
+export const DEADLINE_MS = 25_000
+// The scripts exit 0 (allow) without these, so a missing one must block instead.
+export const REQUIRED_TOOLS = ["bash", "jq", "python3"]
 
 export type BridgeOptions = {
   command: string
@@ -18,6 +23,7 @@ export type BridgeOptions = {
   claudeDir?: string
   scripts?: BridgedScript[]
   timeoutMs?: number
+  deadlineMs?: number
   maxOutputBytes?: number
 }
 export type BridgeResult = { block: boolean; reason?: string; additionalContext?: string; notices: string[]; warnings: string[] }
@@ -112,15 +118,38 @@ export async function runBridge(opts: BridgeOptions): Promise<BridgeResult> {
     out.reason = `[claude-hook-bridge] none of the Claude hook scripts were found under ${root}, so bash commands cannot be checked. Repair the install or point ${CLAUDE_DIR_ENV} at the claude config folder (ai-code-agents/claude).`
     return out
   }
+  // The scripts run with this env, so look on its PATH.
+  const missing = REQUIRED_TOOLS.filter((t) => !onPath(t, env.PATH))
+  if (missing.length) {
+    out.block = true
+    out.reason = `[claude-hook-bridge] ${missing.join(", ")} not found on PATH, and the hook scripts allow every command without it, so bash commands cannot be checked. Install it or fix PATH. The user can restart omp with OMP_HOOK_BRIDGE=off to disable the bridge.`
+    return out
+  }
+  const started = Date.now()
+  const deadlineMs = opts.deadlineMs ?? DEADLINE_MS
+  const deadlineReason = (file: string) => `[claude-hook-bridge] the overall ${deadlineMs} ms deadline for the hook scripts was reached at ${file}, so this command was not fully checked and is blocked. Retry; if it keeps happening a hook script is slow.`
   const payload = JSON.stringify(buildPayload({ ...opts, cwd }))
   const contexts: string[] = []
   for (const script of scripts) {
     const path = join(root, script.dir, script.file)
     let decision
+    const remaining = deadlineMs - (Date.now() - started)
+    if (remaining <= 0) {
+      out.block = true
+      out.reason = deadlineReason(script.file)
+      break
+    }
+    const perScript = opts.timeoutMs ?? TIMEOUT_MS
     if (!existsSync(path)) {
       decision = { block: false, warning: `script not found at ${path}; call allowed` }
     } else {
-      decision = parseHookResult(await runScript(script.interpreter, path, payload, env, cwd, opts.timeoutMs ?? TIMEOUT_MS, opts.maxOutputBytes))
+      const raw = await runScript(script.interpreter, path, payload, env, cwd, Math.min(perScript, remaining), opts.maxOutputBytes)
+      if (raw.timedOut && remaining < perScript) {
+        out.block = true
+        out.reason = deadlineReason(script.file)
+        break
+      }
+      decision = parseHookResult(raw)
     }
     if (decision.warning) out.warnings.push(`${script.file}: ${decision.warning}`)
     if (decision.notice) out.notices.push(`${script.file}: ${decision.notice}`)
@@ -141,4 +170,18 @@ function isDir(p: string): boolean {
   } catch {
     return false
   }
+}
+
+function onPath(tool: string, pathVar: string | undefined): boolean {
+  for (const dir of (pathVar ?? "").split(":")) {
+    if (!dir) continue
+    try {
+      const p = join(dir, tool)
+      if (statSync(p).isFile()) {
+        accessSync(p, constants.X_OK)
+        return true
+      }
+    } catch {}
+  }
+  return false
 }

@@ -233,11 +233,19 @@ stderr is killed and treated the same way (allowed with a warning).
 
 A broken install blocks instead: if none of the bridged scripts can be found, the
 scripts folder is missing, the working directory does not exist, the session working
-directory is not a non-empty string, or a bash call has no non-empty string
-`command`, the shell command is blocked and the reason names the problem (and
+directory is not a non-empty string, a bash call has no non-empty string
+`command`, or `bash`, `jq` or `python3` cannot be found on the PATH the scripts get (several
+scripts exit 0 without `jq` or `python3`, which would allow everything), the shell command is blocked and the reason names the problem (and
 `OMP_HOOK_BRIDGE_CLAUDE_DIR`, which overrides where the scripts are looked up). A
 failure inside the bridge's own code also blocks the call, because shell work happens
 in subagents and failing open would silently switch every git gate off.
+
+The whole chain shares one 25-second deadline, below omp's own 30-second limit on a
+tool-call handler (`extensionHandlers.toolCallTimeoutMs`), after which omp blocks with
+"Extension timed out" and leaves the scripts running. When the deadline is reached the
+running script's process group is killed, no later script starts, and the command is
+blocked with a reason naming the script. The 10-second per-script timeout above still
+applies below that, so a script that times out on its own is allowed with a warning.
 
 Recovery switch: start omp with `OMP_HOOK_BRIDGE=off` in its environment. It is read
 once when omp starts, shows a notice the first time a shell command runs (also given

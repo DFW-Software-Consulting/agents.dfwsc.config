@@ -184,7 +184,7 @@ ensure_omp_provider_settings() {
     if merged="$(printf '%s' "$current" | python3 -I -c '
 import json, sys
 try:
-    cur = json.loads(sys.stdin.read() or "[]")
+    cur = json.loads(sys.stdin.read())
 except ValueError:
     sys.exit(1)
 if not isinstance(cur, list) or not all(isinstance(x, str) for x in cur):

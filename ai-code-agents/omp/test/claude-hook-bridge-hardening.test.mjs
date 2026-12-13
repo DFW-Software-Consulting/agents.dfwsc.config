@@ -110,3 +110,80 @@ test("parser: a truncated result allows with a warning even if the text looks li
   assert.equal(r.block, false)
   assert.match(r.warning, /output exceeded/)
 })
+
+// 4. preflight: the scripts silently allow everything without jq or python3, so a missing tool blocks
+function toolDir(names) {
+  const dir = mkdtempSync(join(tmp, "bin-"))
+  for (const n of names) {
+    writeFileSync(join(dir, n), "#!/bin/sh\nexit 0\n")
+    chmodSync(join(dir, n), 0o755)
+  }
+  return dir
+}
+for (const missing of ["bash", "jq", "python3"]) {
+  test(`a missing ${missing} on the scripts' PATH blocks and names it`, async () => {
+    const root = fakeClaude("ok.sh", "#!/usr/bin/env bash\nexit 0\n")
+    const dir = toolDir(["bash", "jq", "python3"].filter((n) => n !== missing))
+    const r = await runBridge({ ...base, env: { ...process.env, PATH: dir }, claudeDir: root, scripts: one("ok.sh") })
+    assert.equal(r.block, true)
+    assert.match(r.reason, new RegExp(missing))
+    assert.match(r.reason, /OMP_HOOK_BRIDGE/)
+  })
+}
+
+test("with bash, jq and python3 on PATH the preflight passes", async () => {
+  const root = fakeClaude("ok.sh", "#!/bin/sh\nexit 0\n")
+  const dir = toolDir(["bash", "jq", "python3"])
+  const r = await runBridge({ ...base, env: { ...process.env, PATH: `${dir}:/bin:/usr/bin` }, claudeDir: root, scripts: one("ok.sh") })
+  assert.equal(r.block, false)
+})
+
+test("OMP_HOOK_BRIDGE=off still bypasses the preflight", async () => {
+  const dir = toolDir([])
+  const handlers = {}
+  const prev = process.env.OMP_HOOK_BRIDGE
+  process.env.OMP_HOOK_BRIDGE = "off"
+  try {
+    makeExtension()({ on: (n, h) => (handlers[n] = h) })
+  } finally {
+    if (prev === undefined) delete process.env.OMP_HOOK_BRIDGE
+    else process.env.OMP_HOOK_BRIDGE = prev
+  }
+  const r = await handlers.tool_call({ toolName: "bash", input: { command: "ls" } }, { cwd: tmp, hasUI: false })
+  assert.equal(r?.block, undefined)
+  void dir
+})
+
+// 5. one overall deadline for the chain
+test("the overall deadline kills the running script and blocks with a clear reason", { timeout: 8000 }, async () => {
+  const pidFile = join(tmp, "deadline.pid")
+  const root = fakeClaude("slow.sh", `#!/usr/bin/env bash\nsleep 30 &\necho $! > ${pidFile}\nsleep 30\n`)
+  const started = Date.now()
+  const r = await runBridge({ ...base, claudeDir: root, scripts: one("slow.sh"), timeoutMs: 5000, deadlineMs: 300 })
+  assert.ok(Date.now() - started < 3000, "returned at the deadline, not the per-script timeout")
+  assert.equal(r.block, true)
+  assert.match(r.reason, /deadline/)
+  assert.match(r.reason, /slow\.sh/)
+  await new Promise((res) => setTimeout(res, 200))
+  const pid = Number(readFileSync(pidFile, "utf8").trim())
+  assert.throws(() => process.kill(pid, 0), "no child survives the deadline")
+})
+
+test("the deadline is shared: later scripts do not start after it passes", async () => {
+  const root = mkdtempSync(join(tmp, "claude-"))
+  mkdirSync(join(root, "local-hooks"))
+  writeFileSync(join(root, "local-hooks", "a.sh"), "#!/usr/bin/env bash\nsleep 0.4\nexit 0\n")
+  writeFileSync(join(root, "local-hooks", "b.sh"), `#!/usr/bin/env bash\ntouch ${join(tmp, "b-ran")}\nexit 0\n`)
+  const scripts = [...one("a.sh"), ...one("b.sh")]
+  const r = await runBridge({ ...base, claudeDir: root, scripts, deadlineMs: 200 })
+  assert.equal(r.block, true)
+  assert.match(r.reason, /deadline/)
+  assert.equal(existsSync(join(tmp, "b-ran")), false)
+})
+
+test("a per-script timeout under the deadline still allows with a warning", async () => {
+  const root = fakeClaude("slow.sh", "#!/usr/bin/env bash\nsleep 30\n")
+  const r = await runBridge({ ...base, claudeDir: root, scripts: one("slow.sh"), timeoutMs: 300, deadlineMs: 5000 })
+  assert.equal(r.block, false)
+  assert.match(r.warnings.join("\n"), /timed out/)
+})

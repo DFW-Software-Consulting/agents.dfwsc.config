@@ -81,7 +81,10 @@ cat > "$stub/omp" <<'STUB'
 echo "$*" >> "$OMP_LOG"
 if [ "$1 $2" = "config get" ]; then
   case "$3" in
-    disabledProviders) echo "${OMP_STUB_PROVIDERS:-[]}" ;;
+    disabledProviders)
+      [ "${OMP_STUB_PROVIDERS_FAIL:-}" = 1 ] && exit 1
+      [ "${OMP_STUB_PROVIDERS_EMPTY:-}" = 1 ] && exit 0
+      echo "${OMP_STUB_PROVIDERS:-[]}" ;;
     models.noJudge) echo "${OMP_STUB_NOJUDGE:-false}" ;;
     *) echo "${OMP_STUB_VALUE:-true}" ;;
   esac
@@ -208,6 +211,18 @@ existing_cfg
 TEST_PATH="$tmp/nobin:/usr/bin:/bin" run_omp
 printf '%s' "$out" | grep -qF 'omp config set disabledProviders ["openrouter","huggingface"]' && printf '%s' "$out" | grep -qF "omp config set models.noJudge true" \
   && [ ! -s "$OMP_LOG" ] && ok "no omp on PATH: provider and noJudge commands printed" || bad "omp missing: provider commands"
+
+existing_cfg
+OMP_STUB_PROVIDERS_FAIL=1 run_omp
+! grep -q "config set disabledProviders" "$OMP_LOG" && [ "$rc" -eq 0 ] \
+  && printf '%s' "$out" | grep -q "Could not read the current disabledProviders" \
+  && ok "failed provider read: nothing written, command printed" || bad "omp failed provider read"
+
+existing_cfg
+OMP_STUB_PROVIDERS_EMPTY=1 run_omp
+! grep -q "config set disabledProviders" "$OMP_LOG" && [ "$rc" -eq 0 ] \
+  && printf '%s' "$out" | grep -q "Could not read the current disabledProviders" \
+  && ok "empty provider read: treated as unreadable, nothing written" || bad "omp empty provider read"
 
 echo; echo "passed: $pass  failed: $fail"
 [ "$fail" -eq 0 ]

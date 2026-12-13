@@ -6,7 +6,9 @@
 #     python  path is a *_test.py file              (python3 -m unittest -v)
 # The suite runs from the repository root with an empty temporary HOME, its own
 # TMPDIR and PUBLIC_TEXT_GATE_NO_NETWORK=1. Output is streamed. The exit code is
-# the suite's own; a node or python suite that ran zero tests fails (exit 1).
+# the suite's own, except that exit 1 is forced when a suite that exited 0 ran zero
+# tests, passed no test (node or python, all skipped), or (shell) printed a
+# non-zero failed count.
 # When GITHUB_STEP_SUMMARY is set, the suite name, result, pass/fail/skip counts
 # and each distinct skip reason with its count are appended to it. The name is
 # $SUITE_NAME, or else derived from the path.
@@ -81,6 +83,15 @@ result=pass; code="$rc"
 if { [ "$kind" = node ] || [ "$kind" = python ]; } && [ "${total:-0}" -eq 0 ]; then
   echo "run-suite: $name ran zero tests; failing" >&2
   result="fail (zero tests)"; [ "$code" -ne 0 ] || code=1
+elif { [ "$kind" = node ] || [ "$kind" = python ]; } && [ "$passed" -eq 0 ] && [ "$rc" -eq 0 ]; then
+  echo "run-suite: $name passed no test (all skipped); failing" >&2
+  result="fail (all skipped)"; code=1
+elif [ "$kind" = shell ] && [ "$rc" -eq 0 ] && [ "$failed" -gt 0 ]; then
+  echo "run-suite: $name exited 0 but reported $failed failed; failing" >&2
+  result="fail (reported failures)"; code=1
+elif [ "$kind" = shell ] && [ "$rc" -eq 0 ] && [ "$passed" -eq 0 ]; then
+  echo "run-suite: $name exited 0 but ran zero tests; failing" >&2
+  result="fail (zero tests)"; code=1
 elif [ "$rc" -ne 0 ]; then
   result=fail
 fi

@@ -85,6 +85,15 @@ grep -q '^| 2 | no thing here |$' "$tmp/step.md" && ok "run-suite: a skip reason
 row="$(grep 'other' "$tmp/step.md")"
 check "run-suite: a reason with a pipe, tags and a backtick keeps the table row at three pipes" 3 "$(printf '%s' "$row" | tr -cd '|' | wc -c | tr -d ' ')"
 case "$row" in *'<'*|*'`'*) bad "run-suite: raw tag or backtick left in the row" "$row" ;; *) ok "run-suite: raw tags and backticks are escaped in the row" ;; esac
+put "$r" s/run-exit0-failed-tests.sh 'echo "ok   - one"; echo "FAIL - two"; echo "passed: 3  failed: 1"; exit 0'
+rs "$r" shell s/run-exit0-failed-tests.sh; check "run-suite: a shell suite that exits 0 but prints a non-zero failed count fails" 1 "$?"
+grep -q '^| fail (reported failures) | 3 | 1 | 0 |$' "$tmp/step.md" && ok "run-suite: the exit-0 suite with failures is reported as fail in the summary" || bad "run-suite: exit-0 failed summary" "$(cat "$tmp/step.md")"
+put "$r" s/run-exit0-zero-tests.sh 'echo "bash: lib.sh: No such file or directory"; exit 0'
+rs "$r" shell s/run-exit0-zero-tests.sh; check "run-suite: a shell suite that exits 0 and ran zero tests fails" 1 "$?"
+grep -q 'zero tests' "$tmp/rs.out" && ok "run-suite: the zero-test shell failure says so" || bad "run-suite: shell zero-test message"
+grep -q '^| fail (zero tests) | 0 | 0 | 0 |$' "$tmp/step.md" && ok "run-suite: the zero-test shell suite is reported as fail in the summary" || bad "run-suite: shell zero-test summary" "$(cat "$tmp/step.md")"
+put "$r" s/run-exit0-zero-count-tests.sh 'echo "0 passed, 0 failed"; exit 0'
+rs "$r" shell s/run-exit0-zero-count-tests.sh; check "run-suite: a shell suite that prints 0 passed and exits 0 fails" 1 "$?"
 put "$r" s/run-env-tests.sh '
 [ "$HOME" != "$REAL_HOME" ] && [ -z "$(ls -A "$HOME")" ] || { echo "FAIL - home not empty or not isolated"; exit 1; }
 [ -d "$TMPDIR" ] && [ "$TMPDIR" != "$OUTER_TMP" ] || { echo "FAIL - TMPDIR not private"; exit 1; }
@@ -113,6 +122,10 @@ test('four', { skip: 'needs the thing' }, () => {});"
 rs "$r" node nk; check "run-suite: a node suite with passing and skipped tests exits 0" 0 "$?"
 grep -q '^| pass | 2 | 0 | 2 |$' "$tmp/step.md" && ok "run-suite: node skip count lands in the summary" || bad "run-suite: node counts" "$(cat "$tmp/step.md")"
 grep -q '^| 2 | needs the thing |$' "$tmp/step.md" && ok "run-suite: node skip reason appears with its count" || bad "run-suite: node reason" "$(cat "$tmp/step.md")"
+put "$r" na/a.test.mjs "import test from 'node:test';
+test('one', { skip: 'needs the thing' }, () => {});"
+rs "$r" node na; check "run-suite: a node suite where every test is skipped fails" 1 "$?"
+grep -q '^| fail (all skipped) | 0 | 0 | 1 |$' "$tmp/step.md" && ok "run-suite: the all-skipped node suite is reported as fail in the summary" || bad "run-suite: node all-skipped summary" "$(cat "$tmp/step.md")"
 put "$r" nf/a.test.mjs "import test from 'node:test';
 import assert from 'node:assert';
 test('one', () => {});
@@ -141,6 +154,11 @@ if __name__ == "__main__":
 rs "$r" python tests/mix_test.py; check "run-suite: a python suite with passing and skipped tests exits 0" 0 "$?"
 grep -q '^| pass | 2 | 0 | 1 |$' "$tmp/step.md" && ok "run-suite: python counts land in the summary" || bad "run-suite: python counts" "$(cat "$tmp/step.md")"
 grep -q '^| 1 | needs the thing |$' "$tmp/step.md" && ok "run-suite: python skip reason appears with its count" || bad "run-suite: python reason" "$(cat "$tmp/step.md")"
+put "$r" tests/allskip_test.py 'import unittest
+class T(unittest.TestCase):
+    @unittest.skip("needs the thing")
+    def test_a(self): pass'
+rs "$r" python tests/allskip_test.py; check "run-suite: a python suite where every test is skipped fails" 1 "$?"
 put "$r" tests/red_test.py 'import unittest
 class T(unittest.TestCase):
     def test_a(self): self.assertEqual(1, 2)'

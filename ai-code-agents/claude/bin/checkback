@@ -373,9 +373,11 @@ cmd_add() {
     local day t
     day="$(date -d "@$NOW" +%Y-%m-%d)" && t="$(date -d "$day $at:00" +%s 2>/dev/null)" || { echo "checkback: cannot resolve --at $at" >&2; usage; }
     if [ "$t" -le "$NOW" ]; then
-      # two steps: GNU date reads a "+ 1" after a clock time as a UTC+1 zone offset
+      # two steps: GNU date reads a "+ 1" after a clock time as a UTC+1 zone offset, and "$day + 1 day"
+      # in local time fails on a day whose 00:00 does not exist; -u keeps the calendar step zone-free
       local tomorrow
-      tomorrow="$(date -d "$day + 1 day" +%Y-%m-%d 2>/dev/null)" && t="$(date -d "$tomorrow $at:00" +%s 2>/dev/null)" || { echo "checkback: cannot resolve --at $at" >&2; usage; }
+      tomorrow="$(date -u -d "$day + 1 day" +%Y-%m-%d 2>/dev/null)" || { echo "checkback: cannot resolve --at $at" >&2; usage; }
+      t="$(date -d "$tomorrow $at:00" +%s 2>/dev/null)" || { echo "checkback: $at does not exist on $tomorrow in the local time zone because of a clock change" >&2; usage; }
     fi
     due_epoch="$t"
   fi

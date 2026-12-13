@@ -169,6 +169,21 @@ check "add --at tomorrow across spring-forward: 09:00 CDT is 14:00Z, not 15:00Z"
 CHECKBACK_NOW=2026-10-31T20:00:00Z TZ=America/Chicago add_ok --at 09:00 --say x
 check "add --at tomorrow across fall-back: 09:00 CST is 15:00Z, not 14:00Z" '[ "$out" = "CHECKBACK $id armed due=2026-11-01T15:00:00Z" ]' "out=[$out] err=[$err]"
 
+# a day whose 00:00 does not exist (Cairo spring-forward) must not break "tomorrow"; the calendar step is zone-free
+CHECKBACK_NOW=2026-04-24T10:00:00Z TZ=Africa/Cairo add_ok --at 09:00 --say x
+check "add --at already passed on a day with no 00:00 (Cairo): tomorrow 09:00 EEST is 06:00Z" '[ "$out" = "CHECKBACK $id armed due=2026-04-25T06:00:00Z" ]' "out=[$out] err=[$err]"
+# the right day in the zones where a relative day after a clock time lands a day off
+CHECKBACK_NOW=2026-12-13T23:00:00Z TZ=Pacific/Auckland add_ok --at 09:00 --say x
+check "add --at already passed in Auckland (12:00 local on the 14th): the 15th 09:00 NZDT is the 14th 20:00Z" '[ "$out" = "CHECKBACK $id armed due=2026-12-14T20:00:00Z" ]' "out=[$out] err=[$err]"
+# tomorrow's 02:30 does not exist in Chicago on 2026-03-08: GNU date rejects it, uutils date moves it to 03:30 CDT
+fresh; n0="$(nstates)"
+CHECKBACK_NOW=2026-03-07T20:00:00Z TZ=America/Chicago cb add --at 02:30 --say x
+if TZ=America/Chicago date -d "2026-03-08 02:30:00" +%s >/dev/null 2>&1; then
+  check "add --at on a time skipped by a clock change (this date moves it): due 03:30 CDT, 08:30Z" '[ $rc -eq 0 ] && [ "$out" = "CHECKBACK $(awk "{print \$2}" <<<"$out") armed due=2026-03-08T08:30:00Z" ]' "rc=$rc out=[$out] err=[$err]"
+else
+  check "add --at on a time skipped by a clock change (this date rejects it): says so, nothing written" '[ $rc -ne 0 ] && [ -z "$out" ] && [[ "$err" == *"02:30 does not exist on 2026-03-08 in the local time zone because of a clock change"* ]] && [ "$(nstates)" = "$n0" ] && [ ! -e "$sd/notices.log" ]' "rc=$rc out=[$out] err=[$err]"
+fi
+
 # text sanitising
 fresh; add_ok --in 5m --say $'line1\nline2\x01\x7f tail; rm $(x) `y` <z>'
 check "text with newline and control characters is sanitised to one line" '[ $rc -eq 0 ] && [ "$(sget "$id" text)" = "line1_line2__ tail_ rm _(x) _y_ _z_" ] && [ "$(wc -l <"$(sf "$id")")" -ge 1 ] && [ "$(jq -r .text "$(sf "$id")" | wc -l)" = 1 ] && [ "$(wc -l <<<"$out")" = 1 ]' "text=[$(sget "$id" text)] out=[$out]"

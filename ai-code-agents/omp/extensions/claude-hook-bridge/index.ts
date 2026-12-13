@@ -11,11 +11,11 @@
 // Code does. A failure in the bridge's own code blocks the call: shell work happens in subagents, so
 // failing open would silently switch every git gate off. Recovery switch the agent cannot reach:
 // start omp with OMP_HOOK_BRIDGE=off in its environment (read once, at load).
-import { makeLifecycle, tell } from "./events.ts"
+import { HANDBACK_TYPE, makeLifecycle, tell } from "./events.ts"
 import { gatedKinds, planShellPatch, planToolCall } from "./plan.ts"
 import { runBridge, runChain, type BridgeOptions, type BridgeResult, type ChainOptions } from "./run.ts"
 
-type Pi = { on: (event: string, handler: (event: any, ctx: any) => unknown) => void }
+type Pi = { on: (event: string, handler: (event: any, ctx: any) => unknown) => void; sendMessage?: (message: Record<string, unknown>, options?: Record<string, unknown>) => unknown }
 
 export const OFF_ENV = "OMP_HOOK_BRIDGE"
 const OFF_NOTICE = `[claude-hook-bridge] switched off by ${OFF_ENV}=off in omp's environment: bash commands and the gated file, read, task and MCP calls are NOT being checked by the Claude hooks.`
@@ -43,6 +43,10 @@ export function makeExtension(deps: BridgeDeps = {}) {
     pi.on("session_stop", lifecycle.onStop)
     pi.on("before_agent_start", lifecycle.onBeforeAgentStart)
     pi.on("session_clear", lifecycle.onClear)
+    // A subagent's plain final message is sent back through a hidden follow-up turn (omp gives it no `yield` by default).
+    pi.on("turn_end", (event: any, ctx: any) =>
+      lifecycle.onTurnEnd(event, ctx, typeof pi.sendMessage === "function" ? (content) => pi.sendMessage({ customType: HANDBACK_TYPE, content, display: false, attribution: "agent" }, { deliverAs: "followUp", triggerTurn: true }) : undefined),
+    )
     pi.on("tool_result", lifecycle.onToolResult)
     pi.on("tool_call", async (event: { toolName: string; input: any }, ctx: any) => {
       const toolName = event?.toolName

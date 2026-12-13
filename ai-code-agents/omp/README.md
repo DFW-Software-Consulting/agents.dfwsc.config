@@ -359,8 +359,8 @@ the same failure rules); `buildToolPayload` and `buildEventPayload` in `payload.
 imports one function from `delegate-gate/decide.ts` (`textTargets`, the edit-text header parser), so
 the two extension folders are installed together, as setup does.
 
-Status: unit-tested and load-tested only. A live block in a logged-in omp session
-has not been run.
+Status: unit-tested, and the blocks of git-guard, require-acceptance-criteria, read-size-gate and worktree-gate
+were seen live (see the lifecycle section's status).
 
 ## Lifecycle hooks (end of turn, prompt, session and subagent start, hand-back)
 
@@ -379,7 +379,7 @@ Pre-tool behaviour is unchanged.
 | UserPromptSubmit | `reply-cap-prompt.sh`, `clock-reminder.sh`, `completion-gate.sh` | `before_agent_start`, main session, `reason: "prompt"` | `UserPromptSubmit` with `prompt` | Output becomes one message: `customType` `claude-hook-context`, `display: false`, `attribution: "agent"` (hidden, never shown as the person's words). A `systemMessage` is shown to the person as a notice | Prompt goes through, warning |
 | SessionStart | `context-docs-start.sh`, `clock-reminder.sh` | the first `before_agent_start` of a session, and the first after `session_clear` | `SessionStart` with `source` `startup` or `clear` | Same message, ahead of the prompt reminders (one handler, one message) | Same |
 | SubagentStart | `context-docs-start.sh` | a subagent's first `before_agent_start` | `SubagentStart` with `agent_id`, `agent_type` | Same message | Same |
-| SubagentStop, SubagentHandback | `handback-gate.sh` | `tool_call` of a subagent's `yield` | `PreToolUse` for `SubagentHandback`, `tool_input.message` = the report | A sent-back report refuses the yield with the script's reason; the subagent fixes it and yields again | Yield goes through, warning |
+| SubagentStop, SubagentHandback | `handback-gate.sh` | `turn_end` of a subagent's finished turn (the default: omp gives subagents no `yield` while `task.structured` is off), and `tool_call` of its `yield` (tasks with an `outputSchema`) | `PreToolUse` for `SubagentHandback`, `tool_input.message` = the report (the turn's text, or the yield's `data` text) | A sent-back report starts one more turn through a hidden follow-up message (`pi.sendMessage`, `deliverAs: "followUp"`, `triggerTurn`) carrying the script's reason; a sent-back yield is refused with it. The subagent fixes the report and ends again | Report goes through, warning |
 | PostToolUseFailure (`mcp__brain__.*`) | `brain-schema-hint.sh` | `tool_result` with `isError`, tools named `mcp__brain_*` or `mcp__brain__*` | `PostToolUseFailure`, name rewritten to `mcp__brain__<tool>`, `tool_input`, `tool_use_id`, `error` text | Hint returned as `additionalContext` | Result untouched, warning |
 
 Details that matter:
@@ -418,8 +418,26 @@ Details that matter:
   (nothing else reads the bare id).
 - A subagent's yield is judged only when it is terminal (no array `type`), carries no `error`, and has
   report text: a string `data`, or the string values of an object `data` joined in order (`data` is a free-form
-  object unless the task has an output schema). Structured results with no text are not judged. The script
-  sends a report back twice at most per subagent, then lets it through.
+  object unless the task has an output schema). A string that parses to an object or array is unwrapped first:
+  omp 19.6.0 with Anthropic sends `data` as a JSON-encoded string, whose newlines are escapes on one line, so the
+  raw string made the script report a missing "Acceptance check" section for a good report (live, session
+  r6/r10). Structured results with no text are not judged. The script sends a report back twice at most per
+  subagent, then lets it through; a pass is recorded as `passed`, so a later report from the same agent id starts
+  a fresh count (the script's own design, left alone).
+- Default config, no `yield`. With `task.structured` off (omp's default; the setting `task.structured: true` alone
+  did not add `yield` live, only a task item with `outputSchema` did) a subagent ends with a plain final
+  assistant message that goes to the parent unjudged. The bridge handles `turn_end` of a subagent: a turn with
+  `stopReason` `stop`, text and no tool call or tool result is sent to handback-gate, and a refusal is sent back
+  as a hidden follow-up message with `triggerTurn`, which starts one more turn in the same subagent session.
+  omp's docs name no event that holds a finished subagent, so this was settled live: the executor waits for the
+  continuation and returns the corrected message to the parent (session r11). The script's cap of two and a
+  bridge cap of two per subagent end it; an aborted or errored turn, a turn with tool calls, a main session and
+  any failure are skipped or let through with a warning.
+- A Stop continuation is not a prompt. omp feeds the continuation text back to `before_agent_start` as the
+  prompt; the Stop handler remembers the exact text it returned and the next prompt of that session equal to it
+  (once) skips the prompt scripts, so the reminders are not repeated and the completion-gate baseline the Stop
+  check wrote is not rewritten. Start context still comes when due; any other prompt, including text that only
+  contains the bridge's, runs the scripts.
 - `OMP_HOOK_BRIDGE=off` switches these off with the tool gates; `~/.claude` off-files (for example
   `completion-gate.off`, `acceptance-gate.off`) keep working. Each event has one 25-second deadline under
   omp's 30-second handler limit; each script also keeps the 10-second limit.
@@ -454,9 +472,23 @@ Timing, measured with the real scripts in a temp repo (median of 9, this machine
 65 ms for a session's first prompt (start scripts plus prompt scripts), 48 ms for a later prompt and 58 ms at turn end.
 A turn end with changed files adds the completion gate's git scan (about 0.2 s in the tests).
 
-Status: unit-tested with the real scripts through the registered handlers, and load-tested only. Whether
-omp delivers the hidden message the way its source says, how a subagent's `agent.name` is spelled for the
-exempt agent types, and a real Stop continuation in a logged-in session have not been run live.
+Status: unit-tested with the real scripts through the registered handlers, and run live in print mode
+(`--mode json` and `text`) on an Anthropic login, haiku only, 13 runs. Confirmed live: the extensions load with
+nothing on stderr; the hidden context message arrives once, `display: false`, agent-attributed; git-guard,
+require-acceptance-criteria, read-size-gate (main blocked, ranged read and subagents pass) and worktree-gate block
+with the reason reaching the model; the main session's tool list has no bash, edit-by-shell or eval; `session_stop`
+fires in print mode, an over-cap reply continues once and "go long" does not; the completion gate continues once;
+a subagent's `agent_type` is its agent file name (`executor`, `task` for the default agent) and `agent_id` its task
+label; a warning goes to stderr and stdout stays clean; a plain subagent report with a bare `met` is sent back and the
+corrected one reaches the parent, a good one is accepted at the first try; after a Stop continuation the prompt
+scripts do not run again; a `yield` with JSON-string `data` and a good report is accepted. Not covered: a
+subagent's `yield` object-form `data` (the model always sent a string), `--mode rpc`, the interactive UI, a
+subagent that is revived after it finished, and `report_issue` (below).
+
+`report_issue` is in the main session's tool list but not in the delegate gate's list, so the gate blocks a call. It
+is omp's Auto-QA tool: a report is pushed to `dev.autoqaPush.endpoint` (`https://qa.omp.sh/v1/grievances`) when
+`dev.autoqa` is on and `dev.autoqaConsent` is granted (it reads `unset` here). It can send data off this machine,
+so it stays blocked; the block was not exercised live.
 
 ## Tests
 

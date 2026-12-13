@@ -5,7 +5,7 @@
 // touches the real ~/.claude or ~/.cache.
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import test from "node:test"
@@ -55,15 +55,18 @@ function setup(deps = {}, { sid = newSid(), cwd = repo, agent = { kind: "main", 
   const handlers = {}
   const notes = []
   const calls = []
+  const sent = []
   const runEvent = deps.runEvent ?? ((o) => runChain(o))
-  makeExtension({ env: {}, scriptEnv: env, ...deps, runEvent: (o) => (calls.push(o), runEvent(o)) })({ on: (e, fn) => (handlers[e] = fn) })
+  makeExtension({ env: {}, scriptEnv: env, ...deps, runEvent: (o) => (calls.push(o), runEvent(o)) })({ on: (e, fn) => (handlers[e] = fn), sendMessage: (m, o) => sent.push({ m, o }) })
   const ctx = { cwd, hasUI: true, ui: { notify: (m, l) => notes.push({ m, l }) }, agent, sessionManager: { getSessionId: () => sid } }
   const prompt = (text) => handlers.before_agent_start({ type: "before_agent_start", reason: "prompt", prompt: text, systemPrompt: [] }, ctx)
   const assistant = (text, stopReason = "stop") => ({ role: "assistant", stopReason, content: [{ type: "thinking", thinking: "hidden" }, { type: "text", text }] })
   // omp's own session id for session_stop can differ from the session manager's (a provider session id).
   const stop = (text, { active = false, stopReason = "stop" } = {}) =>
     handlers.session_stop({ type: "session_stop", messages: [], turn_id: 0, last_assistant_message: assistant(text, stopReason), session_id: `provider-${sid}`, stop_hook_active: active, signal: new AbortController().signal }, ctx)
-  return { handlers, notes, calls, ctx, sid, prompt, stop }
+  // omp's turn_end for a session: the assistant message of the turn and the results of its tool calls.
+  const turnEnd = (message, toolResults = []) => handlers.turn_end({ type: "turn_end", message, toolResults }, ctx)
+  return { handlers, notes, calls, ctx, sid, prompt, stop, sent, turnEnd, assistant }
 }
 const long = "x".repeat(1200)
 const messageText = (r) => String(r?.message?.content ?? "")
@@ -369,5 +372,130 @@ test("an off-file in ~/.claude still switches a script off for omp", async () =>
     git(repo, "checkout", "-q", "--", "a.txt")
   } finally {
     rmSync(join(home, ".claude", "completion-gate.off"))
+  }
+})
+
+// --- 9. hand-back check when the subagent ends with a plain final message (omp's default: no yield) ---
+const goodReport = "Done.\n\nAcceptance check\n- tests pass : met : node --test foo, 14 passed\n\nContext docs: none in this repo"
+const bareReport = "Done.\n\nAcceptance check\n- tests pass : met\n\nContext docs: none in this repo"
+
+test("subagent turn_end with a final message: a bare met is sent back as a hidden follow-up turn, a good report is not", async () => {
+  const t = setup({}, { agent: { kind: "sub", id: "a-te-1", name: "executor" } })
+  await t.turnEnd(t.assistant(bareReport))
+  assert.equal(t.sent.length, 1)
+  assert.match(t.sent[0].m.content, /handback-gate\.sh/)
+  assert.match(t.sent[0].m.content, /no evidence/)
+  assert.equal(t.sent[0].m.display, false)
+  assert.equal(t.sent[0].m.attribution, "agent")
+  assert.equal(t.sent[0].o.triggerTurn, true)
+  assert.equal(t.sent[0].o.deliverAs, "followUp")
+  const payload = t.calls[0].steps[0].payloads[0]
+  assert.equal(payload.tool_input.message, bareReport)
+  assert.equal(payload.agent_id, `${t.sid}-a-te-1`)
+  await t.turnEnd(t.assistant(goodReport))
+  assert.equal(t.sent.length, 1, "the corrected report is accepted at once")
+  const ok = setup({}, { agent: { kind: "sub", id: "a-te-2", name: "executor" } })
+  await ok.turnEnd(ok.assistant(goodReport))
+  assert.equal(ok.sent.length, 0, "a good report is accepted at the first try")
+})
+
+test("subagent turn_end: never loops, and skips the main session, tool turns, errors and empty text", async () => {
+  const t = setup({}, { agent: { kind: "sub", id: "a-te-3", name: "executor" } })
+  for (let i = 0; i < 5; i++) await t.turnEnd(t.assistant("no section at all"))
+  assert.equal(t.sent.length, 2, "the script's cap of two send-backs, and the bridge's own cap, end it")
+  const quiet = setup({}, { agent: { kind: "sub", id: "a-te-4", name: "executor" } })
+  await quiet.turnEnd({ role: "assistant", stopReason: "toolUse", content: [{ type: "text", text: "no section" }, { type: "toolCall", name: "bash", id: "x", arguments: {} }] }, [{}])
+  await quiet.turnEnd(quiet.assistant("no section", "error"))
+  await quiet.turnEnd(quiet.assistant("no section", "aborted"))
+  await quiet.turnEnd(quiet.assistant("   "))
+  await quiet.turnEnd({ role: "assistant", stopReason: "stop", content: [{ type: "thinking", thinking: "x" }] })
+  await quiet.turnEnd({ role: "user", content: "x" })
+  await quiet.turnEnd(undefined)
+  assert.equal(quiet.sent.length, 0)
+  assert.equal(quiet.calls.length, 0)
+  const main = setup()
+  await main.turnEnd(main.assistant("no section"))
+  assert.equal(main.sent.length, 0)
+  assert.equal(main.calls.length, 0)
+})
+
+test("subagent turn_end: a crashing or missing script fails open with a warning; the bridge off does nothing", async () => {
+  const crash = setup({ claudeDir: fakeClaude({ "handback-gate.sh": "#!/usr/bin/env bash\nexit 1\n" }) }, { agent: { kind: "sub", id: "a-te-5", name: "executor" } })
+  await crash.turnEnd(crash.assistant("no section"))
+  assert.equal(crash.sent.length, 0)
+  const off = setup({ env: { OMP_HOOK_BRIDGE: "off" } }, { agent: { kind: "sub", id: "a-te-6", name: "executor" } })
+  await off.turnEnd(off.assistant("no section"))
+  assert.equal(off.sent.length, 0)
+  const boom = setup({ runEvent: () => { throw new Error("kaput") } }, { agent: { kind: "sub", id: "a-te-7", name: "executor" } })
+  await boom.turnEnd(boom.assistant("no section"))
+  assert.equal(boom.sent.length, 0)
+  assert.ok(boom.notes.some((x) => x.l === "warning" && /kaput/.test(x.m)))
+})
+
+// --- 10. yield with data as a JSON-encoded string (what omp 19.6.0 + Anthropic sends) ---
+test("hand-back check: a JSON-string data is read as the object it encodes", async () => {
+  const t = setup({}, { agent: { kind: "sub", id: "a-hand-6", name: "executor" } })
+  const call = (report) => t.handlers.tool_call({ toolName: "yield", input: { data: JSON.stringify({ report }) } }, t.ctx)
+  const bare = await call(bareReport)
+  assert.equal(bare?.block, true)
+  assert.match(bare.reason, /no evidence/, "the script saw real lines, not one escaped line")
+  assert.equal(await call(goodReport), undefined)
+  const arr = setup({}, { agent: { kind: "sub", id: "a-hand-7", name: "executor" } })
+  assert.equal(await arr.handlers.tool_call({ toolName: "yield", input: { data: JSON.stringify([goodReport]) } }, arr.ctx), undefined)
+  const raw = setup({}, { agent: { kind: "sub", id: "a-hand-8", name: "executor" } })
+  const r = await raw.handlers.tool_call({ toolName: "yield", input: { data: "{not json: Acceptance check" } }, raw.ctx)
+  assert.equal(r?.block, true, "text that does not parse stays the raw report")
+  assert.equal(raw.calls[0].steps[0].payloads[0].tool_input.message, "{not json: Acceptance check")
+})
+
+// --- 11. the bridge's own Stop continuation is not a new prompt ---
+test("a Stop continuation does not run the prompt scripts again or rewrite the completion-gate baseline", async () => {
+  const t = setup()
+  await t.prompt("do it")
+  const base = join(cache, "claude-hooks", `completion-gate-${t.sid}.base`)
+  await sleep(250)
+  writeFileSync(join(repo, "a.txt"), `a\n${t.sid}\n`)
+  try {
+    const r = await t.stop("All done. The change is complete and working.")
+    assert.equal(r?.continue, true)
+    // The Stop check leaves its own record of the turn; the continuation must not overwrite it.
+    const before = readFileSync(base, "utf8")
+    await sleep(30)
+    const ran = t.calls.length
+    // omp hands the continuation to before_agent_start as the prompt, exactly the text the bridge asked for.
+    assert.equal(await t.prompt(r.additionalContext), undefined, "no reminders for the bridge's own text")
+    assert.equal(t.calls.length, ran, "no script ran")
+    assert.equal(readFileSync(base, "utf8"), before, "the baseline of the turn survives the continuation")
+    // The marker is single use: the same text typed by a person later is a prompt.
+    await t.prompt(r.additionalContext)
+    assert.ok(t.calls.length > ran)
+    // Similar but different text never matches.
+    const t2 = setup()
+    await t2.prompt("do it")
+    await sleep(250)
+    writeFileSync(join(repo, "a.txt"), `a\n${t2.sid}\nmore\n`)
+    const r2 = await t2.stop("All done.")
+    const n2 = t2.calls.length
+    await t2.prompt(`${r2.additionalContext} please`)
+    assert.ok(t2.calls.length > n2, "a typed text that merely contains the bridge's text is a person's prompt")
+  } finally {
+    git(repo, "checkout", "-q", "--", "a.txt")
+  }
+})
+
+test("a continuation that arrives before the session's start context still gets it", async () => {
+  const t = setup()
+  await t.prompt("hello")
+  await sleep(10)
+  t.handlers.session_clear({}, t.ctx)
+  writeFileSync(join(repo, "a.txt"), `a\n${t.sid}\n`)
+  try {
+    const r = await t.stop("Done")
+    assert.equal(r?.continue, true)
+    const out = await t.prompt(r.additionalContext)
+    assert.match(messageText(out), /Context docs|context docs/i, "start context after a clear is still injected")
+    assert.doesNotMatch(messageText(out), /Reply length cap/, "but no prompt reminders")
+  } finally {
+    git(repo, "checkout", "-q", "--", "a.txt")
   }
 })

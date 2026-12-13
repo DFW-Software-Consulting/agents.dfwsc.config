@@ -10,6 +10,8 @@
 //                                         and the first after a clear
 //   SubagentStart                         a subagent's first before_agent_start
 //   SubagentStop / SubagentHandback       tool_call of the subagent's `yield`   the yield is refused, the subagent can fix its report
+//                                         turn_end of a subagent with a plain   a hidden follow-up turn carries the reason
+//                                         final message (no `yield`)
 //   PostToolUseFailure (mcp__brain__.*)   tool_result with isError       context for the model
 import { scriptsFor, type GateKind } from "./manifest.ts"
 import { buildEventPayload, type BridgeAgent } from "./payload.ts"
@@ -18,6 +20,11 @@ import type { BridgeResult, ChainOptions, ChainStep } from "./run.ts"
 // Below omp's 30 s limit on an extension handler, one deadline per event.
 export const EVENT_DEADLINE_MS = 25_000
 export const CONTEXT_TYPE = "claude-hook-context"
+
+// Send-backs the bridge allows a subagent for a plain final message. The script caps itself at two; this is the
+// bridge's own bound, so a script that always blocks (or a stale state file) can never keep a subagent looping.
+export const FINAL_MESSAGE_SEND_BACKS = 2
+export const HANDBACK_TYPE = "claude-hook-handback"
 
 export type LifecycleDeps = {
   off: boolean
@@ -58,7 +65,19 @@ export function messageText(content: unknown): string | undefined {
 // A yield's `data` is free-form (a string, or an object whose fields hold the report), so the report is the
 // string values in order.
 export function reportText(data: unknown, depth = 0): string {
-  if (typeof data === "string") return data
+  if (typeof data === "string") {
+    // omp 19.6.0 with Anthropic sends `data` as a JSON-encoded string of the object. Read as it stands, its newlines
+    // are escapes on one line and the script's line-anchored checks find no section, so a good report is sent back.
+    // Only text that parses to an object or array is unwrapped; anything else is the report as written.
+    const t = data.trim()
+    if (depth <= 4 && (t.startsWith("{") || t.startsWith("["))) {
+      try {
+        const parsed = JSON.parse(t)
+        if (parsed !== null && typeof parsed === "object") return reportText(parsed, depth + 1)
+      } catch {}
+    }
+    return data
+  }
   if (depth > 4) return ""
   const parts = Array.isArray(data) ? data : isRecord(data) ? Object.values(data) : []
   return parts.map((v) => reportText(v, depth + 1)).filter((t) => t.trim() !== "").join("\n")
@@ -69,6 +88,10 @@ export function makeLifecycle(deps: LifecycleDeps) {
   const started = new Set<string>()
   const cleared = new Set<string>()
   const startFailures = new Map<string, number>()
+  // The text of the Stop continuation the bridge asked for, per session, until omp hands it back as a prompt.
+  const ownContinuation = new Map<string, string>()
+  // Send-backs of a subagent's plain final message, per `<session>-<agent id>`.
+  const finalSendBacks = new Map<string, number>()
 
   // The session manager's id is the one every event shares. session_stop's own session_id can be a provider
   // session id, and the reply-cap approval written on the prompt is read at the end of the turn by id.
@@ -111,6 +134,7 @@ export function makeLifecycle(deps: LifecycleDeps) {
         return undefined
       }
       // `continue`, not `decision: "block"`: omp counts these continuations against its own cap, a block does not.
+      if (r.reason) ownContinuation.set(sessionId(ctx, event?.session_id), r.reason)
       return { continue: true, additionalContext: r.reason }
     } catch (error) {
       failed(ctx, "the end-of-turn check", error)
@@ -126,6 +150,14 @@ export function makeLifecycle(deps: LifecycleDeps) {
       const sid = sessionId(ctx)
       const t0 = Date.now()
       const parts: string[] = []
+      // omp feeds the bridge's own Stop continuation back as a prompt. In Claude a Stop continuation is not a
+      // UserPromptSubmit, so the prompt scripts skip it (the reminder would repeat and the completion-gate baseline of
+      // the turn would be rewritten). Only the exact text the Stop handler returned counts, once: a person's typed
+      // text that merely resembles it is a prompt, and any other prompt drops the marker.
+      const own = ownContinuation.get(sid)
+      ownContinuation.delete(sid)
+      const prompt = typeof event?.prompt === "string" ? event.prompt : ""
+      const isOwnContinuation = !sub && own !== undefined && prompt.trim() === own.trim()
       // Start context: marked as given only when its scripts ran without a warning, so a failure is retried on the
       // next prompt (up to START_ATTEMPTS times) instead of losing the context for the whole session.
       if (!started.has(sid)) {
@@ -144,8 +176,8 @@ export function makeLifecycle(deps: LifecycleDeps) {
         if (text) parts.push(text)
       }
       // UserPromptSubmit is the person's prompt; a subagent's task text is not one.
-      if (!sub) {
-        const payload = buildEventPayload({ event: "UserPromptSubmit", sessionId: sid, extra: { prompt: typeof event?.prompt === "string" ? event.prompt : "" } })
+      if (!sub && !isOwnContinuation) {
+        const payload = buildEventPayload({ event: "UserPromptSubmit", sessionId: sid, extra: { prompt } })
         const r = await run(ctx, stepsOf("prompt", payload), { plainContext: true, deadlineMs: Math.max(1, EVENT_DEADLINE_MS - (Date.now() - t0)) })
         report(ctx, r)
         if (r.additionalContext) parts.push(r.additionalContext)
@@ -187,8 +219,20 @@ export function makeLifecycle(deps: LifecycleDeps) {
     }
   }
 
-  // A subagent's final report is its `yield`: refusing it sends the subagent back to fix the report, which is
-  // what Claude's SubagentHandback check does. Only a terminal yield with report text is judged.
+  // Ask the hand-back script about a subagent's report. Returns the refusal reason, or undefined when it passes (or
+  // anything fails: advisory, so the warning is shown and the report goes through).
+  async function judgeReport(ctx: any, text: string): Promise<string | undefined> {
+    const agent = agentOf(ctx)
+    const sid = sessionId(ctx)
+    const payload = buildEventPayload({ event: "PreToolUse", sessionId: sid, agent: { ...agent, id: `${sid}-${agent?.id ?? "agent"}` }, extra: { tool_name: "SubagentHandback", tool_input: { message: text } } })
+    const r = await run(ctx, stepsOf("handback", payload))
+    report(ctx, r)
+    return r.block ? (r.reason ?? "[claude-hook-bridge] the hand-back check refused this report") : undefined
+  }
+
+  // A subagent's final report is its `yield` when the task has an output schema: refusing the call sends the
+  // subagent back to fix the report, which is what Claude's SubagentHandback check does. Only a terminal yield with
+  // report text is judged. (Without a schema omp gives the subagent no `yield`; onTurnEnd covers that case.)
   async function onYield(event: any, ctx: any): Promise<{ block: true; reason: string } | undefined> {
     if (deps.off || agentOf(ctx)?.kind !== "sub") return undefined
     try {
@@ -198,15 +242,40 @@ export function makeLifecycle(deps: LifecycleDeps) {
       if (input.type !== undefined && input.type !== null && typeof input.type !== "string") return undefined
       const text = reportText(input.data)
       if (!text.trim()) return undefined
-      const payload = buildEventPayload({ event: "PreToolUse", sessionId: sessionId(ctx), agent: { ...agentOf(ctx), id: `${sessionId(ctx)}-${agentOf(ctx)?.id ?? "agent"}` }, extra: { tool_name: "SubagentHandback", tool_input: { message: text } } })
-      const r = await run(ctx, stepsOf("handback", payload))
-      report(ctx, r)
-      return r.block ? { block: true, reason: r.reason ?? "[claude-hook-bridge] the hand-back check refused this report" } : undefined
+      const reason = await judgeReport(ctx, text)
+      return reason ? { block: true, reason } : undefined
     } catch (error) {
       failed(ctx, "the hand-back check", error)
       return undefined
     }
   }
 
-  return { onStop, onBeforeAgentStart, onClear, onToolResult, onYield }
+  // omp's default (task.structured off) gives a subagent no `yield`: it ends with a plain final assistant message
+  // that goes straight to the parent. The last point where the subagent can still be sent back is its `turn_end`: a
+  // hidden follow-up message with triggerTurn starts another turn in the same session. Only a finished turn is
+  // judged (stopReason "stop", text, no tool call), the script's own two-send-back limit and the bridge's cap bound
+  // it, and every failure lets the report through.
+  async function onTurnEnd(event: any, ctx: any, send?: (content: string) => void) {
+    if (deps.off || agentOf(ctx)?.kind !== "sub" || !send) return undefined
+    try {
+      const message = event?.message
+      if (!isRecord(message) || message.role !== "assistant" || message.stopReason !== "stop") return undefined
+      if (Array.isArray(message.content) && message.content.some((p) => isRecord(p) && p.type === "toolCall")) return undefined
+      if (Array.isArray(event?.toolResults) && event.toolResults.length > 0) return undefined
+      const text = messageText(message.content)
+      if (!text || !text.trim()) return undefined
+      const key = `${sessionId(ctx)}-${agentOf(ctx)?.id ?? "agent"}`
+      const used = finalSendBacks.get(key) ?? 0
+      if (used >= FINAL_MESSAGE_SEND_BACKS) return undefined
+      const reason = await judgeReport(ctx, text)
+      if (!reason) return undefined
+      finalSendBacks.set(key, used + 1)
+      send(reason)
+    } catch (error) {
+      failed(ctx, "the hand-back check", error)
+    }
+    return undefined
+  }
+
+  return { onStop, onBeforeAgentStart, onClear, onToolResult, onYield, onTurnEnd }
 }

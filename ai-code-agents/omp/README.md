@@ -159,11 +159,39 @@ The main session's model is `modelRoles.default` (or `omp --model <selector>` pe
 the `orchestrator` agent's own `model` line does not set it.
 
 `omp config set modelRoles.<role> <selector>` is the command form; setup's own
-`config.yml` does not carry model ids. Moving to the next model in the list when
+`config.yml` carries model ids only inside the `modelPresets` below, never in `modelRoles`. Moving to the next model in the list when
 ChatGPT is not logged in or unavailable at spawn is automatic. For a rate limit in
 the middle of a run, omp needs the `retry.fallbackChains` entries above, keyed by
 role, plus `retry.modelFallback` (default `true`) and `retry.rateLimitWalksChain: true`
 (default `false`; without it the failing model keeps retrying).
+
+## Model presets
+
+`config.yml` defines five presets under `modelPresets`: `claude-fable-ds-workers`,
+`claude-opus`, `claude-fable-max`, `codex-astra-ds-workers` and `codex-sol`. A preset
+is a named set of `modelRoles` plus a `defaultThinkingLevel`. Start one with
+`omp --preset <name>`; with no flag nothing from `modelPresets` is used.
+
+- Applying a preset replaces the whole role set: roles the preset does not name are
+  cleared, including any `sub-work`, `claude-work` and similar roles you set. The agent
+  files' `@sub-work, @claude-work` lines then find no role, so subagents fall back to the
+  session model (see "Model roles"). This includes the agents pinned to Claude
+  (`orchestrator`, `Plan` and `antipattern-sniffer`): under `codex-sol` and
+  `codex-astra-ds-workers` they run on the OpenAI session model.
+- Every preset defines the same 17 roles.
+- omp applies only `modelRoles` and `defaultThinkingLevel` from a preset. The
+  `advisorEnabled: true` key in `claude-fable-max` is kept but ignored; turn the advisor
+  on with `advisor.enabled`.
+
+Prerequisites: these presets use providers that `omp models` does not list on this
+machine: `claude-bridge`, `deepseek`, `dayvault`, `dayvault-image`, `web` and
+`gpu-media-speech`. Configure them first; the ids were not remapped. The two
+`*-ds-workers` presets send most roles to `deepseek/`; if deepseek is configured as a
+metered API, each run needs the owner's approval.
+
+`setup-agent-configs.sh` seeds `config.yml` only when `~/.omp/agent/config.yml` is
+absent. On a machine that already has one, copy the `modelPresets` block into it by
+hand.
 
 ## Orchestrator mode
 

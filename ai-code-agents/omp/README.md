@@ -175,7 +175,9 @@ is a named set of `modelRoles` plus a `defaultThinkingLevel`. Start one with
 - Applying a preset replaces the whole role set: roles the preset does not name are
   cleared, including any `sub-work`, `claude-work` and similar roles you set. The agent
   files' `@sub-work, @claude-work` lines then find no role, so subagents fall back to the
-  session model (see "Model roles").
+  session model (see "Model roles"). This includes the agents pinned to Claude
+  (`orchestrator`, `Plan` and `antipattern-sniffer`): under `codex-sol` and
+  `codex-astra-ds-workers` they run on the OpenAI session model.
 - Every preset defines the same 17 roles.
 - omp applies only `modelRoles` and `defaultThinkingLevel` from a preset. The
   `advisorEnabled: true` key in `claude-fable-max` is kept but ignored; turn the advisor

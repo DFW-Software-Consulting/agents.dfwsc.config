@@ -22,10 +22,10 @@
     }
   },
   "default_agent": "build",
-  "model": "claude-agent/sonnet",
+  "model": "claude-agent/opus",
   "agents": {
     "build": {
-      "model": "claude-agent/sonnet"
+      "model": "claude-agent/opus"
     },
     "plan": {
       "model": "claude-agent/opus"

@@ -64,7 +64,7 @@ for (const [server, ok] of portableMcpValues) {
 }
 if (globalConfig.providers?.openai?.settings?.apiKey !== "{env:OPENAI_API_KEY}") fail("OpenAI key must use an environment placeholder")
 if (globalConfig.default_agent !== "build") fail("Build must be the default")
-if (globalConfig.model !== "claude-agent/sonnet" || globalConfig.agents?.build?.model !== "claude-agent/sonnet") fail("The coordinator (Build) must run on claude-agent/sonnet")
+if (globalConfig.model !== "claude-agent/opus" || globalConfig.agents?.build?.model !== "claude-agent/opus") fail("The coordinator (Build) must run on claude-agent/opus")
 if (globalConfig.model.includes("#")) fail("Root model must not contain a variant")
 if (globalConfig.providers?.["claude-agent"]?.settings?.configDir !== "~/.claude-personal") fail("Preserve personal Claude account selection")
 

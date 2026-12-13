@@ -71,7 +71,7 @@ mkdir -p "$repo/ai-code-agents/omp"
 printf 'rules\n' > "$repo/ai-code-agents/omp/AGENTS.md"
 printf 'hard rules\n' > "$repo/ai-code-agents/omp/RULES.md"
 printf 'append\n' > "$repo/ai-code-agents/omp/APPEND_SYSTEM.md"
-printf 'skills:\n  enableAgentsUser: false\n' > "$repo/ai-code-agents/omp/config.yml"
+printf 'skills:\n  enableAgentsUser: false\ndisabledProviders:\n  - openrouter\n  - huggingface\nmodels:\n  noJudge: true\n' > "$repo/ai-code-agents/omp/config.yml"
 printf '{"mcpServers":{}}\n' > "$repo/ai-code-agents/omp/mcp.json"
 omp_home() { rm -rf "$HOME"; mkdir -p "$HOME"; }
 # Always run with a stub omp on PATH so no test reaches a real omp.
@@ -79,7 +79,13 @@ stub="$tmp/stubbin"; mkdir -p "$stub"
 cat > "$stub/omp" <<'STUB'
 #!/bin/sh
 echo "$*" >> "$OMP_LOG"
-[ "$1 $2" = "config get" ] && echo "${OMP_STUB_VALUE:-true}"
+if [ "$1 $2" = "config get" ]; then
+  case "$3" in
+    disabledProviders) echo "${OMP_STUB_PROVIDERS:-[]}" ;;
+    models.noJudge) echo "${OMP_STUB_NOJUDGE:-false}" ;;
+    *) echo "${OMP_STUB_VALUE:-true}" ;;
+  esac
+fi
 exit 0
 STUB
 chmod +x "$stub/omp"; export OMP_LOG="$tmp/omp.log"
@@ -139,7 +145,7 @@ grep -qx "config set skills.enableAgentsUser false" "$OMP_LOG" && cmp -s "$oa/co
   && ok "existing config without the setting: omp config set is called, file untouched by setup" || bad "omp existing config set"
 
 existing_cfg
-OMP_STUB_VALUE=false run_omp
+OMP_STUB_VALUE=false OMP_STUB_NOJUDGE=true OMP_STUB_PROVIDERS='["huggingface","openrouter"]' run_omp
 ! grep -q "config set" "$OMP_LOG" && grep -q "config get skills.enableAgentsUser" "$OMP_LOG" && cmp -s "$oa/config.yml" "$tmp/cfg.orig" && [ "$rc" -eq 0 ] \
   && ok "setting already false: no set call" || bad "omp already false"
 
@@ -164,6 +170,44 @@ TEST_PATH="$tmp/failbin:$PATH" run_omp
   && ok "failing omp config set: command printed, file untouched, exit 0" || bad "omp set failure fallback"
 
 bash "$repo/setup-agent-configs.sh" help 2>&1 | grep -q omp && ok "usage lists omp" || bad "omp usage"
+
+
+# metered providers: seed carries the settings; an existing config gets them through omp
+seed="$root/ai-code-agents/omp/config.yml"
+grep -q 'openrouter' "$seed" && grep -q 'huggingface' "$seed" && grep -q 'noJudge: true' "$seed" && grep -q 'enableAgentsUser: false' "$seed" \
+  && ok "seed lists the disabled providers and noJudge" || bad "omp seed settings"
+
+existing_cfg
+run_omp
+grep -qxF 'config set disabledProviders ["openrouter","huggingface"]' "$OMP_LOG" && grep -qx "config set models.noJudge true" "$OMP_LOG" \
+  && [ "$rc" -eq 0 ] && cmp -s "$oa/config.yml" "$tmp/cfg.orig" \
+  && ok "existing config with empty provider list: both providers and noJudge set through omp" || bad "omp empty provider list"
+
+existing_cfg
+OMP_STUB_PROVIDERS='["mycorp"]' run_omp
+grep -qxF 'config set disabledProviders ["mycorp","openrouter","huggingface"]' "$OMP_LOG" && [ "$rc" -eq 0 ] \
+  && ok "existing provider entry is kept and the missing ids are appended" || bad "omp provider merge"
+
+existing_cfg
+OMP_STUB_PROVIDERS='["huggingface","mycorp"]' run_omp
+grep -qxF 'config set disabledProviders ["huggingface","mycorp","openrouter"]' "$OMP_LOG" \
+  && ok "only the missing provider id is added" || bad "omp partial provider merge"
+
+existing_cfg
+OMP_STUB_PROVIDERS='not json at all' run_omp
+! grep -q "config set disabledProviders" "$OMP_LOG" && [ "$rc" -eq 0 ] \
+  && printf '%s' "$out" | grep -qF "omp config set disabledProviders" \
+  && ok "unparsable provider value: nothing written, command printed" || bad "omp unparsable providers"
+
+existing_cfg
+OMP_STUB_VALUE=false OMP_STUB_NOJUDGE=true OMP_STUB_PROVIDERS='["openrouter","huggingface","mycorp"]' run_omp
+! grep -q "config set" "$OMP_LOG" && [ "$rc" -eq 0 ] \
+  && ok "settings already in place: repeat run changes nothing" || bad "omp provider repeat"
+
+existing_cfg
+TEST_PATH="$tmp/nobin:/usr/bin:/bin" run_omp
+printf '%s' "$out" | grep -qF 'omp config set disabledProviders ["openrouter","huggingface"]' && printf '%s' "$out" | grep -qF "omp config set models.noJudge true" \
+  && [ ! -s "$OMP_LOG" ] && ok "no omp on PATH: provider and noJudge commands printed" || bad "omp missing: provider commands"
 
 echo; echo "passed: $pass  failed: $fail"
 [ "$fail" -eq 0 ]

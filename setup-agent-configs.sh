@@ -149,21 +149,64 @@ seed_file_once() {
   printf 'Seeded %s from %s (a copy; omp owns it from now on)\n' "$target_path" "$source"
 }
 
-# An existing config.yml is never edited here. Make the one setting we need take
+# An existing config.yml is never edited here. Make the settings we need take
 # effect through omp's own settings command, or print the command to run.
 ensure_omp_skill_setting() {
-  local key="skills.enableAgentsUser" current
+  ensure_omp_setting skills.enableAgentsUser false \
+    'Run this so Codex skills in ~/.agents/skills do not load twice'
+}
+
+# Set one scalar key through omp unless it already reads back as the wanted value.
+ensure_omp_setting() {
+  local key="$1" want="$2" why="$3" current
   if command -v omp >/dev/null 2>&1; then
     current="$(omp config get "$key" 2>/dev/null | tr -d '[:space:]')" || current=""
-    if [ "$current" = false ]; then
+    if [ "$current" = "$want" ]; then
       return 0
     fi
-    if omp config set "$key" false >/dev/null 2>&1; then
-      printf 'Set %s = false through omp\n' "$key"
+    if omp config set "$key" "$want" >/dev/null 2>&1; then
+      printf 'Set %s = %s through omp\n' "$key" "$want"
       return 0
     fi
   fi
-  printf 'Run this so Codex skills in ~/.agents/skills do not load twice: omp config set %s false\n' "$key"
+  printf '%s: omp config set %s %s\n' "$why" "$key" "$want"
+}
+
+# omp finds OPENROUTER_API_KEY and HF_TOKEN in the shell and would use those
+# metered providers. Keep both disabled, and keep every entry already listed.
+ensure_omp_provider_settings() {
+  local key=disabledProviders wanted='["openrouter","huggingface"]' current merged
+  local why='Run this so omp cannot fall back to metered providers'
+  if command -v omp >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+    current="$(omp config get "$key" 2>/dev/null)" || current=""
+    # Prints the full list to write, or nothing when both ids are present.
+    # Exit 1 means the value is not a JSON list of strings.
+    if merged="$(printf '%s' "$current" | python3 -I -c '
+import json, sys
+try:
+    cur = json.loads(sys.stdin.read() or "[]")
+except ValueError:
+    sys.exit(1)
+if not isinstance(cur, list) or not all(isinstance(x, str) for x in cur):
+    sys.exit(1)
+out = cur + [p for p in ("openrouter", "huggingface") if p not in cur]
+if out != cur:
+    print(json.dumps(out, separators=(",", ":")))
+' 2>/dev/null)"; then
+      if [ -z "$merged" ]; then
+        :
+      elif omp config set "$key" "$merged" >/dev/null 2>&1; then
+        printf 'Set %s = %s through omp\n' "$key" "$merged"
+      else
+        printf '%s: omp config set %s %s\n' "$why" "$key" "$merged"
+      fi
+    else
+      printf 'Could not read the current %s; add openrouter and huggingface to it yourself: omp config set %s %s\n' "$key" "$key" "$wanted"
+    fi
+  else
+    printf '%s: omp config set %s %s\n' "$why" "$key" "$wanted"
+  fi
+  ensure_omp_setting models.noJudge true 'Run this so judge calls stay on the session model provider'
 }
 
 link_omp() {
@@ -178,6 +221,7 @@ link_omp() {
   if [ -e "$agent_dir/config.yml" ] || [ -L "$agent_dir/config.yml" ]; then
     seed_file_once "$omp_src/config.yml" "$agent_dir/config.yml"
     ensure_omp_skill_setting
+    ensure_omp_provider_settings
   else
     seed_file_once "$omp_src/config.yml" "$agent_dir/config.yml"
   fi

@@ -36,14 +36,30 @@ omp rewrites `~/.omp/agent/config.yml` whenever a setting changes (the settings 
 behind your back. Setup copies each file only when it does not exist and leaves an
 existing one alone, printing a note when it differs from the repo. To pick up later
 repo changes to `mcp.json`, diff `~/.omp/agent/mcp.json` against `ai-code-agents/omp/mcp.json`
-and merge by hand (or add the server with `/mcp add`). The one setting it carries is `skills.enableAgentsUser: false`:
-`~/.agents/skills` holds the Codex copy of the same skill names, and without this
-omp lists the overlap as extra, namespaced skills (68 instead of 51 in a check).
+and merge by hand (or add the server with `/mcp add`). The seed carries three settings.
+
+- `skills.enableAgentsUser: false`: `~/.agents/skills` holds the Codex copy of the same
+  skill names, and without this omp lists the overlap as extra, namespaced skills
+  (68 instead of 51 in a check).
+- `disabledProviders: [openrouter, huggingface]`: omp picks up `OPENROUTER_API_KEY` and
+  `HF_TOKEN` from the shell and lists those providers as usable, so it could reach
+  metered models on its own. Disabling them keeps it off those providers.
+- `models.noJudge: true`: omp's default `judge` role chain includes Jev models on
+  typesafe, opencode-go and openrouter. With this set, judge calls stay on the
+  session model's provider.
+
+Metered or Jev calls need the owner's approval for each run, so these two settings
+are part of setup, not optional tuning.
 
 When a `config.yml` already exists (omp writes one on first run), setup never edits
-the file. It asks omp: if `omp` is on PATH and `omp config get skills.enableAgentsUser`
-is not `false`, it runs `omp config set skills.enableAgentsUser false`, which changes
-only that key. Without `omp` on PATH it prints that command for you to run.
+the file. It asks omp, one key at a time. If `omp` is on PATH and
+`omp config get skills.enableAgentsUser` or `models.noJudge` does not read back the
+wanted value, it runs `omp config set` for that key. For `disabledProviders` it reads
+the current list and adds only the missing ids, keeping every other entry (for
+example `["mycorp"]` becomes `["mycorp","openrouter","huggingface"]`). If the value
+cannot be parsed as a list of strings, or `python3` is missing, it writes nothing and
+prints the command. Without `omp` on PATH it prints the commands for you to run. A
+second run changes nothing.
 
 ## Environment variables for MCP
 
@@ -109,6 +125,12 @@ omp tries in turn (ChatGPT first, then Claude):
 | `@claude-deep` (Claude only) | Plan, orchestrator |
 
 `orchestrator` is pinned to Claude together with `Plan` and `antipattern-sniffer`.
+
+Before pointing any role at `anthropic/`, decide the billing question: Anthropic's
+public pages do not state how usage through a third-party tool on a Claude
+subscription login is billed, or whether it is permitted for an individual. Roles are
+aliases, so the `claude-*` roles and `default` can point at `openai-codex/` models
+with no change to the agent files.
 
 Until you define the roles, an unset role falls through to the session model, so
 every agent runs on whatever model you started omp with. Nothing fails.

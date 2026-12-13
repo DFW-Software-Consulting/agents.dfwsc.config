@@ -16,7 +16,7 @@ Central home for coding-agent configuration, engineering standards and workflow 
 
 ## ai-code-agents/
 - `claude/` : Claude Code config: `CLAUDE.md`, `settings.json`, `agents/`, `commands/`, `skills/`, `hooks/`, `local-hooks/`, `personal-hooks/`, `claude_desktop_config.json`.
-- `opencode/` : `global.opencode.json` (sole model assignment source), `AGENTS.md` (global workflow), `cli.json` (terminal preferences), integration-only `opencode.json`, `agents/`, `commands/`, `skills/`, `plugins/`, `tools/`. Built-in Build is default and runs as a delegation-mode coordinator on `claude-agent/sonnet` (the `delegate-gate` plugin blocks its file writes; the `model-router` plugin picks subagent models by family from `plugins/model-router/routes.json`); built-in Plan remains. Project-required DFWSC review/verification still applies.
+- `opencode/` : `global.opencode.json` (sole model assignment source), `AGENTS.md` (global workflow), `cli.json` (terminal preferences), integration-only `opencode.json`, `agents/`, `commands/`, `skills/`, `plugins/`, `tools/`. Built-in Build is default and runs as a delegation-mode coordinator on `claude-agent/opus` (the `delegate-gate` plugin blocks its file writes; the `model-router` plugin picks subagent models by family from `plugins/model-router/routes.json`); built-in Plan remains. Project-required DFWSC review/verification still applies.
 - `codex/` : `AGENTS.md`, `config.toml`, `agents/`, `commands/`, `prompts/`, `skills/`.
 - `gemini/` : `GEMINI.md`, `agents/`, `commands/`, `skills/`.
 - `cline/` : `README.md`, `commands/`, `skills/`.

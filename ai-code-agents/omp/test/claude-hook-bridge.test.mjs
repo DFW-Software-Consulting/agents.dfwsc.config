@@ -134,10 +134,16 @@ test("real scripts also gate subagents", async () => {
   assert.equal(r.block, true)
 })
 
-test("recovery: one missing script allows the call and reports a warning", async () => {
+test("one missing script blocks the call and names the script and the recovery switch", async () => {
   const scripts = [SCRIPTS[0], { file: "gone.sh", dir: "local-hooks", interpreter: "bash" }]
   const r = await run("git status", { scripts })
-  assert.equal(r.block, false)
-  assert.ok(r.warnings.length > 0)
-  assert.match(r.warnings.join("\n"), /gone\.sh/)
+  assert.equal(r.block, true)
+  assert.match(r.reason, /gone\.sh/)
+  assert.match(r.reason, /OMP_HOOK_BRIDGE=off/)
+})
+
+test("a script that cannot be spawned blocks and names the script", () => {
+  const r = parseHookResult({ stdout: "", stderr: "", exitCode: null, spawnError: "spawn EAGAIN" })
+  assert.equal(r.block, true)
+  assert.match(r.reason, /EAGAIN/)
 })

@@ -139,6 +139,16 @@ run_omp
   && printf '%s' "$out" | grep -q "Refusing to replace existing non-symlink path: $oa/skills" \
   && ok "omp refuses a real skills directory" || bad "omp real skills dir"
 
+# a refused folder must not leave the gate and bridge unlinked
+for refused in skills commands agents; do
+  omp_home; mkdir -p "$oa/$refused"; printf 'mine\n' > "$oa/$refused/own.md"
+  run_omp
+  [ "$rc" -ne 0 ] && [ -L "$oa/extensions" ] && [ "$oa/extensions" -ef "$osrc/omp/extensions" ] \
+    && [ ! -L "$oa/$refused" ] && [ "$(cat "$oa/$refused/own.md")" = mine ] \
+    && printf '%s' "$out" | grep -q "Refusing to replace existing non-symlink path: $oa/$refused" \
+    && ok "omp refuses a real $refused directory but still links extensions" || bad "omp extensions after refused $refused"
+done
+
 # existing omp config.yml: set only skills.enableAgentsUser, through omp itself
 existing_cfg() { omp_home; mkdir -p "$oa"; printf 'theme:\n  dark: titanium\n' > "$oa/config.yml"; cp "$oa/config.yml" "$tmp/cfg.orig"; : > "$OMP_LOG"; }
 

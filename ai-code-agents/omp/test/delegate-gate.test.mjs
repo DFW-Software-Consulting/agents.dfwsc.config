@@ -318,3 +318,33 @@ test("a write or edit input of an unrecognised shape is blocked", () => {
     assert.equal(gate({ tool, input }).block, true, `${tool} ${JSON.stringify(input)}`)
   }
 })
+
+// A subagent guard that matches the target path, not any text that mentions the file name.
+test("a subagent may edit files whose content mentions the off file; only the target counts", () => {
+  const sub = (tool, input) => gate({ agentKind: "sub", tool, input })
+  for (const [tool, input] of [
+    ["write", { path: "/repo/README.md", content: "see delegate-gate.off for the switch" }],
+    ["edit", { path: "/repo/decide.ts", old_string: "delegate-gate.off", new_string: "delegate-gate.off2" }],
+    ["edit", { input: "@@:open /repo/README.md\n@@:find delegate-gate.off\n@@:rep x" }],
+    ["edit", { input: "*** Begin Patch\n*** Update File: /repo/a.md\n+delegate-gate.off\n*** End Patch" }],
+    ["ast_edit", { ops: [{ pat: "delegate-gate.off", out: "x" }], paths: ["/repo/src/**/*.ts"] }],
+  ]) assert.equal(sub(tool, input).block, false, `${tool} ${JSON.stringify(input)}`)
+})
+
+test("a subagent is blocked when any file-tool target is the off file, however it is named", () => {
+  const sub = (tool, input) => gate({ agentKind: "sub", tool, input })
+  for (const [tool, input] of [
+    ["write", { path: "/home/someone/.omp/agent/sub/../delegate-gate.off", content: "" }],
+    ["edit", { path: OFF, old_string: "a", new_string: "b" }],
+    ["edit", { paths: ["/repo/a", OFF], old_string: "a", new_string: "b" }],
+    ["edit", { path: "/repo/a", edits: [{ op: "move", rename: OFF }] }],
+    ["edit", { input: `*** Begin Patch\n*** Update File: /repo/a\n*** Move to: ${OFF}\n*** End Patch` }],
+    ["edit", { input: `[/repo/a#AB12]\nMV ${OFF}` }],
+    ["ast_edit", { ops: [{ pat: "a", out: "b" }], paths: [OFF] }],
+    ["ast_edit", { ops: [{ pat: "a", out: "b" }], paths: ["/home/someone/.omp/agent/delegate-gate.o*"] }],
+    ["ast_edit", { ops: [{ pat: "a", out: "b" }], paths: ["/home/someone/.omp/agent/*"] }],
+    // target not determinable: whole-input match stays
+    ["edit", { input: `free text about ${OFF}` }],
+    ["write", { path: 5, content: "", extra: OFF }],
+  ]) assert.equal(sub(tool, input).block, true, `${tool} ${JSON.stringify(input)}`)
+})

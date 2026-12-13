@@ -13,6 +13,8 @@ maintain:
 ./setup-agent-configs.sh omp
 ```
 
+Setup configures only the default agent directory, `~/.omp/agent`. In omp v19.6.0 (`docs/extension-loading.md`), `omp --profile <name>` loads extensions from `~/.omp/profiles/<name>/agent/extensions`, and `PI_CODING_AGENT_DIR` moves the agent directory only for the default profile. A named profile or a relocated agent directory therefore runs without the delegate gate and the hook bridge (and without these rules and settings); it needs its own copy of this setup.
+
 The target is not part of `all`. Existing customized `AGENTS.md`, `RULES.md` and `APPEND_SYSTEM.md` files are refused, not overwritten; move them aside and rerun.
 
 ## What gets linked into `~/.omp/agent/`
@@ -25,7 +27,7 @@ The target is not part of `all`. Existing customized `AGENTS.md`, `RULES.md` and
 | `mcp.json` | `omp/mcp.json` | Copied once (below). MCP servers mirrored from OpenCode. URLs and secrets are `${VAR}` references, never literals. |
 | `skills` | `claude/skills` | The same skill folders Claude Code uses (no copies). |
 | `commands` | `claude/commands` | Same markdown format. Commands in a subfolder (`ce/`) are not loaded; omp's native scan is not recursive. |
-| `agents`, `extensions` | `omp/agents`, `omp/extensions` | Linked only when the source folder exists. |
+| `agents`, `extensions` | `omp/agents`, `omp/extensions` | Linked only when the source folder exists. `extensions` (the delegate gate and hook bridge) is linked first, so a refused `skills`, `commands` or `agents` folder of your own still leaves the gates installed; the refusal still fails the run. |
 | `config.yml` | `omp/config.yml` | Copied once, never replaced (below). |
 
 ## config.yml and mcp.json are copies
@@ -191,10 +193,15 @@ The extension sets the active tool list at session start and at every turn start
 and also blocks in a `tool_call` handler as a backstop. If the gate fails internally
 the main agent's call is blocked.
 
-Subagents keep all their tools. As a guard against drift, a subagent `write`,
-`edit`, `ast_edit`, `bash`, `eval` or `tts` call whose input contains
-`delegate-gate.off` is blocked. A subagent with a shell can still get around that
-text match (quote-splitting, variables, globs), so it is a guard, not a guarantee.
+Subagents keep all their tools. As a guard against drift, a subagent `bash`, `eval` or
+`tts` call whose input contains `delegate-gate.off` is blocked. For `write`, `edit` and
+`ast_edit` only the target paths count (`path`, `paths`, `edits[].rename`, the paths in
+patch-style edit text including moves, and a glob that would match the name), so
+editing a file that merely mentions `delegate-gate.off`, such as this README or the
+gate's own source, is allowed. When a file tool's input has a shape the gate cannot read,
+the whole input is searched as before. The main agent's rule is unchanged: it cannot name
+the file in any call. A subagent with a shell can still get around the text match
+(quote-splitting, variables, globs), so it is a guard, not a guarantee.
 
 Off switches, for use only when the owner asks: a regular file
 `~/.omp/agent/delegate-gate.off` (or under `PI_CODING_AGENT_DIR`), valid for 12
@@ -225,14 +232,15 @@ scripts under `claude/local-hooks` and `claude/hooks`; needs `bash`, `python3`,
 How a result maps: a `deny` is a block with the script's reason; exit code 2 blocks
 with its stderr; the old top-level `decision: "block"` counts as deny; an `ask`
 also blocks, because omp cannot ask, with a note that you must run or approve the
-command yourself. Extra context a script returns is passed on. One missing script, a
-crash, an exit code other than 0 or 2, unparsable output, or a timeout (10 seconds,
+command yourself. Extra context a script returns is passed on. A script that
+starts and then crashes, exits with a code other than 0 or 2, prints unparsable output, or
+times out (10 seconds,
 which kills the script's whole process group) allows the call with a warning, as
 Claude Code does. A script that prints more than 1,000,000 bytes on stdout or on
 stderr is killed and treated the same way (allowed with a warning).
 
-A broken install blocks instead: if none of the bridged scripts can be found, the
-scripts folder is missing, the working directory does not exist, the session working
+A broken install blocks instead: if any bridged script cannot be found or cannot be
+started (a spawn error), the scripts folder is missing, the working directory does not exist, the session working
 directory is not a non-empty string, a bash call has no non-empty string
 `command`, or `bash`, `jq` or `python3` cannot be found on the PATH the scripts get (several
 scripts exit 0 without `jq` or `python3`, which would allow everything), the shell command is blocked and the reason names the problem (and

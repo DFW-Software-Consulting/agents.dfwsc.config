@@ -5,7 +5,8 @@ export type HookDecision = { block: boolean; reason?: string; additionalContext?
 const ASK_SUFFIX = " (omp cannot ask: the user must run or approve this command themselves.)"
 
 export function parseHookResult(raw: RawResult): HookDecision {
-  if (raw.spawnError) return { block: false, warning: `could not run (${raw.spawnError}); call allowed` }
+  // The script never started: an environment or install fault, not a verdict, so the gate is not applied. Fail closed.
+  if (raw.spawnError) return { block: true, reason: `could not be started (${raw.spawnError}), so this command was not checked and is blocked. Repair the install, or the user can restart omp with OMP_HOOK_BRIDGE=off to disable the bridge.` }
   if (raw.truncated) return { block: false, warning: "output exceeded the byte cap (per stream); call allowed" }
   if (raw.timedOut) return { block: false, warning: "timed out; call allowed" }
   if (raw.exitCode === 2) {

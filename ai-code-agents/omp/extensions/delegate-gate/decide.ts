@@ -117,6 +117,78 @@ function namesOffFile(input: unknown): boolean {
   }
 }
 
+const FILE_TOOLS = new Set(["write", "edit", "ast_edit"])
+
+// The target paths a file tool call names (tools/write.md, edit.md, ast-edit.md: `path`, `paths`,
+// `edits[].rename`, and the paths inside the text edit modes), or undefined when the input has a
+// shape the gate cannot read, in which case the caller falls back to matching the whole input.
+function fileToolTargets(tool: string, input: unknown): string[] | undefined {
+  if (!isRecord(input)) return undefined
+  const targets: string[] = []
+  const strings = (v: unknown): boolean => Array.isArray(v) && v.every((x) => typeof x === "string") && (targets.push(...(v as string[])), true)
+  if (tool === "write") {
+    if (!onlyKeys(input, ["path", "content"]) || typeof input.path !== "string") return undefined
+    targets.push(input.path)
+  } else if (tool === "ast_edit") {
+    if (!onlyKeys(input, ["ops", "paths"]) || !strings(input.paths)) return undefined
+  } else {
+    if (!onlyKeys(input, ["path", "paths", "old_string", "new_string", "replace_all", "edits", "input"])) return undefined
+    if (input.path !== undefined) {
+      if (typeof input.path !== "string") return undefined
+      targets.push(input.path)
+    }
+    if (input.paths !== undefined && !strings(input.paths)) return undefined
+    if (input.edits !== undefined) {
+      if (!Array.isArray(input.edits)) return undefined
+      for (const e of input.edits) {
+        if (!isRecord(e)) return undefined
+        if (e.rename !== undefined) {
+          if (typeof e.rename !== "string") return undefined
+          targets.push(e.rename)
+        }
+      }
+    }
+    if (input.input !== undefined) {
+      if (typeof input.input !== "string") return undefined
+      const found = textTargets(input.input)
+      if (!found) return undefined
+      targets.push(...found)
+    }
+  }
+  return targets.length ? targets : undefined
+}
+
+// Whether one target can be the off file: its last segment is the name, or a glob that matches it.
+function targetIsOffFile(target: string): boolean {
+  const segment = target.trim().replace(/\/+$/, "").split("/").pop() ?? ""
+  for (const name of [segment, segment.split(/[:#]/)[0]]) {
+    if (name === OFF_FILE) return true
+    if (/[*?[{]/.test(name)) {
+      try {
+        const re = name
+          .replace(/[.+^$()|\\]/g, "\\$&")
+          .replace(/\*+/g, "[^/]*")
+          .replace(/\?/g, "[^/]")
+          .replace(/\{([^}]*)\}/g, (_m, a: string) => `(${a.split(",").join("|")})`)
+        if (new RegExp(`^${re}$`).test(OFF_FILE)) return true
+      } catch {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+// Subagent guard: for the file tools only the target paths count, so editing a file that merely
+// mentions the off file is fine. Where the targets cannot be read, the whole input is searched.
+function subagentNamesOffFile(tool: string, input: unknown): boolean {
+  if (FILE_TOOLS.has(tool)) {
+    const targets = fileToolTargets(tool, input)
+    if (targets) return targets.some(targetIsOffFile)
+  }
+  return namesOffFile(input)
+}
+
 export type AgentKind = "main" | "sub" | undefined | string
 
 // restricted: the main agent runs on the allow-list. off: the state of the off switches.
@@ -138,7 +210,7 @@ export function decideGate(args: {
   const { tool, input, agentKind } = args
   if (agentKind === "sub") {
     // Defence in depth against drift: a subagent may not name the off file. A text match is not a guarantee.
-    if (OFF_GUARD_TOOLS.has(tool) && namesOffFile(input)) {
+    if (OFF_GUARD_TOOLS.has(tool) && subagentNamesOffFile(tool, input)) {
       return { block: true, reason: `Delegation gate: ${OFF_FILE} is the owner's switch and may not be created, changed or removed by an agent (off file). The owner turns the gate off by hand from their own terminal.` }
     }
     return { block: false }

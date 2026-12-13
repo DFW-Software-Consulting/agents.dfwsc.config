@@ -141,7 +141,8 @@ export async function runBridge(opts: BridgeOptions): Promise<BridgeResult> {
     }
     const perScript = opts.timeoutMs ?? TIMEOUT_MS
     if (!existsSync(path)) {
-      decision = { block: false, warning: `script not found at ${path}; call allowed` }
+      // A missing script means a broken install; allowing would silently switch that gate off.
+      decision = { block: true, reason: `the script was not found at ${path}, so this command was not checked and is blocked. Repair the install, or the user can restart omp with OMP_HOOK_BRIDGE=off to disable the bridge.` }
     } else {
       const raw = await runScript(script.interpreter, path, payload, env, cwd, Math.min(perScript, remaining), opts.maxOutputBytes)
       if (raw.timedOut && remaining < perScript) {

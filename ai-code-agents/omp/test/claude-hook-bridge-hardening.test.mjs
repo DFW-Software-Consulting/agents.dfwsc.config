@@ -61,12 +61,21 @@ test("a folder that does not exist blocks too", async () => {
   assert.equal(r.block, true)
 })
 
-test("one missing script among present ones still allows with a warning", async () => {
+test("one missing script among present ones blocks and names it", async () => {
   const real = defaultClaudeDir({})
   const scripts = [...one("git-guard.sh"), ...one("not-there.sh")]
   const r = await runBridge({ ...base, claudeDir: real, scripts })
-  assert.equal(r.block, false)
-  assert.match(r.warnings.join("\n"), /not-there\.sh/)
+  assert.equal(r.block, true)
+  assert.match(r.reason, /not-there\.sh/)
+  assert.match(r.reason, /OMP_HOOK_BRIDGE=off/)
+})
+
+test("an interpreter that cannot be spawned blocks naming the script and the switch", async () => {
+  const root = fakeClaude("ok.sh", "exit 0\n")
+  const r = await runBridge({ ...base, claudeDir: root, scripts: [{ file: "ok.sh", dir: "local-hooks", interpreter: "no-such-interpreter" }] })
+  assert.equal(r.block, true)
+  assert.match(r.reason, /ok\.sh/)
+  assert.match(r.reason, /OMP_HOOK_BRIDGE=off/)
 })
 
 // 3. cwd

@@ -225,17 +225,23 @@ link_omp() {
   else
     seed_file_once "$omp_src/config.yml" "$agent_dir/config.yml"
   fi
+  # extensions first: it holds the delegate gate and the hook bridge, and a refused skills, commands
+  # or agents folder (a real directory of the user's) aborts the rest of setup under set -e.
+  link_omp_dir "$omp_src/extensions" "$agent_dir/extensions"
   # Same skill and command files Claude Code uses; omp never reads ~/.claude.
   link_path "$repo_root/ai-code-agents/claude/skills" "$agent_dir/skills"
   link_path "$repo_root/ai-code-agents/claude/commands" "$agent_dir/commands"
-  # Filled in by a separate change; skip rather than leave a dangling link.
-  for name in agents extensions; do
-    if [ -d "$omp_src/$name" ]; then
-      link_path "$omp_src/$name" "$agent_dir/$name"
-    else
-      printf 'No %s yet; skipped %s/%s\n' "$omp_src/$name" "$agent_dir" "$name"
-    fi
-  done
+  link_omp_dir "$omp_src/agents" "$agent_dir/agents"
+}
+
+# Filled in by a separate change; skip rather than leave a dangling link.
+link_omp_dir() {
+  local source="$1" target_path="$2"
+  if [ -d "$source" ]; then
+    link_path "$source" "$target_path"
+  else
+    printf 'No %s yet; skipped %s\n' "$source" "$target_path"
+  fi
 }
 
 link_codex() {

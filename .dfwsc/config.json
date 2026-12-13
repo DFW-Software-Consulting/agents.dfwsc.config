@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "verification": {
+    "commands": [
+      "bash ai-code-agents/claude/local-hooks/tests/run-tests.sh",
+      "node --test ai-code-agents/opencode/test/*.test.mjs",
+      "node --test ai-code-agents/omp/test/*.test.mjs",
+      "python3 -m unittest tests/opencode_wiring_test.py"
+    ]
+  },
+  "review": {
+    "highRiskPaths": [
+      "**/auth/**",
+      "**/billing/**",
+      "**/payments/**",
+      "**/migrations/**"
+    ]
+  },
+  "safety": {
+    "requireVerificationBeforePush": false,
+    "secrets": {
+      "enabled": true
+    },
+    "pr": {
+      "enabled": true
+    },
+    "completion": {
+      "enabled": true,
+      "hosts": [
+        "claude"
+      ]
+    }
+  }
+}

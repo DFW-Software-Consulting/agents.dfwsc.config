@@ -1,0 +1,14 @@
+# Seeded once into ~/.omp/agent/config.yml by setup-agent-configs.sh omp.
+# omp rewrites that file, so it is a copy and edits here do not propagate.
+skills:
+  # ~/.agents/skills already holds the Codex copy of the same skill names; the
+  # linked Claude skills folder is the single source for omp.
+  enableAgentsUser: false
+# omp picks up OPENROUTER_API_KEY and HF_TOKEN from the shell and would use those
+# metered providers; its default judge role also lists Jev models there. Keep both
+# off and limit judge calls to the session model's provider.
+disabledProviders:
+  - openrouter
+  - huggingface
+models:
+  noJudge: true

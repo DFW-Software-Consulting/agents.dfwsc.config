@@ -1,0 +1,45 @@
+{
+  "$schema": "https://raw.githubusercontent.com/can1357/oh-my-pi/main/packages/coding-agent/src/config/mcp-schema.json",
+  "mcpServers": {
+    "read-ai": { "type": "http", "url": "https://api.read.ai/mcp" },
+    "calcom": { "type": "http", "url": "https://mcp.cal.com/mcp" },
+    "vercel": { "type": "http", "url": "https://mcp.vercel.com" },
+    "cloudflare": { "type": "http", "url": "https://mcp.cloudflare.com/mcp" },
+    "brain": { "type": "http", "url": "${BRAIN_MCP_URL}", "timeout": 90000 },
+    "nextcloud": {
+      "type": "stdio",
+      "command": "uvx",
+      "args": ["--with", "importlib-metadata", "nextcloud-mcp-server", "run", "--transport", "stdio"],
+      "env": {
+        "NEXTCLOUD_HOST": "${NEXTCLOUD_URL}",
+        "NEXTCLOUD_USERNAME": "${NEXTCLOUD_USER}",
+        "NEXTCLOUD_PASSWORD": "${NEXTCLOUD_PASSWORD}"
+      }
+    },
+    "stripe": {
+      "type": "stdio",
+      "command": "sh",
+      "args": ["-c", ". \"$HOME/.secrets\"; exec npx -y @stripe/mcp"]
+    },
+    "coolify": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["@masonator/coolify-mcp@latest"],
+      "env": {
+        "COOLIFY_BASE_URL": "${COOLIFY_URL}",
+        "COOLIFY_ACCESS_TOKEN": "${COOLIFY_TOKEN}"
+      }
+    },
+    "supabase": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "@supabase/mcp-server-supabase@latest", "--read-only", "--project-ref=${SUPABASE_MCP_PROJECT_REF}"],
+      "env": { "SUPABASE_ACCESS_TOKEN": "${SUPABASE_ACCESS_TOKEN}" }
+    },
+    "playwright": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "@playwright/mcp@latest"]
+    }
+  }
+}

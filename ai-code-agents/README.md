@@ -9,6 +9,7 @@ This directory contains DFWSC configuration and setup material for the AI coding
 | Cline setup (VS Code) | [`cline/README.md`](cline/README.md) |
 | OpenCode config files | [`opencode/`](opencode/) |
 | OpenCode subagents | [`opencode/agents/`](opencode/agents/) |
+| omp config files | [`omp/README.md`](omp/README.md) |
 | Claude config files | [`claude/`](claude/) |
 | Codex config files | [`codex/`](codex/) |
 | Gemini config files | [`gemini/`](gemini/) |
@@ -21,6 +22,7 @@ This directory contains DFWSC configuration and setup material for the AI coding
 |------|------------|------------------------|
 | **Cline** | VS Code extension with local vLLM | `cline/` |
 | **OpenCode** | Terminal AI assistant | `opencode/` |
+| **omp** | Terminal AI agent (oh-my-pi) | `omp/` |
 | **Claude Code** | Terminal AI agent | `claude/` |
 | **Codex** | Terminal, IDE, and app coding agent | `codex/` |
 | **Gemini CLI** | Terminal AI agent (Google) | `gemini/` |
@@ -37,6 +39,7 @@ Clone this repo, then run the setup script from the repo root to symlink local t
 # Or set up one piece at a time
 ./setup-agent-configs.sh claude
 ./setup-agent-configs.sh opencode
+./setup-agent-configs.sh omp
 ./setup-agent-configs.sh codex
 ./setup-agent-configs.sh gemini
 ./setup-agent-configs.sh hermes
@@ -100,6 +103,7 @@ Step-by-step instructions...
 |------|-------------|
 | Claude Code | `.claude/skills/<name>/SKILL.md` |
 | OpenCode | `.opencode/skills/<name>/SKILL.md` |
+| omp | `~/.omp/agent/skills` linked to `claude/skills/` (see [`omp/README.md`](omp/README.md)) |
 | Gemini CLI | shared `~/.agents/skills/<name>/SKILL.md` (this repo does not duplicate skills into `~/.gemini`) |
 | Hermes | `skills.external_dirs` entry pointing at `hermes/skills/` (category folders, read in place) |
 | Codex CLI | `.agents/skills/<name>/SKILL.md` |
@@ -153,6 +157,7 @@ ai-code-agents/
 ├── [codex/](codex/)          # Codex config, agents, prompts, and skills
 ├── [gemini/](gemini/)        # Gemini CLI config and assets
 ├── [hermes/](hermes/)        # Hermes skills and setup notes
+├── [omp/](omp/)              # omp (oh-my-pi) rules, config and MCP servers
 ├── [opencode/](opencode/)    # OpenCode configuration files
 └── [skills/](skills/)        # Skill authoring and portability reference
 ```

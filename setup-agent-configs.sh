@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-  printf 'Usage: %s [claude|claude-personal|opencode|codex|gemini|hermes|all]\n' "${0##*/}"
+  printf 'Usage: %s [claude|claude-personal|opencode|omp|codex|gemini|hermes|all]\n' "${0##*/}"
 }
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -134,6 +134,116 @@ link_opencode() {
   fi
 }
 
+# omp (oh-my-pi) rewrites ~/.omp/agent/config.yml and mcp.json when settings or
+# MCP servers change, even through a link, so a repo file would be edited behind
+# our back. Seed such a file once from the repo and never replace it.
+seed_file_once() {
+  local source="$1" target_path="$2"
+  if [ -e "$target_path" ] || [ -L "$target_path" ]; then
+    if ! cmp -s "$source" "$target_path"; then
+      printf 'Left existing %s as is (omp edits it); compare with %s if needed.\n' "$target_path" "$source"
+    fi
+    return 0
+  fi
+  cp "$source" "$target_path"
+  printf 'Seeded %s from %s (a copy; omp owns it from now on)\n' "$target_path" "$source"
+}
+
+# An existing config.yml is never edited here. Make the settings we need take
+# effect through omp's own settings command, or print the command to run.
+ensure_omp_skill_setting() {
+  ensure_omp_setting skills.enableAgentsUser false \
+    'Run this so Codex skills in ~/.agents/skills do not load twice'
+}
+
+# Set one scalar key through omp unless it already reads back as the wanted value.
+ensure_omp_setting() {
+  local key="$1" want="$2" why="$3" current
+  if command -v omp >/dev/null 2>&1; then
+    current="$(omp config get "$key" 2>/dev/null | tr -d '[:space:]')" || current=""
+    if [ "$current" = "$want" ]; then
+      return 0
+    fi
+    if omp config set "$key" "$want" >/dev/null 2>&1; then
+      printf 'Set %s = %s through omp\n' "$key" "$want"
+      return 0
+    fi
+  fi
+  printf '%s: omp config set %s %s\n' "$why" "$key" "$want"
+}
+
+# omp finds OPENROUTER_API_KEY and HF_TOKEN in the shell and would use those
+# metered providers. Keep both disabled, and keep every entry already listed.
+ensure_omp_provider_settings() {
+  local key=disabledProviders wanted='["openrouter","huggingface"]' current merged
+  local why='Run this so omp cannot fall back to metered providers'
+  if command -v omp >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+    current="$(omp config get "$key" 2>/dev/null)" || current=""
+    # Prints the full list to write, or nothing when both ids are present.
+    # Exit 1 means the value is not a JSON list of strings.
+    if merged="$(printf '%s' "$current" | python3 -I -c '
+import json, sys
+try:
+    cur = json.loads(sys.stdin.read())
+except ValueError:
+    sys.exit(1)
+if not isinstance(cur, list) or not all(isinstance(x, str) for x in cur):
+    sys.exit(1)
+out = cur + [p for p in ("openrouter", "huggingface") if p not in cur]
+if out != cur:
+    print(json.dumps(out, separators=(",", ":")))
+' 2>/dev/null)"; then
+      if [ -z "$merged" ]; then
+        :
+      elif omp config set "$key" "$merged" >/dev/null 2>&1; then
+        printf 'Set %s = %s through omp\n' "$key" "$merged"
+      else
+        printf '%s: omp config set %s %s\n' "$why" "$key" "$merged"
+      fi
+    else
+      printf 'Could not read the current %s; add openrouter and huggingface to it yourself: omp config set %s %s\n' "$key" "$key" "$wanted"
+    fi
+  else
+    printf '%s: omp config set %s %s\n' "$why" "$key" "$wanted"
+  fi
+  ensure_omp_setting models.noJudge true 'Run this so judge calls stay on the session model provider'
+}
+
+link_omp() {
+  local agent_dir="$HOME/.omp/agent" omp_src="$repo_root/ai-code-agents/omp" name
+  mkdir -p "$agent_dir"
+
+  link_managed_file "$omp_src/AGENTS.md" "$agent_dir/AGENTS.md"
+  link_managed_file "$omp_src/RULES.md" "$agent_dir/RULES.md"
+  link_managed_file "$omp_src/APPEND_SYSTEM.md" "$agent_dir/APPEND_SYSTEM.md"
+  # omp writes mcp.json itself (/mcp add, enable, disable), so it is a seeded copy.
+  seed_file_once "$omp_src/mcp.json" "$agent_dir/mcp.json"
+  if [ -e "$agent_dir/config.yml" ] || [ -L "$agent_dir/config.yml" ]; then
+    seed_file_once "$omp_src/config.yml" "$agent_dir/config.yml"
+    ensure_omp_skill_setting
+    ensure_omp_provider_settings
+  else
+    seed_file_once "$omp_src/config.yml" "$agent_dir/config.yml"
+  fi
+  # extensions first: it holds the delegate gate and the hook bridge, and a refused skills, commands
+  # or agents folder (a real directory of the user's) aborts the rest of setup under set -e.
+  link_omp_dir "$omp_src/extensions" "$agent_dir/extensions"
+  # Same skill and command files Claude Code uses; omp never reads ~/.claude.
+  link_path "$repo_root/ai-code-agents/claude/skills" "$agent_dir/skills"
+  link_path "$repo_root/ai-code-agents/claude/commands" "$agent_dir/commands"
+  link_omp_dir "$omp_src/agents" "$agent_dir/agents"
+}
+
+# Filled in by a separate change; skip rather than leave a dangling link.
+link_omp_dir() {
+  local source="$1" target_path="$2"
+  if [ -d "$source" ]; then
+    link_path "$source" "$target_path"
+  else
+    printf 'No %s yet; skipped %s\n' "$source" "$target_path"
+  fi
+}
+
 link_codex() {
   mkdir -p "$HOME/.codex" "$HOME/.agents"
 
@@ -200,6 +310,9 @@ case "$target" in
   opencode)
     link_opencode
     ;;
+  omp)
+    link_omp
+    ;;
   codex)
     link_codex
     ;;
@@ -234,4 +347,6 @@ if [ "$target" = hermes ] && [ "$hermes_skipped" -eq 1 ]; then
 else
   printf 'Set up %s from %s\n' "$target" "$repo_root"
 fi
-printf 'OpenCode watches linked configuration; use /reload if needed. Reload your shell after shell wiring changes. Restart other tools as required.\n'
+if [ "$target" != omp ]; then
+  printf 'OpenCode watches linked configuration; use /reload if needed. Reload your shell after shell wiring changes. Restart other tools as required.\n'
+fi

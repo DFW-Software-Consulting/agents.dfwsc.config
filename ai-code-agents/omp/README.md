@@ -1,0 +1,281 @@
+# omp (oh-my-pi)
+
+Config for the `omp` coding agent. omp reads its user config from `~/.omp/agent/`
+and never reads `~/.claude`, `~/.codex` or `~/.config/opencode`, so setup links the
+same rules, skills, commands and MCP servers into its own folder.
+
+## Install and set up
+
+Install omp separately (it lands in `~/.local/bin/omp`), then from the checkout you
+maintain:
+
+```sh
+./setup-agent-configs.sh omp
+```
+
+Setup configures only the default agent directory, `~/.omp/agent`. In omp v19.6.0 (`docs/extension-loading.md`), `omp --profile <name>` loads extensions from `~/.omp/profiles/<name>/agent/extensions`, and `PI_CODING_AGENT_DIR` moves the agent directory only for the default profile. A named profile or a relocated agent directory therefore runs without the delegate gate and the hook bridge (and without these rules and settings); it needs its own copy of this setup.
+
+The target is not part of `all`. Existing customized `AGENTS.md`, `RULES.md` and `APPEND_SYSTEM.md` files are refused, not overwritten; move them aside and rerun.
+
+## What gets linked into `~/.omp/agent/`
+
+| Target | Source | Notes |
+|--------|--------|-------|
+| `AGENTS.md` | `omp/AGENTS.md` | Imports `~/.claude/CLAUDE.md` with an `@` import, plus a short Claude-to-omp adapter. |
+| `RULES.md` | `omp/RULES.md` | Hard rules. omp drops every `AGENTS.md` for subagents but keeps `RULES.md`, so shared rules live here. |
+| `APPEND_SYSTEM.md` | `omp/APPEND_SYSTEM.md` | Makes the main session the orchestrator (see Orchestrator mode); omp loads it for the main session only. |
+| `mcp.json` | `omp/mcp.json` | Copied once (below). MCP servers mirrored from OpenCode. URLs and secrets are `${VAR}` references, never literals. |
+| `skills` | `claude/skills` | The same skill folders Claude Code uses (no copies). |
+| `commands` | `claude/commands` | Same markdown format. Commands in a subfolder (`ce/`) are not loaded; omp's native scan is not recursive. |
+| `agents`, `extensions` | `omp/agents`, `omp/extensions` | Linked only when the source folder exists. `extensions` (the delegate gate and hook bridge) is linked first, so a refused `skills`, `commands` or `agents` folder of your own still leaves the gates installed; the refusal still fails the run. |
+| `config.yml` | `omp/config.yml` | Copied once, never replaced (below). |
+
+## config.yml and mcp.json are copies
+
+omp rewrites `~/.omp/agent/config.yml` whenever a setting changes (the settings UI,
+`omp config set`), and writes `mcp.json` on `/mcp add`, `/mcp enable`, `/mcp disable` and
+`/mcp reauth` (mcp-config.md in omp's docs), including through a symlink, so a link would edit this repo
+behind your back. Setup copies each file only when it does not exist and leaves an
+existing one alone, printing a note when it differs from the repo. To pick up later
+repo changes to `mcp.json`, diff `~/.omp/agent/mcp.json` against `ai-code-agents/omp/mcp.json`
+and merge by hand (or add the server with `/mcp add`). The seed carries three settings.
+
+- `skills.enableAgentsUser: false`: `~/.agents/skills` holds the Codex copy of the same
+  skill names, and without this omp lists the overlap as extra, namespaced skills
+  (68 instead of 51 in a check).
+- `disabledProviders: [openrouter, huggingface]`: omp picks up `OPENROUTER_API_KEY` and
+  `HF_TOKEN` from the shell and lists those providers as usable, so it could reach
+  metered models on its own. Disabling them keeps it off those providers.
+- `models.noJudge: true`: omp's default `judge` role chain includes Jev models on
+  typesafe, opencode-go and openrouter. With this set, judge calls stay on the
+  session model's provider.
+
+Metered or Jev calls need the owner's approval for each run, so these two settings
+are part of setup, not optional tuning.
+
+When a `config.yml` already exists (omp writes one on first run), setup never edits
+the file. It asks omp, one key at a time. If `omp` is on PATH and
+`omp config get skills.enableAgentsUser` or `models.noJudge` does not read back the
+wanted value, it runs `omp config set` for that key. For `disabledProviders` it reads
+the current list and adds only the missing ids, keeping every other entry (for
+example `["mycorp"]` becomes `["mycorp","openrouter","huggingface"]`). If the value
+cannot be parsed as a list of strings, or `python3` is missing, it writes nothing and
+prints the command. Without `omp` on PATH it prints the commands for you to run. A
+second run changes nothing.
+
+## Environment variables for MCP
+
+omp expands `${VAR}` in MCP `url`, `args` and `env` when it discovers `mcp.json`; an
+unset variable stays as literal text. Set these in your shell or secrets file:
+`BRAIN_MCP_URL`, `NEXTCLOUD_URL`, `NEXTCLOUD_USER`, `NEXTCLOUD_PASSWORD`,
+`COOLIFY_URL`, `COOLIFY_TOKEN`, `SUPABASE_MCP_PROJECT_REF`, `SUPABASE_ACCESS_TOKEN`.
+The `stripe` server sources `$HOME/.secrets`. Remote servers that use OAuth are
+authorized with `/mcp reauth <name>` inside omp.
+
+Not mirrored: OpenCode's `github` and `brain-local` servers (they run wrapper
+scripts that are not in this repo), the disabled `supabase-oauth` entry, and the
+Playwright profile and output directories.
+
+## Verify without a model call
+
+Use a throwaway home so the real `~/.omp` stays untouched:
+
+```sh
+export HOME="$(mktemp -d)"; ./setup-agent-configs.sh omp
+omp render-system        # rules imported, skills listed
+omp skill list --json    # each skill name once
+```
+
+`omp render-system` shows the imported rules after the `# omp global instructions`
+heading. omp creates its own databases under `~/.omp/agent` the first time it runs.
+
+## Agents
+
+`omp/agents/` holds 18 agents converted from `claude/agents/` (Explore, Plan,
+antipattern-sniffer, backend-architect, check, codebase-analyzer, codebase-locator,
+context-synthesis, database-optimizer, deployment-engineer, devops-troubleshooter,
+executor, frontend-developer, general-purpose, git-workflow, orchestrator,
+performance-engineer, test-automator). Setup links the folder to
+`~/.omp/agent/agents`. omp does not read `~/.claude/agents` (different schema).
+
+Tool names map one to one: `Read` to `read`, `Glob` to `glob`, `Grep` to `grep`,
+`Write` to `write`, `Edit` to `edit`, `Bash` to `bash`, `Task` to `task`. Each agent
+keeps the tool set its Claude file had. Claude `effort` became `thinking-level`, and
+Claude `skills:` became `autoloadSkills`. `general-purpose` declares no tools.
+
+- MCP: `mcp: none` is set on every agent except `git-workflow` (`brain` and
+  `supabase`, which must match the server names in `mcp.json`) and `general-purpose`
+  (no `mcp` line, so it inherits every server). omp's `tools` list does not govern
+  MCP tools, which is why `mcp` is set explicitly.
+- Delegation depth: omp's `task.maxRecursionDepth` defaults to 1, so a subagent
+  cannot spawn another. `orchestrator` is the persona of the main session (see
+  Orchestrator mode); spawned as a subagent it cannot delegate further because it has
+  no `task` tool.
+- `git-workflow` still names a script under `~/.claude/skills`, which omp does not
+  read; make that skill reachable some other way before relying on it.
+
+## Model roles
+
+Agent files name roles only, never a provider or model id, in an ordered list that
+omp tries in turn (ChatGPT first, then Claude):
+
+| `model:` line | Agents |
+|---------------|--------|
+| `@sub-small, @claude-small` | Explore, check, codebase-locator |
+| `@sub-work, @claude-work` | backend-architect, codebase-analyzer, context-synthesis, database-optimizer, deployment-engineer, devops-troubleshooter, executor, frontend-developer, general-purpose, git-workflow, performance-engineer, test-automator |
+| `@claude-work` (Claude only) | antipattern-sniffer |
+| `@claude-deep` (Claude only) | Plan, orchestrator |
+
+`orchestrator` is pinned to Claude together with `Plan` and `antipattern-sniffer`.
+
+Before pointing any role at `anthropic/`, decide the billing question: Anthropic's
+public pages do not state how usage through a third-party tool on a Claude
+subscription login is billed, or whether it is permitted for an individual. Roles are
+aliases, so the `claude-*` roles and `default` can point at `openai-codex/` models
+with no change to the agent files.
+
+Until you define the roles, an unset role falls through to the session model, so
+every agent runs on whatever model you started omp with. Nothing fails.
+
+After `/login` for both providers, list the ids your account really has
+(`omp models openai-codex`, `omp models anthropic`) and put the ones you choose
+into `~/.omp/agent/config.yml` (the ids below are placeholders for you to fill in):
+
+```yaml
+modelRoles:
+  default: anthropic/<coordinator-model>
+  sub-small: openai-codex/<small-model>
+  sub-work: openai-codex/<work-model>
+  claude-small: anthropic/<small-model>
+  claude-work: anthropic/<work-model>
+  claude-deep: anthropic/<deep-model>:high
+retry:
+  fallbackChains:
+    sub-small: [<same selector as claude-small>]
+    sub-work: [<same selector as claude-work>]
+```
+
+The main session's model is `modelRoles.default` (or `omp --model <selector>` per run);
+the `orchestrator` agent's own `model` line does not set it.
+
+`omp config set modelRoles.<role> <selector>` is the command form; setup's own
+`config.yml` does not carry model ids. Moving to the next model in the list when
+ChatGPT is not logged in or unavailable at spawn is automatic. For a rate limit in
+the middle of a run, omp needs the `retry.fallbackChains` entries above, keyed by
+role, plus `retry.modelFallback` (default `true`) and `retry.rateLimitWalksChain: true`
+(default `false`; without it the failing model keeps retrying).
+
+## Orchestrator mode
+
+The main omp session is always the orchestrator. `omp/APPEND_SYSTEM.md` (omp loads
+it for the main session only) imports `agents/orchestrator.md` and tells the model
+to ignore that file's `tools` and `model` lines. `omp/extensions/delegate-gate/`
+enforces it with a deny-by-default tool list for the main agent (it checks
+`ctx.agent.kind`; a missing value counts as main).
+
+Main agent tools: `read`, `glob`, `grep`, `task`, `wait`, `todo`, `ask`, `recall`,
+`reflect`, `retain`, `context_notes` and `new_context` (list from `decide.ts`).
+`read` is limited to plain file paths and omp's internal schemes (`skill`, `local`,
+`agent`, `history`, `help`, `omp`, `proc`, `memory`, `rule`, `attachment`); web URLs
+(`http`, `https`, `www.`) and every other scheme (`file`, `ssh`, `cfg`, `pr`, `mr`,
+`issue`, `mcp`) are blocked. `write` and `edit` stay available only for plan mode:
+every target in the call must be a `local://` path made of plain name segments
+(letters, digits, dot, underscore, hyphen, not starting with a dot, single slashes,
+at most 200 characters). An input shape the gate does not recognise is blocked on
+purpose (fail closed), so a legitimate plan edit carrying an unexpected field would
+be refused; that has not been tried in a live session. Everything else is blocked, including
+`bash`, `eval`, MCP tools and tools the gate does not know. A blocked call returns a
+reason pointing at the `task` tool. Because the main agent has no shell, all shell
+work, including quick read-only checks, goes to a subagent. Skills and slash
+commands that ask the model to run a command now mean delegating that command.
+
+The extension sets the active tool list at session start and at every turn start,
+and also blocks in a `tool_call` handler as a backstop. If the gate fails internally
+the main agent's call is blocked.
+
+Subagents keep all their tools. As a guard against drift, a subagent `bash`, `eval` or
+`tts` call whose input contains `delegate-gate.off` is blocked. For `write`, `edit` and
+`ast_edit` only the target paths count (`path`, `paths`, `edits[].rename`, the paths in
+patch-style edit text including moves, and a glob that would match the name), so
+editing a file that merely mentions `delegate-gate.off`, such as this README or the
+gate's own source, is allowed. When a file tool's input has a shape the gate cannot read,
+the whole input is searched as before. The main agent's rule is unchanged: it cannot name
+the file in any call. A subagent with a shell can still get around the text match
+(quote-splitting, variables, globs), so it is a guard, not a guarantee.
+
+Off switches, for use only when the owner asks: a regular file
+`~/.omp/agent/delegate-gate.off` (or under `PI_CODING_AGENT_DIR`), valid for 12
+hours from its modification time (a file dated more than a minute ahead is ignored),
+or the environment variable `OMP_DELEGATE_GATE=off`. A change to the file takes
+effect at the next turn; the environment variable is read at start. While the gate
+is off the main agent's original tool list is restored. The main agent cannot name
+the off file in a file or shell tool call even while the gate is off; you create it
+by hand in your own terminal.
+
+Status: unit-tested and load-tested only. The tests cover the decision logic, and
+omp started under a scratch home loaded the extension without an error. That the
+model's tool list really shrinks and that blocks fire in a logged-in session has not
+been run live.
+
+## Hook bridge
+
+`omp/extensions/claude-hook-bridge/` runs the Claude hook scripts on omp's `bash`
+tool calls. In orchestrator mode only subagents have a shell, so this is where it matters. On each shell command, for the main agent and for subagents, it sends
+the script a Claude-style PreToolUse payload (command, the session's working directory, session id, plus the
+agent id and name for a subagent) and runs these scripts in this order, the first
+block winning and later scripts not running: `git-guard.sh` (git guard),
+`commit-gate.sh`, `pr-gate.sh`, `checks-gate.sh`, `public-repo-text-gate.sh`
+(public-text gate), `worktree-gate.sh` and `no-agent-mention.py`. They are the
+scripts under `claude/local-hooks` and `claude/hooks`; needs `bash`, `python3`,
+`jq` and `git` on PATH.
+
+How a result maps: a `deny` is a block with the script's reason; exit code 2 blocks
+with its stderr; the old top-level `decision: "block"` counts as deny; an `ask`
+also blocks, because omp cannot ask, with a note that you must run or approve the
+command yourself. Extra context a script returns is passed on. A script that
+starts and then crashes, exits with a code other than 0 or 2, prints unparsable output, or
+times out (10 seconds,
+which kills the script's whole process group) allows the call with a warning, as
+Claude Code does. A script that prints more than 1,000,000 bytes on stdout or on
+stderr is killed and treated the same way (allowed with a warning).
+
+A broken install blocks instead: if any bridged script cannot be found or cannot be
+started (a spawn error), the scripts folder is missing, the working directory does not exist, the session working
+directory is not a non-empty string, a bash call has no non-empty string
+`command`, or `bash`, `jq` or `python3` cannot be found on the PATH the scripts get (several
+scripts exit 0 without `jq` or `python3`, which would allow everything), the shell command is blocked and the reason names the problem (and
+`OMP_HOOK_BRIDGE_CLAUDE_DIR`, which overrides where the scripts are looked up). A
+failure inside the bridge's own code also blocks the call, because shell work happens
+in subagents and failing open would silently switch every git gate off.
+
+The whole chain shares one 25-second deadline, below omp's own 30-second limit on a
+tool-call handler (`extensionHandlers.toolCallTimeoutMs`), after which omp blocks with
+"Extension timed out" and leaves the scripts running. When the deadline is reached the
+running script's process group is killed, no later script starts, and the command is
+blocked with a reason naming the script. The 10-second per-script timeout above still
+applies below that, so a script that times out on its own is allowed with a warning.
+
+Recovery switch: start omp with `OMP_HOOK_BRIDGE=off` in its environment. It is read
+once when omp starts, shows a notice the first time a shell command runs (also given
+to the model's context), and there is deliberately no off file, so an agent cannot
+turn it on.
+
+The scripts keep reading their config and off-files under `~/.claude`, so one
+off-file (for example `~/.claude/git-guard.off`) switches that gate off for both
+Claude Code and omp. The bridge's own recovery switch is the environment variable above.
+
+Not covered in omp: file tools (`read`, `write`, `edit`; the delegate gate limits the main agent's), MCP tools, the `eval`
+tool, and end-of-turn checks (the reply cap, the completion line, hand-back
+checks). The read-size, shared-database and merge gates and the per-call model
+requirement are also not bridged. Follow those rules by hand.
+
+Status: unit-tested and load-tested only. A live block in a logged-in omp session
+has not been run.
+
+## Tests
+
+From the repo root (Node with TypeScript type stripping, Node 24 here):
+
+```sh
+node --test ai-code-agents/omp/test/*.test.mjs
+```

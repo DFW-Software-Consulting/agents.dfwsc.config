@@ -46,14 +46,18 @@ const onlyKeys = (v: Record<string, unknown>, keys: string[]) => Object.keys(v).
 // gate can parse.
 export function textTargets(text: string): string[] | undefined {
   const first = text.split("\n").find((l) => l.trim() !== "")
-  if (first === undefined || !/^(\[[^\]\n]+#[^\]\n]*\]|@@:open[ \t]|\*\*\* Begin Patch|# \S)/.test(first.trimStart())) return undefined
+  // omp reads `# +path` with any run of spaces (edit/magic-sections.ts) and an untagged `[path]` header
+  // (tools/hashline-header-path.ts), so both open a text edit.
+  if (first === undefined || !/^(\[[^\]\n]+\][ \t]*$|@@:open[ \t]|\*\*\* Begin Patch|# +\S)/.test(first.trimStart())) return undefined
   const paths: string[] = []
   for (const m of text.matchAll(/^[ \t]*\[([^\]\n]+?)#[^\]\n]*\][ \t]*$/gm)) paths.push(m[1])
+  // Untagged headers count only when the text opens with one: afterwards a bare `[x]` line is body text.
+  if (paths.length === 0 && /^\[[^\]\n]+\][ \t]*$/.test(first.trim())) for (const m of text.matchAll(/^\[([^\]\n]+)\][ \t]*$/gm)) paths.push(m[1])
   for (const m of text.matchAll(/^@@:open[ \t]+(.+?)[ \t]*$/gm)) paths.push(unquote(m[1]))
   for (const m of text.matchAll(/^\*\*\* (?:Add|Update|Delete) File:[ \t]*(.+?)[ \t]*$/gm)) paths.push(unquote(m[1]))
   for (const m of text.matchAll(/^\*\*\* Move to:[ \t]*(.+?)[ \t]*$/gm)) paths.push(unquote(m[1]))
   for (const m of text.matchAll(/^MV[ \t]+(.+?)[ \t]*$/gm)) paths.push(unquote(m[1]))
-  if (/^\s*# \S/.test(text)) for (const m of text.matchAll(/^# (\S.*?)[ \t]*$/gm)) paths.push(unquote(m[1]))
+  if (/^\s*# +\S/.test(text)) for (const m of text.matchAll(/^# +(\S.*?)[ \t]*$/gm)) paths.push(unquote(m[1]))
   return paths
 }
 

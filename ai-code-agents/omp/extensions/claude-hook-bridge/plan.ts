@@ -2,8 +2,8 @@
 // says which scripts judge it. Pure apart from reading file metadata for `read`. A call of a gated
 // kind whose arguments cannot be judged is blocked; a tool no gate covers is skipped.
 // Argument names come from omp://tools/<tool>.md and the omp source (see README, "Hook bridge").
-import { statSync } from "node:fs"
-import { resolve } from "node:path"
+import { existsSync, statSync } from "node:fs"
+import { dirname, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { textTargets } from "../delegate-gate/decide.ts"
 import { SCRIPTS, type GateKind } from "./manifest.ts"
@@ -35,6 +35,8 @@ export function gatedKinds(toolName: unknown): GateKind[] {
   if (toolName === "bash") return ["bash"]
   if (FILE_TOOLS.has(toolName)) return ["file-write"]
   if (toolName === "read") return ["read"]
+  // The lsp tool writes files for rename, rename_file and code actions applied (lsp/tool.ts); planLsp tells which.
+  if (toolName === "lsp") return ["file-write"]
   if (toolName === "task") return ["task"]
   if (!toolName.startsWith("mcp__")) return []
   const kinds: GateKind[] = []
@@ -111,11 +113,99 @@ function fileTargets(tool: string, input: unknown): string[] | undefined {
   return out.length ? out : undefined
 }
 
+// omp splits one path argument of `read` and of the search tools (ast_edit) on `;`, `,` or whitespace when no
+// file has the literal name, and expands braces (tools/path-utils.ts splitDelimitedPathEntry). The bridge cannot
+// know which split omp settles on, so it judges every part of every split. A literal that exists is one path.
+function braceExpand(s: string): string[] {
+  const open = s.indexOf("{")
+  if (open < 0) return [s]
+  let depth = 0
+  let close = -1
+  const commas: number[] = []
+  for (let i = open; i < s.length; i++) {
+    if (s[i] === "{") depth++
+    else if (s[i] === "}" && --depth === 0) {
+      close = i
+      break
+    } else if (s[i] === "," && depth === 1) commas.push(i)
+  }
+  if (close < 0 || commas.length === 0) return braceExpand(s.slice(open + 1)).map((r) => s.slice(0, open + 1) + r)
+  const bounds = [open, ...commas, close]
+  const out: string[] = []
+  for (let i = 0; i + 1 < bounds.length; i++) {
+    for (const r of braceExpand(s.slice(0, open) + s.slice(bounds[i] + 1, bounds[i + 1]) + s.slice(close + 1))) out.push(r)
+    if (out.length > 256) throw new Error("too many brace alternatives")
+  }
+  return out
+}
+
+function scopeEntries(raw: string, cwd: string, home: string | undefined): string[] {
+  const n = normalizeLocalPath(raw, cwd, home)
+  if (n.kind !== "disk" || existsSync(n.path)) return [raw]
+  const parts = new Set<string>()
+  for (const sep of [/;/, /,/, /\s+/]) {
+    const ps = raw.split(sep).map((x) => x.trim()).filter(Boolean)
+    if (ps.length > 1) for (const p of ps) parts.add(p)
+  }
+  return (parts.size ? [...parts] : [raw]).flatMap(braceExpand)
+}
+
+// --- lsp ---
+// rename and rename_file apply their edits unless `apply` is false; code_actions only when `apply` is true. The
+// files the edits reach cannot be known up front, so the project root (the session directory) is judged too.
+function planLsp(a: PlanArgs): { skip: true } | { block: string } | { payloads: Record<string, unknown>[] } {
+  const input = a.input
+  if (!isRecord(input) || typeof input.action !== "string") return { block: "has no string `action`" }
+  const action = input.action
+  const writes = ((action === "rename" || action === "rename_file") && input.apply !== false) || (action === "code_actions" && input.apply === true)
+  if (!writes) return { skip: true }
+  const targets: string[] = [a.cwd]
+  let source: string | undefined
+  if (isText(input.file) && input.file !== "*") {
+    const n = normalizeLocalPath(input.file, a.cwd, a.home)
+    if (n.kind === "bad") return { block: `has a file that cannot be judged (${n.why})` }
+    if (n.kind === "disk") {
+      source = n.path
+      targets.push(n.path)
+    }
+  }
+  if (action === "rename_file" && isText(input.new_name)) {
+    if (/[\\/]/.test(input.new_name)) {
+      const n = normalizeLocalPath(input.new_name, a.cwd, a.home)
+      if (n.kind === "bad") return { block: `has a destination that cannot be judged (${n.why})` }
+      if (n.kind === "disk") targets.push(n.path)
+    } else if (source) targets.push(resolve(dirname(source), input.new_name))
+  }
+  const payloads = [...new Set(targets)].map((file_path) => buildToolPayload({ toolName: "Edit", toolInput: { file_path }, sessionId: a.sessionId, agent: a.agent }))
+  return { payloads }
+}
+
+// `apply_patch` run as a shell command: omp hands the patch to its apply_patch tool without a tool_call for
+// the edit (tools/bash.ts, tools/bash-apply-patch.ts), so the patched paths are judged here as a file edit.
+const APPLY_PATCH_COMMAND = /^\s*apply_patch(?:\s|$)/
+const HEREDOC = /^\s*apply_patch\s*<<-?\s*(['"]?)([A-Za-z_][\w-]*)\1[ \t]*\n([\s\S]*?)\n[ \t]*\2[ \t]*\s*$/
+const SINGLE_QUOTED = /^\s*apply_patch\s+'([^']*)'\s*$/
+const DOUBLE_QUOTED = /^\s*apply_patch\s+"((?:[^"\\]|\\[\s\S])*)"\s*$/
+export function planShellPatch(command: string, a: Omit<PlanArgs, "toolName" | "input">): ToolPlan | undefined {
+  if (!APPLY_PATCH_COMMAND.test(command)) return undefined
+  const text = HEREDOC.exec(command)?.[3] ?? SINGLE_QUOTED.exec(command)?.[1] ?? DOUBLE_QUOTED.exec(command)?.[1]?.replace(/\\([\\"$`\n])/g, (_, c: string) => (c === "\n" ? "" : c))
+  if (text === undefined) return { kind: "block", reason: "[claude-hook-bridge] this bash command runs apply_patch in a form with no patch text the bridge can read, so the file hooks cannot check it and it is blocked. Call the apply_patch tool, or pass the patch as a heredoc." }
+  return planToolCall({ ...a, toolName: "apply_patch", input: { input: text } })
+}
+
 function planFiles(a: PlanArgs): { skip: true } | { block: string } | { payloads: Record<string, unknown>[] } {
+  if (a.toolName === "lsp") return planLsp(a)
   const targets = fileTargets(a.toolName, a.input)
   if (!targets) return { block: "names no file target it can read" }
   const seen = new Set<string>()
-  for (const raw of targets) {
+  let expanded: string[]
+  try {
+    // Only the search tool takes a list in one string; a write or edit path is one literal path.
+    expanded = a.toolName === "ast_edit" ? targets.flatMap((t) => scopeEntries(t, a.cwd, a.home)) : targets
+  } catch (e) {
+    return { block: `has a path list the bridge cannot expand (${e instanceof Error ? e.message : String(e)})` }
+  }
+  for (const raw of expanded) {
     const n = normalizeLocalPath(raw, a.cwd, a.home)
     if (n.kind === "bad") return { block: `has a target that cannot be judged (${n.why})` }
     if (n.kind === "disk") seen.add(n.path)
@@ -159,32 +249,68 @@ const isFile = (p: string) => {
   }
 }
 
-// The read tool takes one `path` with the line range inline (`file:10-60`). The Claude gate wants
-// `file_path` and `limit`, so the selector is peeled off (a literal file of that exact name wins, as
-// in omp) and a bounded range becomes the limit.
-function planRead(a: PlanArgs): { skip: true } | { block: string } | { payload: Record<string, unknown> } {
+// The read tool takes one `path` with the line range inline (`file:10-60`), and also `offset` and `limit`, which
+// omp turns into the same inline range (tools/read.ts translateReadRangeArguments). The Claude gate wants
+// `file_path` and `limit`, so the selector is peeled off (a literal file of that exact name wins, as in omp) and a
+// bounded range becomes the limit. A list in one string (`a;b`) is judged part by part.
+const intArg = (v: unknown): number | undefined => {
+  const x = typeof v === "string" && /^\s*-?\d+\s*$/.test(v) ? Number(v) : v
+  return typeof x === "number" && Number.isInteger(x) ? x : undefined
+}
+// Lines asked for by `offset` and `limit`, or undefined when unbounded or unreadable.
+function offsetLimitLines(offset: unknown, limit: unknown): number | undefined {
+  const off = offset === undefined || offset === null ? undefined : intArg(offset)
+  const lim = limit === undefined || limit === null ? undefined : intArg(limit)
+  if (offset != null && (off === undefined || off === 0)) return undefined
+  if (limit != null && (lim === undefined || lim <= 0)) return undefined
+  if (off !== undefined && off < 0) return lim === undefined ? -off : undefined
+  return lim
+}
+
+function planRead(a: PlanArgs): { skip: true } | { block: string } | { payloads: Record<string, unknown>[] } {
   const input = a.input
   if (!isRecord(input) || !isText(input.path)) return { block: "has no string `path`" }
-  if (Object.keys(input).some((k) => k !== "path")) return { block: "carries arguments besides `path` (a line range goes inline, as path:10-60)" }
-  const n = normalizeLocalPath(input.path, a.cwd, a.home)
-  if (n.kind === "internal") return { skip: true }
-  if (n.kind === "bad") return { block: `has a path that cannot be judged (${n.why})` }
+  if (Object.keys(input).some((k) => k !== "path" && k !== "offset" && k !== "limit")) return { block: "carries arguments besides `path`, `offset` and `limit` (any other line range goes inline, as path:10-60)" }
+  const extra = offsetLimitLines(input.offset, input.limit)
   const make = (file: string, limit?: number) =>
     buildToolPayload({ toolName: "Read", toolInput: limit === undefined ? { file_path: file } : { file_path: file, limit }, sessionId: a.sessionId, agent: a.agent })
-  if (isFile(n.path)) return { payload: make(n.path) }
-  // Not a file under that exact name: peel selectors off the right.
-  let base = n.path
-  const q = base.indexOf("?")
-  if (q > 0) base = base.slice(0, q)
-  const sels: string[] = []
-  for (;;) {
-    const i = base.lastIndexOf(":")
-    if (i <= 0 || !isSelector(base.slice(i + 1))) break
-    sels.unshift(base.slice(i + 1))
-    base = base.slice(0, i)
+  // One entry: the file it names (selectors peeled) or, when it names no existing file, the path as given.
+  const one = (raw: string): { skip: true } | { block: string } | { payload: Record<string, unknown>; exists: boolean } => {
+    const n = normalizeLocalPath(raw, a.cwd, a.home)
+    if (n.kind === "internal") return { skip: true }
+    if (n.kind === "bad") return { block: `has a path that cannot be judged (${n.why})` }
+    if (isFile(n.path)) return { payload: make(n.path, extra), exists: true }
+    // Not a file under that exact name: peel selectors off the right.
+    let base = n.path
+    const q = base.indexOf("?")
+    if (q > 0) base = base.slice(0, q)
+    const sels: string[] = []
+    for (;;) {
+      const i = base.lastIndexOf(":")
+      if (i <= 0 || !isSelector(base.slice(i + 1))) break
+      sels.unshift(base.slice(i + 1))
+      base = base.slice(0, i)
+    }
+    if (base !== n.path && isFile(base)) return { payload: make(base, selectedLines(sels) ?? extra), exists: true }
+    return { payload: make(n.path, extra), exists: existsSync(n.path) }
   }
-  if (base !== n.path && isFile(base)) return { payload: make(base, selectedLines(sels)) }
-  return { payload: make(n.path) }
+  const first = one(input.path)
+  if ("skip" in first || "block" in first) return first
+  if (first.exists) return { payloads: [first.payload] }
+  let parts: string[]
+  try {
+    parts = scopeEntries(input.path, a.cwd, a.home)
+  } catch (e) {
+    return { block: `has a path list the bridge cannot expand (${e instanceof Error ? e.message : String(e)})` }
+  }
+  if (parts.length <= 1 && parts[0] === input.path) return { payloads: [first.payload] }
+  const payloads: Record<string, unknown>[] = []
+  for (const part of parts) {
+    const r = one(part)
+    if ("block" in r) return r
+    if ("payload" in r) payloads.push(r.payload)
+  }
+  return payloads.length ? { payloads } : { skip: true }
 }
 
 // --- task ---
@@ -237,7 +363,7 @@ export function planToolCall(a: PlanArgs): ToolPlan {
     } else if (kind === "read") {
       const p = planRead(a)
       if ("block" in p) return blockPlan(a.toolName, p.block)
-      if ("payload" in p) byKind.set(kind, [p.payload])
+      if ("payloads" in p) byKind.set(kind, p.payloads)
     } else if (kind === "task") {
       const p = planTask(a)
       if ("block" in p) return blockPlan(a.toolName, p.block)

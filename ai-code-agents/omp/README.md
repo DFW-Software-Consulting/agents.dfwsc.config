@@ -232,12 +232,25 @@ and `claude/hooks`; needs `bash`, `python3`, `jq` and `git` on PATH.
 |----------|--------------------|-----------------------|
 | `bash` | `git-guard.sh`, `commit-gate.sh`, `pr-gate.sh`, `checks-gate.sh`, `public-repo-text-gate.sh`, `worktree-gate.sh`, `no-agent-mention.py`, `merge-gate.sh`, `no-google-url-redirect.sh` | `Bash` with `command` |
 | `write`, `edit`, `ast_edit` | `worktree-gate.sh`, `merge-gate.sh` | one `Write`/`Edit` payload per target path, `file_path` only (no content) |
+| `bash` running `apply_patch` (heredoc or quoted patch) | the same two, after the bash chain | one `Edit` payload per patched path (omp sends such a patch to its `apply_patch` tool with no tool_call of its own, `tools/bash.ts`); a patch the bridge cannot parse is blocked |
+| `lsp` renaming (`rename`, `rename_file`) or applying code actions (`code_actions` with `apply: true`) | the same two | `Edit` payloads for the file, a `rename_file` destination and the session directory as the project root (the files the edits reach are not known up front); every other action, and `apply: false`, runs no script |
 | `read` | `read-size-gate.sh` | `Read` with `file_path` and, for a bounded line range, `limit` |
 | `task` | `require-acceptance-criteria.sh` | one `Task` payload per subagent, `prompt` and `subagent_type` |
 | MCP `*execute_sql`, `*apply_migration` | `shared-db-write-gate.sh` | the tool's own arguments, under the Claude name `mcp__<server>__<tool>` |
 | MCP tools with `send`, `reply`, `forward` or `draft` in the name | `no-google-url-redirect.sh` | the tool's own arguments |
 
-Any other tool (grep, glob, todo, eval, github, ...) passes with no script run. The scripts are
+`ast_edit` takes a list in one string as well (`paths: ["a.ts;b.ts"]`): the same splits, plus brace
+alternatives (`{a,b}`), are expanded and every part is judged. `write` and `edit` take one literal path.
+
+Any other tool (grep, glob, todo, eval, github, gitlab, ...) passes with no script run. `github` and
+`gitlab` have no merge operation (`GITHUB_OPS` in `tools/gh.ts` and `GITLAB_OPS` in `tools/gl.ts`; their
+`state` is `open`/`closed` and `mr_update` only sets `squash` and `removeSourceBranch` for a later
+merge), so there is nothing to block like `gh pr merge`; their operations are `repo_view`, `file_read`,
+`pr_create`, `pr_update`, `pr_checkout`, `pr_push`, `search_*`, `run_watch` (github) and `repo_view`,
+`file_read`, `issue_view`, `mr_create`, `mr_update`, `mr_checkout`, `mr_push`, `mr_discussions`,
+`mr_note`, `mr_discussion_resolve`, `search_*`, `pipeline_*`, `job_log`, `job_retry`, `ci_lint` (gitlab).
+`pr_push` and `mr_push` push a branch without the git-guard, pr and checks gates (they are tools, not shell
+commands) and are not gated. The scripts are
 unchanged; the delegate gate has its own omp port (`delegate-gate/`) and is not bridged.
 
 How omp's arguments map (from `omp://tools/*.md` and the omp source; v19.6.0):
@@ -255,8 +268,13 @@ How omp's arguments map (from `omp://tools/*.md` and the omp source; v19.6.0):
   comma lists, `:raw`). The bridge peels the selector off (a file whose real name ends in
   selector-like text wins, as in omp) and turns a bounded range into the `limit` the Claude gate
   understands (ranges sum up; open-ended, a bare line number and no range mean no limit, so a large
-  file is blocked). `read` has no other arguments, so a call carrying `offset`, `limit` or similar
-  is blocked with a note to put the range in `path`. Internal and web URLs are not judged. An
+  file is blocked). `offset` and `limit` are accepted and translated as omp does (`tools/read.ts`
+  `translateReadRangeArguments`): both give a bounded range, a negative `offset` alone is a tail,
+  `offset` alone is open-ended and unreadable values count as unbounded. Any other extra argument
+  (`start_line`, `range`, ...) is blocked with a note to put the range in `path`. A `path` that is a
+  list in one string (`a;b`, `a, b`, `a b`) is split by omp when no file has that literal name
+  (`splitDelimitedPathEntry`), so every part of every split is judged, each with its own selector; a
+  literal that exists is judged whole. Internal and web URLs are not judged. An
   archive member, SQLite selector or JSON query on a large file is judged by the file part only
   when it resolves to a regular file; otherwise the script allows it.
 - `task` takes either one task (`task` or `steps`, `agent`) or a batch (`context`, `tasks[]`). One
@@ -313,11 +331,23 @@ The scripts keep reading their config and off-files under `~/.claude`, so one
 off-file (for example `~/.claude/git-guard.off`) switches that gate off for both
 Claude Code and omp. The bridge's own recovery switch is the environment variable above.
 
-Not covered in omp: the `eval` tool and other tools that can write (`github`, `gitlab`,
-`manage_skill`, `memory_edit`), the display condenser and the per-call model requirement (above); the
+Not covered in omp: the `eval` tool (deliberately not gated or blocked) and other tools that can write
+(`manage_skill`, `memory_edit`, `github` and `gitlab` push operations), the display condenser and the per-call model requirement (above); the
 lifecycle scripts have their own section below. Follow those rules by hand. The merge gate can never find an approval in omp (it reads a Claude session
 transcript), so a `gh pr merge` from the bash tool is always blocked; the person runs it with the
 `!` prefix.
+
+Who can call `eval` here (read from the omp source, not run live). A subagent's `tools:` line is an
+allowlist: its tool list is `agent.tools` (`task/executor.ts`) and `createTools` builds only the requested
+names (`tools/registry.ts`, `requestedTools`; `eval` needs `requestedTools` to be unset or to include it).
+(1) The main session: no, while the delegate gate is on (its list in `delegate-gate/decide.ts` has no `eval`;
+off, it gets everything). (2) Our 18 agents: 17 list their tools and none lists `eval`, so they cannot
+(`orchestrator`, `Explore`, `Plan`, `check`, `codebase-*`, `git-workflow`, `executor`, ... all
+`read, glob, grep` plus `write, edit, bash` or `task`); `general-purpose` has no `tools:` line, so it gets every
+tool, `eval` included (`eval` is on by default and the JS backend needs no preflight). (3) omp's bundled
+agents: `task` (the default worker, no list, full access) can; `scout`, `reviewer` and `security-reviewer`
+list their tools without `eval` and cannot. `eval` is not covered by the bridge or the delegate gate; whether to
+restrict it for `general-purpose` and `task` is the owner's decision.
 
 Timing: the bash chain is now nine scripts. Measured on this machine with a temp repo, a bash call
 takes about 80 ms for `ls` and about 230 ms for `git status` (the original seven: about 60 and 220
@@ -346,7 +376,7 @@ Pre-tool behaviour is unchanged.
 | Claude hook | Scripts (in order) | omp event | What the bridge sends | What a block or output does | On failure |
 |-------------|--------------------|-----------|-----------------------|-----------------------------|------------|
 | Stop | `enforce-response-cap.sh`, `completion-gate.sh`, `brain-pr-ask-gate.sh` | `session_stop`, main session only | `Stop`, `stop_hook_active` (omp's own value), `last_assistant_message` as plain text (the text parts joined, no thinking), no `transcript_path` | Every blocking reason is joined (each names its script) into one `{ continue: true, additionalContext }`: one hidden continuation turn | Turn ends, warning |
-| UserPromptSubmit | `delegate-reminder.sh`, `reply-cap-prompt.sh`, `clock-reminder.sh`, `completion-gate.sh` | `before_agent_start`, main session, `reason: "prompt"` | `UserPromptSubmit` with `prompt` | Output becomes one message: `customType` `claude-hook-context`, `display: false`, `attribution: "agent"` (hidden, never shown as the person's words). A `systemMessage` is shown to the person as a notice | Prompt goes through, warning |
+| UserPromptSubmit | `reply-cap-prompt.sh`, `clock-reminder.sh`, `completion-gate.sh` | `before_agent_start`, main session, `reason: "prompt"` | `UserPromptSubmit` with `prompt` | Output becomes one message: `customType` `claude-hook-context`, `display: false`, `attribution: "agent"` (hidden, never shown as the person's words). A `systemMessage` is shown to the person as a notice | Prompt goes through, warning |
 | SessionStart | `context-docs-start.sh`, `clock-reminder.sh` | the first `before_agent_start` of a session, and the first after `session_clear` | `SessionStart` with `source` `startup` or `clear` | Same message, ahead of the prompt reminders (one handler, one message) | Same |
 | SubagentStart | `context-docs-start.sh` | a subagent's first `before_agent_start` | `SubagentStart` with `agent_id`, `agent_type` | Same message | Same |
 | SubagentStop, SubagentHandback | `handback-gate.sh` | `tool_call` of a subagent's `yield` | `PreToolUse` for `SubagentHandback`, `tool_input.message` = the report | A sent-back report refuses the yield with the script's reason; the subagent fixes it and yields again | Yield goes through, warning |
@@ -374,7 +404,18 @@ Details that matter:
   tools a turn used and judges by changed files alone (as it does for a payload with no transcript).
 - Context docs and the clock reminders arrive once per session (tracked by session id) and again after
   `session_clear`; a new or resumed session id counts as a new start. After a compaction they are not
-  repeated.
+  repeated. A session counts as started only when its start scripts ran without a warning; otherwise the
+  next prompt tries again, up to 3 times, then gives up for that session. The start and prompt scripts run
+  as two chains inside one event, so a prompt-script warning never repeats the start context.
+- Warnings use `ctx.ui.notify`. With no UI (print or RPC mode, `hasUI` false) the main session's warnings go
+  to stderr, leaving stdout (print and JSON output) alone; a subagent never writes there, because it runs
+  inside its parent's terminal with `hasUI` false.
+- The subagent start text of `context-docs-start.sh` ends with a "Tool card" written for Claude Code (tool
+  names with capitals, Monitor, ToolSearch, sleep limits); omp's tools are lower case and differ, so the
+  bridge cuts that block off and keeps the rest (context docs, acceptance rule, hand-back length).
+- The hand-back script keeps its send-back count per `agent_id`, in a file shared across sessions, and omp's
+  ids (`0-Explore`) repeat, so the bridge sends `<session id>-<agent id>` as `agent_id` for that check
+  (nothing else reads the bare id).
 - A subagent's yield is judged only when it is terminal (no array `type`), carries no `error`, and has
   report text: a string `data`, or the string values of an object `data` joined in order (`data` is a free-form
   object unless the task has an output schema). Structured results with no text are not judged. The script
@@ -405,6 +446,7 @@ Left out on purpose:
 | `craft-stack-update-check.sh` | Checks a Claude plugin that omp does not have. |
 | `message-display-cap.sh` | It rewrites what the person sees while the original stays in the transcript, working on streamed batches (`delta`, `index`, `final`). omp's closest hook, `assistant_message`, replaces a finalized message in history, persistence and the next provider request, and does not retract streamed text, so it would change what the model sees and still show the original while streaming. Not the same behaviour. (The script itself makes no model call.) |
 | `require-agent-model.sh` | See above: per-call models are off. |
+| `delegate-reminder.sh` | Its text tells the model to use the Agent tool, set a model per call (omp's `task` refuses a per-call model while `task.perCallModel` is off) and run pr-wait in Bash; omp's `APPEND_SYSTEM.md` already carries the delegation rule. |
 | `delegate-gate.sh` (Claude) | Replaced by omp's own `delegate-gate` extension. |
 | `hook-router.sh` | See above: no domain hook for the bridged events. |
 

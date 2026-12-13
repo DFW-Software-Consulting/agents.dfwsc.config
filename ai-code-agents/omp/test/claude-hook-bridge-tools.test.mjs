@@ -157,8 +157,8 @@ test("read gate: a file:// URL is judged as the file it names", async () => {
   assert.equal(blocked(await call("read", { path: `file://${big}` })), true)
 })
 
-test("read gate: range arguments outside the path cannot be judged, so the call is blocked", async () => {
-  const r = await call("read", { path: big, limit: 10 })
+test("read gate: range arguments other than offset and limit cannot be judged, so the call is blocked", async () => {
+  const r = await call("read", { path: big, start_line: 1, end_line: 10 })
   assert.equal(blocked(r), true)
   assert.match(r.reason, /path/)
 })

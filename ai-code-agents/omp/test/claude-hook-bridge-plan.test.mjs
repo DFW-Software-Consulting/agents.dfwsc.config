@@ -106,7 +106,7 @@ test("read: internal URLs, web URLs, directories and members that are not files 
 })
 
 test("read: input other than a lone string path cannot be judged", () => {
-  for (const input of [undefined, null, {}, { path: 5 }, { path: "" }, { path: "f.txt", limit: 5 }, { path: "f.txt", offset: 1 }]) assert.equal(plan("read", input).kind, "block", JSON.stringify(input))
+  for (const input of [undefined, null, {}, { path: 5 }, { path: "" }, { path: "f.txt", start_line: 5 }, { path: "f.txt", mystery: 1 }]) assert.equal(plan("read", input).kind, "block", JSON.stringify(input))
 })
 
 test("task: one unit per task, brief = shared context + task, agent from the item", () => {

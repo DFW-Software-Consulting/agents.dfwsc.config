@@ -33,10 +33,10 @@ export const SCRIPTS: BridgedScript[] = [
   { file: "read-size-gate.sh", dir: "local-hooks", interpreter: "bash", kinds: ["read"] },
   { file: "require-acceptance-criteria.sh", dir: "local-hooks", interpreter: "bash", kinds: ["task"] },
   // Lifecycle scripts. The order keeps each event in the order of Claude's settings: Stop is cap, completion
-  // gate, brain PR ask; UserPromptSubmit is delegate reminder, reply-cap prompt, clock, completion gate;
-  // SessionStart is context docs, clock.
+  // gate, brain PR ask; UserPromptSubmit is reply-cap prompt, clock, completion gate; SessionStart is context
+  // docs, clock. delegate-reminder.sh is not bridged: it tells the model to use Claude's Agent tool, set a model
+  // per call and run pr-wait in Bash, which omp refuses (its delegation rule is in APPEND_SYSTEM.md).
   { file: "enforce-response-cap.sh", dir: "local-hooks", interpreter: "bash", kinds: ["stop"] },
-  { file: "delegate-reminder.sh", dir: "local-hooks", interpreter: "bash", kinds: ["prompt"] },
   { file: "reply-cap-prompt.sh", dir: "local-hooks", interpreter: "bash", kinds: ["prompt"] },
   { file: "context-docs-start.sh", dir: "local-hooks", interpreter: "bash", kinds: ["session-start", "subagent-start"] },
   { file: "clock-reminder.sh", dir: "local-hooks", interpreter: "bash", kinds: ["session-start", "prompt"] },

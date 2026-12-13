@@ -233,7 +233,7 @@ test("before_agent_start: reminders are joined into one hidden agent-attributed 
   assert.equal(r.message.attribution, "agent")
   assert.match(r.message.customType, /claude-hook/)
   const text = messageText(r)
-  assert.match(text, /Delegation mode/)
+  assert.doesNotMatch(text, /Delegation mode/, "delegate-reminder is not bridged")
   assert.match(text, /Reply length cap/)
   assert.match(text, /Post your standup in the portal/)
   assert.ok(t.notes.some((x) => x.l === "info" && /Post your standup/.test(x.m)), "the clock systemMessage is shown to the person")
@@ -264,10 +264,10 @@ test("before_agent_start: a revive passes without running anything", async () =>
 })
 
 test("before_agent_start: a failing prompt script gives a warning and the prompt goes through", async () => {
-  const t = setup({ claudeDir: fakeClaude({ "delegate-reminder.sh": "#!/usr/bin/env bash\nexit 7\n" }) })
+  const t = setup({ claudeDir: fakeClaude({ "reply-cap-prompt.sh": "#!/usr/bin/env bash\nexit 7\n" }) })
   const r = await t.prompt("hello")
   assert.equal(r, undefined)
-  assert.ok(t.notes.some((x) => x.l === "warning" && /delegate-reminder\.sh.*exited 7/.test(x.m)))
+  assert.ok(t.notes.some((x) => x.l === "warning" && /reply-cap-prompt\.sh.*exited 7/.test(x.m)))
   const crash = setup({ runEvent: async () => { throw new Error("kaput") } })
   assert.equal(await crash.prompt("hello"), undefined)
   assert.ok(crash.notes.some((x) => x.l === "warning" && /kaput/.test(x.m)))

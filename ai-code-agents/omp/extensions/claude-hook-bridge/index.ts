@@ -12,7 +12,7 @@
 // failing open would silently switch every git gate off. Recovery switch the agent cannot reach:
 // start omp with OMP_HOOK_BRIDGE=off in its environment (read once, at load).
 import { makeLifecycle, tell } from "./events.ts"
-import { gatedKinds, planToolCall } from "./plan.ts"
+import { gatedKinds, planShellPatch, planToolCall } from "./plan.ts"
 import { runBridge, runChain, type BridgeOptions, type BridgeResult, type ChainOptions } from "./run.ts"
 
 type Pi = { on: (event: string, handler: (event: any, ctx: any) => unknown) => void }
@@ -73,6 +73,13 @@ export function makeExtension(deps: BridgeDeps = {}) {
         let result: BridgeResult
         if (isBash) {
           result = await run({ command, cwd, sessionId, agent: ctx?.agent, ...(deps.scriptEnv ? { env: deps.scriptEnv } : {}), ...(deps.claudeDir ? { claudeDir: deps.claudeDir } : {}) })
+          // `apply_patch` as a shell command edits files with no tool_call of its own: judge the patched paths too.
+          const shellPatch = result.block ? undefined : planShellPatch(command, { cwd, home: (deps.scriptEnv ?? process.env).HOME, sessionId, agent: ctx?.agent })
+          if (shellPatch?.kind === "block") return { block: true, reason: shellPatch.reason }
+          if (shellPatch?.kind === "run") {
+            const more = await runTool({ steps: shellPatch.steps, cwd, env: deps.scriptEnv, claudeDir: deps.claudeDir, noun: "tool call" })
+            result = { ...more, warnings: [...result.warnings, ...more.warnings], notices: [...result.notices, ...more.notices], additionalContext: [result.additionalContext, more.additionalContext].filter(Boolean).join("\n") || undefined }
+          }
         } else {
           const env = deps.scriptEnv ?? process.env
           const plan = planToolCall({ toolName, input: event.input, cwd, home: env.HOME, sessionId, agent: ctx?.agent })

@@ -26,11 +26,22 @@ export type LifecycleDeps = {
   claudeDir?: string
 }
 
+// With a UI the message is a notification. Without one (print or RPC mode) a warning goes to stderr, which
+// leaves the stdout of print and JSON output alone; a subagent never writes there, because it runs inside its
+// parent's terminal UI with hasUI false (task/executor.ts).
 export function tell(ctx: any, message: string, level: string) {
   try {
     if (ctx?.hasUI && ctx.ui?.notify) ctx.ui.notify(message, level)
+    else if (ctx?.hasUI === false && level === "warning" && ctx?.agent?.kind !== "sub") process.stderr.write(`${message}\n`)
   } catch {}
 }
+
+// The start text of context-docs-start ends with a "Tool card" written for Claude Code (Bash, Read, Edit with
+// capitals, Monitor, ToolSearch, sleep limits). omp's tools are lower case and differ, so it is cut off.
+const stripToolCard = (text: string) => text.replace(/\n*Tool card:\n[\s\S]*$/, "").trim()
+
+// A start script that keeps failing is given up on after this many prompts, so a broken script is not re-run forever.
+export const START_ATTEMPTS = 3
 
 const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v)
 
@@ -57,6 +68,7 @@ export function makeLifecycle(deps: LifecycleDeps) {
   // Sessions whose start context was given, and those cleared since (a clear starts them again).
   const started = new Set<string>()
   const cleared = new Set<string>()
+  const startFailures = new Map<string, number>()
 
   // The session manager's id is the one every event shares. session_stop's own session_id can be a provider
   // session id, and the reply-cap approval written on the prompt is read at the end of the turn by id.
@@ -112,22 +124,35 @@ export function makeLifecycle(deps: LifecycleDeps) {
       const agent = agentOf(ctx)
       const sub = agent?.kind === "sub"
       const sid = sessionId(ctx)
-      const steps: ChainStep[] = []
+      const t0 = Date.now()
+      const parts: string[] = []
+      // Start context: marked as given only when its scripts ran without a warning, so a failure is retried on the
+      // next prompt (up to START_ATTEMPTS times) instead of losing the context for the whole session.
       if (!started.has(sid)) {
-        started.add(sid)
         const payload = sub
           ? buildEventPayload({ event: "SubagentStart", sessionId: sid, agent })
           : buildEventPayload({ event: "SessionStart", sessionId: sid, extra: { source: cleared.has(sid) ? "clear" : "startup" } })
-        steps.push(...stepsOf(sub ? "subagent-start" : "session-start", payload))
+        const r = await run(ctx, stepsOf(sub ? "subagent-start" : "session-start", payload), { plainContext: true, deadlineMs: EVENT_DEADLINE_MS / 2 })
+        report(ctx, r)
+        if (r.warnings.length === 0) started.add(sid)
+        else {
+          const failures = (startFailures.get(sid) ?? 0) + 1
+          startFailures.set(sid, failures)
+          if (failures >= START_ATTEMPTS) started.add(sid)
+        }
+        const text = sub && r.additionalContext ? stripToolCard(r.additionalContext) : r.additionalContext
+        if (text) parts.push(text)
       }
       // UserPromptSubmit is the person's prompt; a subagent's task text is not one.
-      if (!sub) steps.push(...stepsOf("prompt", buildEventPayload({ event: "UserPromptSubmit", sessionId: sid, extra: { prompt: typeof event?.prompt === "string" ? event.prompt : "" } })))
-      if (steps.length === 0) return undefined
-      const r = await run(ctx, steps, { plainContext: true })
-      report(ctx, r)
+      if (!sub) {
+        const payload = buildEventPayload({ event: "UserPromptSubmit", sessionId: sid, extra: { prompt: typeof event?.prompt === "string" ? event.prompt : "" } })
+        const r = await run(ctx, stepsOf("prompt", payload), { plainContext: true, deadlineMs: Math.max(1, EVENT_DEADLINE_MS - (Date.now() - t0)) })
+        report(ctx, r)
+        if (r.additionalContext) parts.push(r.additionalContext)
+      }
       // One message: omp keeps one per handler and a hidden, agent-attributed one is not shown as the person's words.
-      if (!r.additionalContext) return undefined
-      return { message: { customType: CONTEXT_TYPE, content: r.additionalContext, display: false, attribution: "agent" } }
+      if (parts.length === 0) return undefined
+      return { message: { customType: CONTEXT_TYPE, content: parts.join("\n\n"), display: false, attribution: "agent" } }
     } catch (error) {
       failed(ctx, "the prompt hooks", error)
       return undefined
@@ -137,6 +162,7 @@ export function makeLifecycle(deps: LifecycleDeps) {
   function onClear(_event: any, ctx: any) {
     const sid = sessionId(ctx)
     started.delete(sid)
+    startFailures.delete(sid)
     cleared.add(sid)
   }
 
@@ -172,7 +198,7 @@ export function makeLifecycle(deps: LifecycleDeps) {
       if (input.type !== undefined && input.type !== null && typeof input.type !== "string") return undefined
       const text = reportText(input.data)
       if (!text.trim()) return undefined
-      const payload = buildEventPayload({ event: "PreToolUse", sessionId: sessionId(ctx), agent: agentOf(ctx), extra: { tool_name: "SubagentHandback", tool_input: { message: text } } })
+      const payload = buildEventPayload({ event: "PreToolUse", sessionId: sessionId(ctx), agent: { ...agentOf(ctx), id: `${sessionId(ctx)}-${agentOf(ctx)?.id ?? "agent"}` }, extra: { tool_name: "SubagentHandback", tool_input: { message: text } } })
       const r = await run(ctx, stepsOf("handback", payload))
       report(ctx, r)
       return r.block ? { block: true, reason: r.reason ?? "[claude-hook-bridge] the hand-back check refused this report" } : undefined

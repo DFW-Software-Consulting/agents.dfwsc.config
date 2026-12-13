@@ -182,43 +182,57 @@ def _read_regular(path, limit):
         return None
 
 
+def _is_sha(v):
+    return isinstance(v, str) and _SHA.fullmatch(v) is not None
+
+
+def _is_hex64(v):
+    return isinstance(v, str) and _HEX64.fullmatch(v) is not None
+
+
+def _shape_ok(rec, head):
+    """True when every field the code later uses has the right type and value. The one
+    place that decides what a parsed record must look like."""
+    if not isinstance(rec, dict) or rec.get("head") != head:
+        return False
+    version = rec.get("version")
+    if type(version) is not int or version != VERSION:
+        return False
+    verdict = rec.get("verdict")
+    if not isinstance(verdict, str) or verdict not in VERDICTS:
+        return False
+    if rec.get("passing") is not (verdict == "ready"):
+        return False
+    if "base" not in rec or "fingerprint" not in rec:
+        return False
+    if not _is_sha(rec.get("tree")):
+        return False
+    if rec["base"] is not None and not _is_sha(rec["base"]):
+        return False
+    if rec["fingerprint"] is not None and not _is_hex64(rec["fingerprint"]):
+        return False
+    ts = rec.get("ts")
+    return isinstance(ts, str) and bool(ts) and _is_hex64(rec.get("report_sha256"))
+
+
 def read_record(git_dir, head):
     """The validated record for head, or None for a missing, corrupt, edited or
-    otherwise unusable one."""
-    raw = _read_regular(record_path(git_dir, head), 65536)
-    if raw is None:
-        return None
+    otherwise unusable one. Any exception while reading one record (an odd type, too
+    deep a nesting) makes that record not a record; it never reaches the other records."""
     try:
+        raw = _read_regular(record_path(git_dir, head), 65536)
+        if raw is None:
+            return None
         rec = json.loads(raw.decode("utf-8"))
-    except (ValueError, UnicodeDecodeError):
-        return None
-    if not isinstance(rec, dict) or rec.get("version") != VERSION or rec.get("head") != head:
-        return None
-    verdict = rec.get("verdict")
-    if verdict not in VERDICTS or rec.get("passing") is not (verdict == "ready"):
-        return None
-    if "base" not in rec or "fingerprint" not in rec:
-        return None
-    tree, base, fp = rec.get("tree"), rec.get("base"), rec.get("fingerprint")
-    if not (isinstance(tree, str) and _SHA.fullmatch(tree)):
-        return None
-    if base is not None and not (isinstance(base, str) and _SHA.fullmatch(base)):
-        return None
-    if fp is not None and not (isinstance(fp, str) and _HEX64.fullmatch(fp)):
-        return None
-    ts, digest = rec.get("ts"), rec.get("report_sha256")
-    if not isinstance(ts, str) or not ts or not (isinstance(digest, str) and _HEX64.fullmatch(digest)):
-        return None
-    report = _read_regular(report_path(git_dir, head), MAX_REPORT_BYTES)
-    if report is None or sha256(report) != digest:
-        return None
-    try:
+        if not _shape_ok(rec, head):
+            return None
+        report = _read_regular(report_path(git_dir, head), MAX_REPORT_BYTES)
+        if report is None or sha256(report) != rec["report_sha256"]:
+            return None
         key, _marker = parse_report(report.decode("utf-8", "replace"))
-    except ReviewError:
+        return rec if key == rec["verdict"] else None
+    except Exception:
         return None
-    if key != verdict:
-        return None
-    return rec
 
 
 def load_records(git_dir):

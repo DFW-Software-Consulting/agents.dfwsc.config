@@ -76,10 +76,11 @@ DOC_PATTERN = re.compile(r"\.md$|^docs/|^reviews/|(^|/)README|(^|/)CHANGELOG")
 
 
 def parse_conf(path):
-    """KEY=value lines, parsed as data (never executed)."""
+    """KEY=value lines, parsed as data (never executed). A byte that is not UTF-8 is
+    replaced, so the readable lines still count."""
     out = {}
     try:
-        with open(path, encoding="utf-8") as fh:
+        with open(path, encoding="utf-8", errors="replace") as fh:
             for line in fh:
                 line = line.strip()
                 if not line or line.startswith("#") or "=" not in line:

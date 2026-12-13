@@ -22,6 +22,23 @@ read-only planning.
 Keep changes scoped to the request. Preserve unrelated work and secrets.
 Never bypass Git hooks, rewrite history, or push without authorization.
 
+## Project startup context
+
+At the start of work in a project, consult the applicable `AGENTS.md` files
+(`CLAUDE.md` only as a fallback under
+[OpenCode's discovery rules](https://opencode.ai/docs/instructions/)).
+
+Derive `<project-key>` from the actual absolute project directory or repository
+root using Claude's path-to-key convention, accounting for the current nested
+project rather than assuming the outer workspace. Look for the matching index at:
+
+- `~/.claude/projects/<project-key>/memory/MEMORY.md`
+- `~/.claude-personal/projects/<project-key>/memory/MEMORY.md`
+
+Read only the indexes that exist and their relevant linked memory files. Stay
+within the matching project's memory, resolve symlinks to avoid duplicate reads,
+and skip missing files without creating them.
+
 ## Subagent invocation announcements
 
 Before every invocation, post:

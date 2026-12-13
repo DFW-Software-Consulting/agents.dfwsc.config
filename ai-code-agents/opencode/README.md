@@ -32,8 +32,8 @@ mode (see below).
 
 `global.opencode.json` is the sole default/specialist model assignment source.
 The existing specialist models are retained as static defaults, without profile
-overlays. Build (the coordinator) and the root model use `claude-agent/sonnet`,
-Plan uses `claude-agent/opus`; other assignments are in the global `agents` map.
+overlays. Build (the coordinator), the root model and Plan use `claude-agent/opus`;
+other assignments are in the global `agents` map.
 The model-router plugin overrides the static model of routed subagents at
 dispatch time (see "Delegation mode and model routing"). File-based specialists contain behavior and
 permissions, not model assignments. Project configs contain only integrations.

@@ -2,6 +2,13 @@
 
 Newest first. Before proposing a fix, search here for the failure's signature; an entry whose Status is not fixed, or with a `Tried and failed` line, changes the theory before another attempt. Entry fields: Signature (optional, the stable searchable part of the message or symptom), Cause, Fix, Tried and failed (optional, what was attempted that did not work and why), Guard (optional, the test, check or hook that now prevents a repeat), Status (optional: open, fixed or worked around; none means fixed), Date.
 
+## Explicit grep path is not protected by read-tool secret denies (OpenCode)
+- Signature: `LIMITATION-PROBE build: reviewer grep on explicit .env path returned the secret line: true`.
+- Cause: the existing secret policy denies `read` and shell reads, but the runtime's explicit-path `grep` does not consult the `read` action.
+- Status: open; observed using synthetic fixture data during configuration simplification, not introduced or fixed by that work.
+- Guard: `ai-code-agents/opencode/test/workflow-integration.test.mjs` reports the limitation separately from passing reviewer routing and write-denial assertions.
+- Date: 2026-12-10
+
 ## `run-handback-tests.sh` and `run-reply-cap-tests.sh` failed on a machine without the developer's scratch directory
 - Signature: `FAIL - ... without shared file`, `bash: /enforce-response-cap.sh: No such file or directory` (9 and 19 failures, only off the developer machine).
 - Cause: both suites defaulted `SCRATCH` to a session scratchpad folder that exists only on one machine; `mkdir -p` failed silently and `TMPDIR` pointed at a missing folder, so every `mktemp -d` printed nothing.
@@ -15,13 +22,6 @@ Newest first. Before proposing a fix, search here for the failure's signature; a
 - Fix: the case uses a real temporary directory (assertion unchanged; with the error left uncaught in `analyze()` the case now crashes, so it has teeth); the pipes are escaped as `\|`; run python tests with `python3 -m unittest -v <file>` (4 tests). `tests/ci/run-suite.sh` fails a node or python suite that ran zero tests. No hook changed.
 - Guard: `tests/run-ci-scripts-tests.sh` (zero-test python and node cases); CI runs every discovered suite.
 - Date: 2026-12-13
-
-## Explicit grep path is not protected by read-tool secret denies (OpenCode)
-- Signature: `LIMITATION-PROBE build: reviewer grep on explicit .env path returned the secret line: true`.
-- Cause: the existing secret policy denies `read` and shell reads, but the runtime's explicit-path `grep` does not consult the `read` action.
-- Status: open; observed using synthetic fixture data during configuration simplification, not introduced or fixed by that work.
-- Guard: `ai-code-agents/opencode/test/workflow-integration.test.mjs` reports the limitation separately from passing reviewer routing and write-denial assertions.
-- Date: 2026-12-10
 
 ## Main worktree removed: every hook link dangles, gates silently off or Bash denied (live worktree)
 - Signature: `~/.claude/{agents,commands,hooks,local-hooks,skills}` and `~/.claude-personal/{agents,commands,skills}` point at a missing path; hooks exit 127 (`bash <missing file>`), or exit 2 for the one registered as `python3 <missing file>`, and every Bash call is denied.

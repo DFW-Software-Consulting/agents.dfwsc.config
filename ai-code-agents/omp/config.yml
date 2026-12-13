@@ -1,0 +1,6 @@
+# Seeded once into ~/.omp/agent/config.yml by setup-agent-configs.sh omp.
+# omp rewrites that file, so it is a copy and edits here do not propagate.
+skills:
+  # ~/.agents/skills already holds the Codex copy of the same skill names; the
+  # linked Claude skills folder is the single source for omp.
+  enableAgentsUser: false

@@ -10,13 +10,14 @@ Central home for coding-agent configuration, engineering standards and workflow 
 ## Top level
 - `ai-code-agents/` : per-tool configuration (below).
 - `engineering-principles/` : the SOP and the work issue and PR templates.
-- `setup-agent-configs.sh` : creates symlinks from a tool's config directory to files in this repository. Targets: claude, claude-personal, opencode, codex, gemini, hermes, all (all does not link gemini). Shared executables for visual plan review are no longer installed.
+- `setup-agent-configs.sh` : creates symlinks from a tool's config directory to files in this repository. Targets: claude, claude-personal, opencode, omp, codex, gemini, hermes, all (all does not link gemini or omp). Shared executables for visual plan review are no longer installed.
 - OpenCode's `global.opencode.json` takes infrastructure values from environment variables (`{env:SUPABASE_MCP_PROJECT_REF}`, `{env:BRAIN_MCP_URL}`, `{env:SUPABASE_ACCESS_TOKEN}`) instead of literals; `claude/settings.json` uses `<your-project-ref>`-style placeholders in its prose. Real identifiers are never committed; the same goes for the private schema card read by brain-schema-hint. The brain-locate skill (Claude and Codex copies) reads the Brain project reference from the `PROJECT_REFS` line of the private `~/.claude/shared-db-gate.conf` and stops when it is missing.
 - `opencode.json`, `README.md` : an OpenCode config file and the repo overview.
 
 ## ai-code-agents/
 - `claude/` : Claude Code config: `CLAUDE.md`, `settings.json`, `agents/`, `commands/`, `skills/`, `hooks/`, `local-hooks/`, `personal-hooks/`, `claude_desktop_config.json`.
 - `opencode/` : `global.opencode.json` (sole model assignment source), `AGENTS.md` (global workflow), `cli.json` (terminal preferences), integration-only `opencode.json`, `agents/`, `commands/`, `skills/`, `plugins/`, `tools/`. Built-in Build is default and runs as a delegation-mode coordinator on `claude-agent/sonnet` (the `delegate-gate` plugin blocks its file writes; the `model-router` plugin picks subagent models by family from `plugins/model-router/routes.json`); built-in Plan remains. Project-required DFWSC review/verification still applies.
+- `omp/` : `AGENTS.md` (imports the private global rules by `@` and maps Claude terms to omp), `RULES.md` (hard rules; omp keeps it for subagents), `config.yml` (seed copy), `mcp.json`, `README.md`. `agents/` (18 agents converted from `claude/agents/`, roles in `model:` lines, no model ids), `APPEND_SYSTEM.md` (main session is the orchestrator), `extensions/delegate-gate/` (deny-by-default tool allow-list for the main agent, no shell; off file `~/.omp/agent/delegate-gate.off`) `extensions/claude-hook-bridge/` (runs git-guard, commit-gate, pr-gate, checks-gate, public-repo-text-gate, worktree-gate and no-agent-mention on omp `bash` calls only, blocking when its install is broken; shares the `~/.claude` off-files) and `test/` (`node --test ai-code-agents/omp/test/*.test.mjs`).
 - `codex/` : `AGENTS.md`, `config.toml`, `agents/`, `commands/`, `prompts/`, `skills/`.
 - `gemini/` : `GEMINI.md`, `agents/`, `commands/`, `skills/`.
 - `cline/` : `README.md`, `commands/`, `skills/`.
@@ -28,6 +29,7 @@ Central home for coding-agent configuration, engineering standards and workflow 
 - `claude` links `CLAUDE.md` (a short pointer note only; personal global instructions are private and not versioned here), `settings.json`, `agents`, `commands` and `skills` from `ai-code-agents/claude/` into `~/.claude/`.
 - `claude-personal` links `agents`, `commands` and `skills` into `~/.claude-personal/`.
 - `opencode`, `codex` and `gemini` link their own files into the matching tool directories.
+- `omp` links `AGENTS.md`, `RULES.md`, `APPEND_SYSTEM.md`, `agents` and `extensions` (when the source exists) from `ai-code-agents/omp/`, and `skills` and `commands` from `ai-code-agents/claude/`, into `~/.omp/agent/`. `config.yml` and `mcp.json` are copied once and never replaced, because omp rewrites them; a customized `AGENTS.md`, `RULES.md` or `APPEND_SYSTEM.md` is refused. omp reads nothing from `~/.claude`, and its native commands scan is not recursive, so `claude/commands/ce/cm.md` does not load. Its `skills.enableAgentsUser: false` setting keeps `~/.agents/skills` (the Codex copy) from adding duplicate names.
 - `hermes` links nothing; it prints the `skills.external_dirs` entry to add.
 - The script refuses to replace an existing real directory.
 - Claude sessions use the main worktree links described in hooks-shipping.md. OpenCode now uses one canonical checkout for every managed link; setup chooses the checkout it runs from. Do not split its config, agents, commands, or skills across checkouts.

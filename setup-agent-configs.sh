@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-  printf 'Usage: %s [claude|claude-personal|opencode|codex|gemini|hermes|all]\n' "${0##*/}"
+  printf 'Usage: %s [claude|claude-personal|opencode|omp|codex|gemini|hermes|all]\n' "${0##*/}"
 }
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -134,6 +134,66 @@ link_opencode() {
   fi
 }
 
+# omp (oh-my-pi) rewrites ~/.omp/agent/config.yml and mcp.json when settings or
+# MCP servers change, even through a link, so a repo file would be edited behind
+# our back. Seed such a file once from the repo and never replace it.
+seed_file_once() {
+  local source="$1" target_path="$2"
+  if [ -e "$target_path" ] || [ -L "$target_path" ]; then
+    if ! cmp -s "$source" "$target_path"; then
+      printf 'Left existing %s as is (omp edits it); compare with %s if needed.\n' "$target_path" "$source"
+    fi
+    return 0
+  fi
+  cp "$source" "$target_path"
+  printf 'Seeded %s from %s (a copy; omp owns it from now on)\n' "$target_path" "$source"
+}
+
+# An existing config.yml is never edited here. Make the one setting we need take
+# effect through omp's own settings command, or print the command to run.
+ensure_omp_skill_setting() {
+  local key="skills.enableAgentsUser" current
+  if command -v omp >/dev/null 2>&1; then
+    current="$(omp config get "$key" 2>/dev/null | tr -d '[:space:]')" || current=""
+    if [ "$current" = false ]; then
+      return 0
+    fi
+    if omp config set "$key" false >/dev/null 2>&1; then
+      printf 'Set %s = false through omp\n' "$key"
+      return 0
+    fi
+  fi
+  printf 'Run this so Codex skills in ~/.agents/skills do not load twice: omp config set %s false\n' "$key"
+}
+
+link_omp() {
+  local agent_dir="$HOME/.omp/agent" omp_src="$repo_root/ai-code-agents/omp" name
+  mkdir -p "$agent_dir"
+
+  link_managed_file "$omp_src/AGENTS.md" "$agent_dir/AGENTS.md"
+  link_managed_file "$omp_src/RULES.md" "$agent_dir/RULES.md"
+  link_managed_file "$omp_src/APPEND_SYSTEM.md" "$agent_dir/APPEND_SYSTEM.md"
+  # omp writes mcp.json itself (/mcp add, enable, disable), so it is a seeded copy.
+  seed_file_once "$omp_src/mcp.json" "$agent_dir/mcp.json"
+  if [ -e "$agent_dir/config.yml" ] || [ -L "$agent_dir/config.yml" ]; then
+    seed_file_once "$omp_src/config.yml" "$agent_dir/config.yml"
+    ensure_omp_skill_setting
+  else
+    seed_file_once "$omp_src/config.yml" "$agent_dir/config.yml"
+  fi
+  # Same skill and command files Claude Code uses; omp never reads ~/.claude.
+  link_path "$repo_root/ai-code-agents/claude/skills" "$agent_dir/skills"
+  link_path "$repo_root/ai-code-agents/claude/commands" "$agent_dir/commands"
+  # Filled in by a separate change; skip rather than leave a dangling link.
+  for name in agents extensions; do
+    if [ -d "$omp_src/$name" ]; then
+      link_path "$omp_src/$name" "$agent_dir/$name"
+    else
+      printf 'No %s yet; skipped %s/%s\n' "$omp_src/$name" "$agent_dir" "$name"
+    fi
+  done
+}
+
 link_codex() {
   mkdir -p "$HOME/.codex" "$HOME/.agents"
 
@@ -200,6 +260,9 @@ case "$target" in
   opencode)
     link_opencode
     ;;
+  omp)
+    link_omp
+    ;;
   codex)
     link_codex
     ;;
@@ -234,4 +297,6 @@ if [ "$target" = hermes ] && [ "$hermes_skipped" -eq 1 ]; then
 else
   printf 'Set up %s from %s\n' "$target" "$repo_root"
 fi
-printf 'OpenCode watches linked configuration; use /reload if needed. Reload your shell after shell wiring changes. Restart other tools as required.\n'
+if [ "$target" != omp ]; then
+  printf 'OpenCode watches linked configuration; use /reload if needed. Reload your shell after shell wiring changes. Restart other tools as required.\n'
+fi

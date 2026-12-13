@@ -4,6 +4,8 @@ This repository only tracks the scripts. Which of them are registered is decided
 
 Scripts live in `ai-code-agents/claude/local-hooks/`, `hooks/` and `personal-hooks/`.
 
+omp does not read Claude settings, but its `claude-hook-bridge` extension (`ai-code-agents/omp/extensions/`) runs git-guard, commit-gate, pr-gate, checks-gate, public-repo-text-gate, worktree-gate and no-agent-mention on omp shell commands only (in omp only subagents have a shell, since the main session is the orchestrator), sharing their `~/.claude` off-files; no other script here is enforced in omp.
+
 ## Scripts
 | Script | Event, matcher | What it does | Off switch |
 |---|---|---|---|

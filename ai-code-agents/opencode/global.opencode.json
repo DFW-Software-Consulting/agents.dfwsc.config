@@ -582,11 +582,6 @@
     },
     {
       "action": "tool.use",
-      "resource": "shell:*git*branch -d *",
-      "effect": "deny"
-    },
-    {
-      "action": "tool.use",
       "resource": "shell:*git*stash drop *",
       "effect": "deny"
     },
@@ -602,7 +597,7 @@
     },
     {
       "action": "tool.use",
-      "resource": "shell:*git*config *",
+      "resource": "shell:*git config *",
       "effect": "deny"
     }
   ],

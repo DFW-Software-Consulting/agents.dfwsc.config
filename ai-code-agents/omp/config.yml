@@ -12,3 +12,111 @@ disabledProviders:
   - huggingface
 models:
   noJudge: true
+# Named sets of model roles. Start omp with one via `omp --preset <name>`; with no
+# preset, none of this is used. See README.md, "Model presets".
+modelPresets:
+  claude-fable-ds-workers:
+    defaultThinkingLevel: auto
+    modelRoles:
+      default: claude-bridge/claude-fable-5-2
+      plan: claude-bridge/claude-fable-5-2:xhigh
+      slow: claude-bridge/claude-fable-5-2:high
+      advisor: openai-codex/gpt-6.2-sol:xhigh
+      smol: deepseek/deepseek-flash:low
+      task: deepseek/deepseek-flash:high
+      judge: dayvault/H2O-Lightning-4B
+      memory: deepseek/deepseek-flash:low
+      tiny: deepseek/deepseek-flash:low
+      commit: deepseek/deepseek-flash:low
+      widget: deepseek/deepseek-flash:low
+      vision: dayvault/local-pool:high
+      image: dayvault-image/qwen-image-2.1
+      web: web/searxng
+      dictation: gpu-media-speech/istupakov/parakeet-tdt-0.6b-v3-onnx
+      speech: gpu-media-speech/speaches-ai/Kokoro-82M-v1.0-ONNX
+      uncensored: dayvault/local-pool:high
+
+  claude-opus:
+    defaultThinkingLevel: auto
+    modelRoles:
+      default: claude-bridge/claude-opus-5-5
+      plan: claude-bridge/claude-opus-5-5:xhigh
+      slow: claude-bridge/claude-opus-5-5:high
+      advisor: openai-codex/gpt-6.2-sol:xhigh
+      smol: claude-bridge/claude-sonnet-5-5:medium
+      task: claude-bridge/claude-sonnet-5-5:high
+      judge: dayvault/H2O-Lightning-4B
+      memory: claude-bridge/claude-haiku-5-5:low
+      tiny: claude-bridge/claude-haiku-5-5:low
+      commit: claude-bridge/claude-haiku-5-5:low
+      widget: claude-bridge/claude-haiku-5-5:low
+      vision: claude-bridge/claude-sonnet-5-5:high
+      image: dayvault-image/qwen-image-2.1
+      web: web/searxng
+      dictation: gpu-media-speech/istupakov/parakeet-tdt-0.6b-v3-onnx
+      speech: gpu-media-speech/speaches-ai/Kokoro-82M-v1.0-ONNX
+      uncensored: dayvault/local-pool:high
+
+  claude-fable-max:
+    defaultThinkingLevel: max
+    advisorEnabled: true
+    modelRoles:
+      default: claude-bridge/claude-fable-5-2
+      plan: claude-bridge/claude-fable-5-2:max
+      slow: claude-bridge/claude-fable-5-2:max
+      advisor: openai-codex/gpt-6.2-sol:max
+      smol: claude-bridge/claude-sonnet-5-5:medium
+      task: claude-bridge/claude-sonnet-5-5:max
+      judge: dayvault/H2O-Lightning-4B
+      memory: claude-bridge/claude-haiku-5-5:low
+      tiny: claude-bridge/claude-haiku-5-5:low
+      commit: claude-bridge/claude-haiku-5-5:low
+      widget: claude-bridge/claude-haiku-5-5:low
+      vision: claude-bridge/claude-sonnet-5-5:max
+      image: dayvault-image/qwen-image-2.1
+      web: web/searxng
+      dictation: gpu-media-speech/istupakov/parakeet-tdt-0.6b-v3-onnx
+      speech: gpu-media-speech/speaches-ai/Kokoro-82M-v1.0-ONNX
+      uncensored: dayvault/local-pool:high
+
+  codex-astra-ds-workers:
+    defaultThinkingLevel: auto
+    modelRoles:
+      default: openai-codex/gpt-6.3-astra
+      plan: openai-codex/gpt-6.3-astra:xhigh
+      slow: openai-codex/gpt-6.3-astra:high
+      advisor: claude-bridge/claude-opus-5-5:xhigh
+      smol: deepseek/deepseek-flash:low
+      task: deepseek/deepseek-flash:high
+      judge: dayvault/H2O-Lightning-4B
+      memory: deepseek/deepseek-flash:low
+      tiny: deepseek/deepseek-flash:low
+      commit: deepseek/deepseek-flash:low
+      widget: deepseek/deepseek-flash:low
+      vision: dayvault/local-pool:high
+      image: dayvault-image/qwen-image-2.1
+      web: web/searxng
+      dictation: gpu-media-speech/istupakov/parakeet-tdt-0.6b-v3-onnx
+      speech: gpu-media-speech/speaches-ai/Kokoro-82M-v1.0-ONNX
+      uncensored: dayvault/local-pool:high
+
+  codex-sol:
+    defaultThinkingLevel: auto
+    modelRoles:
+      default: openai-codex/gpt-6.2-sol
+      plan: openai-codex/gpt-6.2-sol:xhigh
+      slow: openai-codex/gpt-6.2-sol:high
+      advisor: claude-bridge/claude-opus-5-5:xhigh
+      smol: openai-codex/gpt-6.1-terra:medium
+      task: openai-codex/gpt-6.2-sol:high
+      judge: dayvault/H2O-Lightning-4B
+      memory: openai-codex/gpt-6-luna:low
+      tiny: openai-codex/gpt-6-luna:low
+      commit: openai-codex/gpt-6-luna:low
+      widget: openai-codex/gpt-6-luna:low
+      vision: dayvault/local-pool:high
+      image: dayvault-image/qwen-image-2.1
+      web: web/searxng
+      dictation: gpu-media-speech/istupakov/parakeet-tdt-0.6b-v3-onnx
+      speech: gpu-media-speech/speaches-ai/Kokoro-82M-v1.0-ONNX
+      uncensored: dayvault/local-pool:high

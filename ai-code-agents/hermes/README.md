@@ -29,10 +29,10 @@ Categories follow Hermes's own names (`software-development`, `devops`, `creativ
 | `smallwins` | `software-development/smallwins` | claude command |
 | `ce-qa` | `software-development/ce-qa` | claude command |
 | `ce-slop` | `software-development/ce-slop` | claude command |
-| `ce-cm` | `productivity/ce-cm` | claude command |
+| `ce-cm` | `productivity/ce-cm` | former claude command (retired there; maintained here) |
 | `standup-brief` | `productivity/standup-brief` | claude command |
 
-The `claude command` skills are ports of `../claude/commands/*.md` (the `ce/` commands are `ce-*`). They use Hermes' `delegate_task` in place of Claude subagents. `standup-brief` needs Slack and Supabase MCP servers configured in Hermes. `firm` and `plannotator-annotate|last|review` are not ported: same-named skills already exist in `../claude/skills`.
+The `claude command` skills are ports of `../claude/commands/*.md` (the `ce/` commands are `ce-*`). They use Hermes' `delegate_task` in place of Claude subagents. `standup-brief` needs Slack and Supabase MCP servers configured in Hermes. `firm` and `plannotator-annotate|last|review` are not ported: same-named skills already exist in `../claude/skills`. The exception is `ce-cm`: its claude original is retired (Craft Stack `/craft handoff` replaces it there), so the Hermes copy is now maintained here.
 
 Each skill's `agents/openai.yaml` is upstream metadata that Hermes ignores. The `writing-*` skills are marked in-progress upstream.
 

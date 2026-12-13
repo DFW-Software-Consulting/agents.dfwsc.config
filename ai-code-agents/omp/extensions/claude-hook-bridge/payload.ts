@@ -1,13 +1,15 @@
-// Builds the Claude-shaped PreToolUse payload for a bash call. Pure.
+// Builds Claude-shaped PreToolUse payloads. Pure.
 export type BridgeAgent = { kind?: string; id?: string; name?: string }
 export type PayloadInput = { command: string; cwd: string; sessionId: string; agent?: BridgeAgent }
+export type ToolPayloadInput = { toolName: string; toolInput: Record<string, unknown>; sessionId: string; agent?: BridgeAgent }
 
-export function buildPayload(input: PayloadInput): Record<string, unknown> {
+// One payload for any tool. `cwd` is not set here: runChain adds the resolved working directory to
+// every payload, so the payload and the spawn always agree.
+export function buildToolPayload(input: ToolPayloadInput): Record<string, unknown> {
   const payload: Record<string, unknown> = {
     hook_event_name: "PreToolUse",
-    tool_name: "Bash",
-    tool_input: { command: input.command },
-    cwd: input.cwd,
+    tool_name: input.toolName,
+    tool_input: input.toolInput,
     session_id: input.sessionId,
   }
   // Several scripts skip when agent_id is present, so it is set for subagents only.
@@ -16,4 +18,10 @@ export function buildPayload(input: PayloadInput): Record<string, unknown> {
     if (input.agent.name) payload.agent_type = input.agent.name
   }
   return payload
+}
+
+// The bash call's payload.
+export function buildPayload(input: PayloadInput): Record<string, unknown> {
+  const { hook_event_name, tool_name, tool_input, ...rest } = buildToolPayload({ toolName: "Bash", toolInput: { command: input.command }, sessionId: input.sessionId, agent: input.agent })
+  return { hook_event_name, tool_name, tool_input, cwd: input.cwd, ...rest }
 }

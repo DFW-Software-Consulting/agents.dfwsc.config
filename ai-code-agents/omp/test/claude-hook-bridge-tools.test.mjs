@@ -1,0 +1,336 @@
+// The bridge on omp tools other than bash, through the extension's tool_call handler, with the real
+// Claude hook scripts under a temp HOME and temp git repos. Per gate: one call that must be blocked
+// and one that must pass; plus multi-path and multi-task calls, internal URLs, calls that cannot be
+// judged, and a tool no gate covers.
+import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { dirname, join } from "node:path"
+import test from "node:test"
+import { fileURLToPath } from "node:url"
+
+const ompRoot = join(dirname(fileURLToPath(import.meta.url)), "..")
+const { makeExtension } = await import(join(ompRoot, "extensions/claude-hook-bridge/index.ts"))
+
+// Temp HOME with a primary checkout (main branch, one commit) and a linked worktree of it.
+const home = realpathSync(mkdtempSync(join(tmpdir(), "bridge-tools-")))
+mkdirSync(join(home, ".claude"))
+const primary = join(home, "primary")
+const linked = join(home, "linked")
+mkdirSync(primary)
+const gitEnv = { ...process.env, HOME: home, GIT_CONFIG_GLOBAL: join(home, "gitconfig"), GIT_CONFIG_NOSYSTEM: "1" }
+for (const k of Object.keys(gitEnv)) if (/^(CLAUDE_|OMP_)/.test(k)) delete gitEnv[k]
+const git = (...a) => execFileSync("git", a, { cwd: primary, env: gitEnv })
+git("init", "-q", "-b", "main")
+git("config", "user.name", "t")
+git("config", "user.email", "t@example.invalid")
+writeFileSync(join(primary, "a.txt"), "a\n")
+git("add", "a.txt")
+git("commit", "-q", "-m", "init")
+git("worktree", "add", "-q", "-b", "feature", linked)
+writeFileSync(join(home, ".claude", "shared-db-gate.conf"), "PROJECT_REFS=sharedref\nSCHEMA=shared\n")
+test.after(() => rmSync(home, { recursive: true, force: true }))
+
+const scriptEnv = { ...gitEnv, PUBLIC_TEXT_GATE_NO_NETWORK: "1" }
+const handler = (deps = {}) => {
+  let h
+  makeExtension({ env: {}, scriptEnv, ...deps })({ on: (e, fn) => e === "tool_call" && (h = fn) })
+  return h
+}
+const ctxOf = (cwd, kind = "main") => ({ cwd, agent: { kind, id: kind === "sub" ? "a1" : "m", name: kind === "sub" ? "task" : "main" }, sessionManager: { getSessionId: () => "s1" } })
+const call = (toolName, input, cwd = linked, kind = "main") => handler()({ toolName, input }, ctxOf(cwd, kind))
+const blocked = (r) => r?.block === true
+
+// --- gate 2 and 1: worktree-gate and merge-gate on every file-writing tool ---
+for (const [tool, input] of [
+  ["write", { path: join(primary, "new.txt"), content: "x" }],
+  ["edit", { path: join(primary, "a.txt"), old_string: "a", new_string: "b" }],
+  ["ast_edit", { ops: [{ pat: "a", out: "b" }], paths: [join(primary, "a.txt")] }],
+]) {
+  test(`worktree gate: ${tool} into the primary checkout is blocked`, async () => {
+    const r = await call(tool, input)
+    assert.equal(blocked(r), true)
+    assert.match(r.reason, /worktree-gate\.sh/)
+    assert.match(r.reason, /primary checkout/)
+  })
+}
+
+test("worktree gate: a write into the linked worktree passes with no warning", async () => {
+  const r = await call("write", { path: join(linked, "new.txt"), content: "x" })
+  assert.equal(r, undefined)
+})
+
+test("a relative path resolves against the session cwd", async () => {
+  assert.equal(blocked(await call("write", { path: "rel.txt", content: "x" }, primary)), true)
+  assert.equal(await call("write", { path: "rel.txt", content: "x" }, linked), undefined)
+})
+
+test("a ~ path is expanded with the scripts' HOME before the gate judges it", async () => {
+  assert.equal(blocked(await call("write", { path: "~/primary/tilde.txt", content: "x" })), true)
+})
+
+test("merge gate: writing a Claude transcript (.jsonl under projects/) is blocked", async () => {
+  const r = await call("write", { path: join(home, ".claude", "projects", "p", "s.jsonl"), content: "{}" })
+  assert.equal(blocked(r), true)
+  assert.match(r.reason, /merge-gate\.sh/)
+})
+
+test("merge gate: a merge on the bash tool is blocked (no approval transcript in omp)", async () => {
+  const sha = "a".repeat(40)
+  const r = await call("bash", { command: `gh pr merge 5 --repo o/r --squash --match-head-commit ${sha}` })
+  assert.equal(blocked(r), true)
+  assert.match(r.reason, /merge-gate\.sh/)
+})
+
+test("merge gate: an ordinary bash command is not affected", async () => {
+  assert.equal(await call("bash", { command: "ls" }), undefined)
+})
+
+test("a multi-path edit is blocked when only the second path is in the primary checkout", async () => {
+  const input = `[${join(linked, "a.txt")}#ABCD]\n1ab|x\n\n[${join(primary, "a.txt")}#ABCD]\n1ab|y\n`
+  const r = await call("edit", { input })
+  assert.equal(blocked(r), true)
+  assert.ok(r.reason.includes(join(primary, "a.txt")), r.reason)
+  // The same call with both paths in the linked worktree passes.
+  const ok = `[${join(linked, "a.txt")}#ABCD]\n1ab|x\n\n[${join(linked, "b.txt")}#ABCD]\n1ab|y\n`
+  assert.equal(await call("edit", { input: ok }), undefined)
+})
+
+test("a multi-path edit through the derived `paths` field is judged per path", async () => {
+  const r = await call("edit", { paths: [join(linked, "a.txt"), join(primary, "a.txt")], input: "@@:open x\n" })
+  assert.equal(blocked(r), true)
+})
+
+test("ast_edit judges every entry of paths", async () => {
+  const r = await call("ast_edit", { ops: [{ pat: "a", out: "b" }], paths: [join(linked, "a.txt"), join(primary, "a.txt")] })
+  assert.equal(blocked(r), true)
+  assert.equal(await call("ast_edit", { ops: [{ pat: "a", out: "b" }], paths: [join(linked, "a.txt")] }), undefined)
+})
+
+test("an internal URL target is not a file on disk: no file gate judges it", async () => {
+  assert.equal(await call("write", { path: "local://PLAN.md", content: "x" }, primary), undefined)
+})
+
+// --- gate 5: read-size-gate on read ---
+const big = join(home, "big.txt")
+writeFileSync(big, Array.from({ length: 500 }, (_, i) => `line ${i}`).join("\n") + "\n")
+writeFileSync(join(home, "small.txt"), "one\ntwo\n")
+writeFileSync(join(home, "odd:name.txt"), Array.from({ length: 500 }, () => "x").join("\n") + "\n")
+
+test("read gate: a whole large file is blocked for the main agent", async () => {
+  const r = await call("read", { path: big })
+  assert.equal(blocked(r), true)
+  assert.match(r.reason, /read-size-gate\.sh/)
+})
+
+test("read gate: a bounded line range of a large file passes", async () => {
+  assert.equal(await call("read", { path: `${big}:10-60` }), undefined)
+  assert.equal(await call("read", { path: `${big}:100+50:raw` }), undefined)
+  assert.equal(await call("read", { path: `${big}:-40` }), undefined)
+})
+
+test("read gate: an open-ended or oversized range of a large file is still blocked", async () => {
+  assert.equal(blocked(await call("read", { path: `${big}:10-` })), true)
+  assert.equal(blocked(await call("read", { path: `${big}:1-400` })), true)
+  assert.equal(blocked(await call("read", { path: `${big}:raw` })), true)
+})
+
+test("read gate: a small file, a subagent, a directory and a missing file pass", async () => {
+  assert.equal(await call("read", { path: join(home, "small.txt") }), undefined)
+  assert.equal(await call("read", { path: big }, linked, "sub"), undefined)
+  assert.equal(await call("read", { path: home }), undefined)
+  assert.equal(await call("read", { path: join(home, "nope.txt") }), undefined)
+})
+
+test("read gate: a file whose real name ends in a colon suffix is judged by the whole name", async () => {
+  assert.equal(blocked(await call("read", { path: join(home, "odd:name.txt") })), true)
+})
+
+test("read gate: internal URLs and web URLs are not files on disk and pass", async () => {
+  for (const path of ["omp://tools/read.md", "local://PLAN.md", "agent://abc/out", "skill://x/SKILL.md", "https://example.com/x"]) {
+    assert.equal(await call("read", { path }), undefined, path)
+  }
+})
+
+test("read gate: a file:// URL is judged as the file it names", async () => {
+  assert.equal(blocked(await call("read", { path: `file://${big}` })), true)
+})
+
+test("read gate: range arguments outside the path cannot be judged, so the call is blocked", async () => {
+  const r = await call("read", { path: big, limit: 10 })
+  assert.equal(blocked(r), true)
+  assert.match(r.reason, /path/)
+})
+
+// --- gate 3: shared-db-write-gate on the SQL MCP tools ---
+test("shared-db gate: a migration against the shared project is blocked (omp name mcp__<server>_apply_migration)", async () => {
+  const r = await call("mcp__supabase_apply_migration", { project_id: "sharedref", name: "m", query: "create table t(id int)" })
+  assert.equal(blocked(r), true)
+  assert.match(r.reason, /shared-db-write-gate\.sh/)
+})
+
+test("shared-db gate: the doubled Claude spelling is judged the same way", async () => {
+  assert.equal(blocked(await call("mcp__supabase__apply_migration", { project_id: "sharedref", name: "m", query: "select 1" })), true)
+})
+
+test("shared-db gate: a read-only query and another project pass", async () => {
+  assert.equal(await call("mcp__supabase_execute_sql", { project_id: "sharedref", query: "select 1" }), undefined)
+  assert.equal(await call("mcp__supabase_apply_migration", { project_id: "otherref", name: "m", query: "select 1" }), undefined)
+})
+
+test("shared-db gate: an MCP tool that is not a SQL tool runs no script", async () => {
+  assert.equal(await call("mcp__supabase_list_tables", { project_id: "sharedref" }), undefined)
+})
+
+// --- gate 4: no-google-url-redirect on MCP send tools and bash ---
+const redirect = "see https://www.google.com/url?q=https://example.com&sa=D"
+test("google redirect gate: an MCP send tool with a redirect link is blocked", async () => {
+  const r = await call("mcp__gmail_send_email", { to: "a@example.com", body: redirect })
+  assert.equal(blocked(r), true)
+  assert.match(r.reason, /no-google-url-redirect\.sh/)
+})
+
+test("google redirect gate: draft, reply and forward tools are judged; a direct link passes", async () => {
+  for (const tool of ["mcp__gmail_create_draft", "mcp__gmail_reply_to_thread", "mcp__gmail_forward_message"]) {
+    assert.equal(blocked(await call(tool, { body: redirect })), true, tool)
+    assert.equal(await call(tool, { body: "see https://example.com/x" }), undefined, tool)
+  }
+})
+
+test("google redirect gate: a non-mail MCP tool carrying the same text runs no script", async () => {
+  assert.equal(await call("mcp__gmail_search_threads", { query: redirect }), undefined)
+})
+
+test("google redirect gate: bash naming a mail sender with a redirect link is blocked", async () => {
+  const r = await call("bash", { command: `echo '${redirect}' | sendmail me@example.com` })
+  assert.equal(blocked(r), true)
+  assert.match(r.reason, /no-google-url-redirect\.sh/)
+})
+
+// --- gate 6: require-acceptance-criteria on the task tool ---
+const brief = (done = true) => `Fix the thing in src/a.ts.\n${done ? "\nDone when:\n- the test passes\n" : ""}`
+test("task gate: a brief without a Done when section is blocked", async () => {
+  const r = await call("task", { task: brief(false), solutionSpace: "one fix" })
+  assert.equal(blocked(r), true)
+  assert.match(r.reason, /require-acceptance-criteria\.sh/)
+  assert.match(r.reason, /Done when/)
+})
+
+test("task gate: a brief with a Done when section passes", async () => {
+  assert.equal(await call("task", { task: brief(true), solutionSpace: "one fix" }), undefined)
+})
+
+test("task gate: in a batch every task is checked; one lacking Done when blocks the call", async () => {
+  const mk = (a, b) => ({ context: "shared background", tasks: [{ name: "One", task: brief(a), solutionSpace: "s" }, { name: "Two", task: brief(b), solutionSpace: "s" }] })
+  assert.equal(await call("task", mk(true, true)), undefined)
+  assert.equal(blocked(await call("task", mk(true, false))), true)
+  assert.equal(blocked(await call("task", mk(false, true))), true)
+})
+
+test("task gate: Done when in the shared context covers every task of the batch", async () => {
+  const input = { context: "Done when:\n- all green", tasks: [{ task: "a", solutionSpace: "s" }, { task: "b", solutionSpace: "s" }] }
+  assert.equal(await call("task", input), undefined)
+})
+
+test("task gate: a read-only agent type is exempt, and a task given as steps is read", async () => {
+  assert.equal(await call("task", { agent: "Explore", task: "look around", solutionSpace: "s" }), undefined)
+  assert.equal(blocked(await call("task", { steps: ["first", "second"], solutionSpace: "s" })), true)
+  assert.equal(await call("task", { steps: ["first", "Done when: ok"], solutionSpace: "s" }), undefined)
+})
+
+test("task gate: a task call made by a subagent is not gated (the scripts skip subagents)", async () => {
+  assert.equal(await call("task", { task: "no criteria", solutionSpace: "s" }, linked, "sub"), undefined)
+})
+
+// --- gate 7: no per-call model requirement ---
+test("no model gate: a task call with no model argument is not refused for it", async () => {
+  assert.equal(await call("task", { task: brief(true), solutionSpace: "s" }), undefined)
+})
+
+// --- unjudgeable arguments of a gated tool are blocked ---
+const unjudgeable = [
+  ["write", {}],
+  ["write", { path: 5, content: "x" }],
+  ["write", undefined],
+  ["edit", { old_string: "a", new_string: "b" }],
+  ["edit", { input: "this names no file" }],
+  ["edit", { paths: "not-a-list" }],
+  ["ast_edit", { ops: [] }],
+  ["ast_edit", { paths: [] }],
+  ["read", {}],
+  ["read", { path: 5 }],
+  ["task", {}],
+  ["task", { task: 5 }],
+  ["task", { tasks: [] }],
+  ["task", { tasks: [{ name: "x" }], solutionSpace: "s" }],
+  ["task", { tasks: "no" }],
+  ["mcp__supabase_execute_sql", "select 1"],
+  ["mcp__gmail_send_email", null],
+]
+for (const [tool, input] of unjudgeable) {
+  test(`${tool} with unjudgeable arguments ${JSON.stringify(input)} is blocked, not passed`, async () => {
+    const r = await call(tool, input)
+    assert.equal(blocked(r), true)
+    assert.match(r.reason, /claude-hook-bridge/)
+  })
+}
+
+// --- ungated tools run no script ---
+test("an ungated tool passes and starts no script", async () => {
+  let chains = 0
+  const h = handler({ runTool: async () => (chains++, { block: true, reason: "must not run", notices: [], warnings: [] }), run: async () => (chains++, { block: true, reason: "must not run", notices: [], warnings: [] }) })
+  for (const toolName of ["grep", "glob", "todo", "ask", "wait", "eval", "github", "mcp__supabase_list_tables", "mcp__gmail_search_threads"]) {
+    assert.equal(await h({ toolName, input: { x: 1 } }, ctxOf(primary)), undefined, toolName)
+  }
+  assert.equal(chains, 0)
+})
+
+// --- only the scripts whose gate fits the tool run ---
+test("a file tool call runs only the worktree and merge gates", async () => {
+  let seen
+  const h = handler({ runTool: async (o) => ((seen = o.steps.map((s) => s.script.file)), { block: false, notices: [], warnings: [] }) })
+  await h({ toolName: "write", input: { path: join(linked, "x.txt"), content: "x" } }, ctxOf(linked))
+  assert.deepEqual(seen, ["worktree-gate.sh", "merge-gate.sh"])
+  await h({ toolName: "read", input: { path: join(home, "small.txt") } }, ctxOf(linked))
+  assert.deepEqual(seen, ["read-size-gate.sh"])
+  await h({ toolName: "task", input: { task: "x", solutionSpace: "s" } }, ctxOf(linked))
+  assert.deepEqual(seen, ["require-acceptance-criteria.sh"])
+  await h({ toolName: "mcp__gmail_send_email", input: { body: "x" } }, ctxOf(linked))
+  assert.deepEqual(seen, ["no-google-url-redirect.sh"])
+})
+
+// --- failure behaviour carries over ---
+test("an exception while running a tool's chain blocks the call and names the recovery switch", async () => {
+  const h = handler({ runTool: async () => { throw new Error("boom") } })
+  const r = await h({ toolName: "write", input: { path: join(linked, "x.txt"), content: "x" } }, ctxOf(linked))
+  assert.equal(r.block, true)
+  assert.match(r.reason, /boom/)
+  assert.match(r.reason, /OMP_HOOK_BRIDGE=off/)
+})
+
+test("OMP_HOOK_BRIDGE=off switches the new gates off too, with one notice", async () => {
+  const h = handler({ env: { OMP_HOOK_BRIDGE: "off" } })
+  const first = await h({ toolName: "write", input: { path: join(primary, "x.txt"), content: "x" } }, ctxOf(primary))
+  assert.match(first.additionalContext, /OMP_HOOK_BRIDGE=off/)
+  assert.equal(first.block, undefined)
+  assert.equal(await h({ toolName: "write", input: { path: join(primary, "x.txt"), content: "x" } }, ctxOf(primary)), undefined)
+})
+
+test("a missing script blocks the call and names the script", async () => {
+  const empty = mkdtempSync(join(home, "empty-"))
+  const r = await handler({ claudeDir: empty })({ toolName: "write", input: { path: join(linked, "x.txt"), content: "x" } }, ctxOf(linked))
+  assert.equal(r.block, true)
+  assert.match(r.reason, /OMP_HOOK_BRIDGE_CLAUDE_DIR/)
+})
+
+test("a gate's off-file in ~/.claude still switches that gate off", async () => {
+  const off = join(home, ".claude", "worktree-gate.off")
+  writeFileSync(off, "")
+  try {
+    assert.equal(await call("write", { path: join(primary, "x.txt"), content: "x" }), undefined)
+  } finally {
+    rmSync(off)
+  }
+  assert.equal(blocked(await call("write", { path: join(primary, "x.txt"), content: "x" })), true)
+})

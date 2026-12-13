@@ -44,7 +44,7 @@ const onlyKeys = (v: Record<string, unknown>, keys: string[]) => Object.keys(v).
 // `@@:open path`, apply_patch `*** Add|Update|Delete File:` / `*** Move to:`, and `# path` sections.
 // Returns every path the text names, or undefined when the text does not open with a header the
 // gate can parse.
-function textTargets(text: string): string[] | undefined {
+export function textTargets(text: string): string[] | undefined {
   const first = text.split("\n").find((l) => l.trim() !== "")
   if (first === undefined || !/^(\[[^\]\n]+#[^\]\n]*\]|@@:open[ \t]|\*\*\* Begin Patch|# \S)/.test(first.trimStart())) return undefined
   const paths: string[] = []

@@ -219,15 +219,63 @@ been run live.
 
 ## Hook bridge
 
-`omp/extensions/claude-hook-bridge/` runs the Claude hook scripts on omp's `bash`
-tool calls. In orchestrator mode only subagents have a shell, so this is where it matters. On each shell command, for the main agent and for subagents, it sends
-the script a Claude-style PreToolUse payload (command, the session's working directory, session id, plus the
-agent id and name for a subagent) and runs these scripts in this order, the first
-block winning and later scripts not running: `git-guard.sh` (git guard),
-`commit-gate.sh`, `pr-gate.sh`, `checks-gate.sh`, `public-repo-text-gate.sh`
-(public-text gate), `worktree-gate.sh` and `no-agent-mention.py`. They are the
-scripts under `claude/local-hooks` and `claude/hooks`; needs `bash`, `python3`,
-`jq` and `git` on PATH.
+`omp/extensions/claude-hook-bridge/` runs the Claude hook scripts on omp tool calls. In
+orchestrator mode only subagents have a shell, so the bash gates matter there; the file, read,
+task and MCP gates below also cover the main agent. For each call it sends the script a
+Claude-style PreToolUse payload (the session's working directory, session id, plus the agent id
+and name for a subagent) and runs only the scripts registered for that tool, in this order, the
+first block winning and later scripts not running. They are the scripts under `claude/local-hooks`
+and `claude/hooks`; needs `bash`, `python3`, `jq` and `git` on PATH.
+
+| omp tool | Scripts (in order) | What the bridge sends |
+|----------|--------------------|-----------------------|
+| `bash` | `git-guard.sh`, `commit-gate.sh`, `pr-gate.sh`, `checks-gate.sh`, `public-repo-text-gate.sh`, `worktree-gate.sh`, `no-agent-mention.py`, `merge-gate.sh`, `no-google-url-redirect.sh` | `Bash` with `command` |
+| `write`, `edit`, `ast_edit` | `worktree-gate.sh`, `merge-gate.sh` | one `Write`/`Edit` payload per target path, `file_path` only (no content) |
+| `read` | `read-size-gate.sh` | `Read` with `file_path` and, for a bounded line range, `limit` |
+| `task` | `require-acceptance-criteria.sh` | one `Task` payload per subagent, `prompt` and `subagent_type` |
+| MCP `*execute_sql`, `*apply_migration` | `shared-db-write-gate.sh` | the tool's own arguments, under the Claude name `mcp__<server>__<tool>` |
+| MCP tools with `send`, `reply`, `forward` or `draft` in the name | `no-google-url-redirect.sh` | the tool's own arguments |
+
+Any other tool (grep, glob, todo, eval, github, ...) passes with no script run. The scripts are
+unchanged; the delegate gate has its own omp port (`delegate-gate/`) and is not bridged.
+
+How omp's arguments map (from `omp://tools/*.md` and the omp source; v19.6.0):
+
+- File tools. `write` takes `path`; `edit` takes `path` (replace and patch modes), `edits[].rename`,
+  or a text `input` whose `[PATH#TAG]`, `@@:open`, `*** Add|Update|Delete File:`, `*** Move to:`,
+  `MV` and `# path` headers name every file; omp also adds derived `path` and `paths` fields to the
+  event. `ast_edit` takes `paths` (files, directories, globs). Every target of the call is judged, one
+  script run per path, so a call naming several files is blocked when any one of them is. Relative
+  paths resolve against the session working directory; `~`, `@~`, `file://`, a stray leading colon
+  and a copied `[path#TAG]` wrapper are expanded the way omp does before the script sees the path.
+  Internal URLs (`local://`, `agent://`, `omp://`, ...) are not files on disk and are skipped; a call
+  whose targets are all internal runs no script. A call naming no readable target is blocked.
+- `read` takes one `path` with the line range inline (`file:10-60`, `file:100+50`, `file:-40`,
+  comma lists, `:raw`). The bridge peels the selector off (a file whose real name ends in
+  selector-like text wins, as in omp) and turns a bounded range into the `limit` the Claude gate
+  understands (ranges sum up; open-ended, a bare line number and no range mean no limit, so a large
+  file is blocked). `read` has no other arguments, so a call carrying `offset`, `limit` or similar
+  is blocked with a note to put the range in `path`. Internal and web URLs are not judged. An
+  archive member, SQLite selector or JSON query on a large file is judged by the file part only
+  when it resolves to a regular file; otherwise the script allows it.
+- `task` takes either one task (`task` or `steps`, `agent`) or a batch (`context`, `tasks[]`). One
+  payload per subagent: its brief is the shared `context` plus the task text, and `agent` is sent as
+  `subagent_type`, so the scripts' exempt agent types apply by exact name. Every task of a batch is
+  checked; one without a "Done when" section blocks the call. A call with no task text is blocked.
+- MCP tools. omp names them `mcp__<server>_<tool>` (single underscore; the model may also emit
+  Claude's `mcp__<server>__<tool>`, which the bridge reads too). The SQL gate matches on the name
+  ending in `execute_sql` or `apply_migration` and sees the name rewritten to Claude's spelling,
+  which its script needs. omp shortens names over 64 characters with a hash; names of 60 or more
+  characters are searched for the tool words instead. MCP arguments that are not an object are blocked.
+- Subagent calls carry `agent_id`, which several scripts treat as "not the main session" (the read
+  and task gates skip subagents, as in Claude).
+
+Not bridged on purpose: `require-agent-model.sh`. Claude's gate demands a `model` argument on every
+subagent call. omp's `task` tool does have an optional per-call `model`, but it is accepted only when
+the setting `task.perCallModel` is `on` (it reads `off` in this install) and only for models the
+operator has approved; otherwise the call fails before it starts. Requiring `model` would therefore
+refuse every `task` call. omp agent files choose models by role (see Model roles), and the model-role
+choice is on hold, so no model config was changed. Revisit when per-call models are enabled.
 
 How a result maps: a `deny` is a block with the script's reason; exit code 2 blocks
 with its stderr; the old top-level `decision: "block"` counts as deny; an `ask`
@@ -264,10 +312,22 @@ The scripts keep reading their config and off-files under `~/.claude`, so one
 off-file (for example `~/.claude/git-guard.off`) switches that gate off for both
 Claude Code and omp. The bridge's own recovery switch is the environment variable above.
 
-Not covered in omp: file tools (`read`, `write`, `edit`; the delegate gate limits the main agent's), MCP tools, the `eval`
-tool, and end-of-turn checks (the reply cap, the completion line, hand-back
-checks). The read-size, shared-database and merge gates and the per-call model
-requirement are also not bridged. Follow those rules by hand.
+Not covered in omp: the `eval` tool and other tools that can write (`github`, `gitlab`,
+`manage_skill`, `memory_edit`), end-of-turn checks (the reply cap, the completion line, hand-back
+checks), prompt and session reminders, and the per-call model requirement (above). Follow those
+rules by hand. The merge gate can never find an approval in omp (it reads a Claude session
+transcript), so a `gh pr merge` from the bash tool is always blocked; the person runs it with the
+`!` prefix.
+
+Timing: the bash chain is now nine scripts. Measured on this machine with a temp repo, a bash call
+takes about 80 ms for `ls` and about 230 ms for `git status` (the original seven: about 60 and 220
+ms), far below the 25-second deadline. A file call runs two scripts per path, a read one script.
+
+Script reuse: the runner is `runChain` in `run.ts` (steps of script plus payloads, one deadline,
+the same failure rules); `buildToolPayload` in `payload.ts` builds a payload and `scriptsFor` in
+`manifest.ts` lists the scripts of a kind. `plan.ts` maps tool arguments to payloads. The plan code
+imports one function from `delegate-gate/decide.ts` (`textTargets`, the edit-text header parser), so
+the two extension folders are installed together, as setup does.
 
 Status: unit-tested and load-tested only. A live block in a logged-in omp session
 has not been run.

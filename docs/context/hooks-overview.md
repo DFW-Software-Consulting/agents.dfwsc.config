@@ -4,7 +4,7 @@ This repository only tracks the scripts. Which of them are registered is decided
 
 Scripts live in `ai-code-agents/claude/local-hooks/`, `hooks/` and `personal-hooks/`.
 
-omp does not read Claude settings, but its `claude-hook-bridge` extension (`ai-code-agents/omp/extensions/`) runs git-guard, commit-gate, pr-gate, checks-gate, public-repo-text-gate, worktree-gate and no-agent-mention on omp shell commands only (in omp only subagents have a shell, since the main session is the orchestrator), sharing their `~/.claude` off-files; no other script here is enforced in omp.
+omp does not read Claude settings, but its `claude-hook-bridge` extension (`ai-code-agents/omp/extensions/`) runs git-guard, commit-gate, pr-gate, checks-gate, public-repo-text-gate, worktree-gate, no-agent-mention, merge-gate and no-google-url-redirect on omp `bash` calls (in omp only subagents have a shell, since the main session is the orchestrator), worktree-gate and merge-gate on `write`, `edit` and `ast_edit` (every target path), read-size-gate on `read`, require-acceptance-criteria on `task` (every task of a batch), shared-db-write-gate on the `*execute_sql` and `*apply_migration` MCP tools and no-google-url-redirect on MCP send, reply, forward and draft tools, sharing their `~/.claude` off-files. A call of one of those tools whose arguments cannot be read is blocked. require-agent-model is not bridged (omp's `task` accepts a per-call `model` only when `task.perCallModel` is on, so requiring it would refuse every call), and end-of-turn, prompt and session scripts are not bridged yet; see `ai-code-agents/omp/README.md`.
 
 ## Scripts
 | Script | Event, matcher | What it does | Off switch |

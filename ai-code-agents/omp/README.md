@@ -219,7 +219,8 @@ been run live.
 
 ## Hook bridge
 
-`omp/extensions/claude-hook-bridge/` runs the Claude hook scripts on omp tool calls. In
+`omp/extensions/claude-hook-bridge/` runs the Claude hook scripts on omp tool calls (and, in the
+lifecycle section below, on end of turn, prompts, session and subagent start and hand-back). In
 orchestrator mode only subagents have a shell, so the bash gates matter there; the file, read,
 task and MCP gates below also cover the main agent. For each call it sends the script a
 Claude-style PreToolUse payload (the session's working directory, session id, plus the agent id
@@ -313,9 +314,8 @@ off-file (for example `~/.claude/git-guard.off`) switches that gate off for both
 Claude Code and omp. The bridge's own recovery switch is the environment variable above.
 
 Not covered in omp: the `eval` tool and other tools that can write (`github`, `gitlab`,
-`manage_skill`, `memory_edit`), end-of-turn checks (the reply cap, the completion line, hand-back
-checks), prompt and session reminders, and the per-call model requirement (above). Follow those
-rules by hand. The merge gate can never find an approval in omp (it reads a Claude session
+`manage_skill`, `memory_edit`), the display condenser and the per-call model requirement (above); the
+lifecycle scripts have their own section below. Follow those rules by hand. The merge gate can never find an approval in omp (it reads a Claude session
 transcript), so a `gh pr merge` from the bash tool is always blocked; the person runs it with the
 `!` prefix.
 
@@ -324,13 +324,97 @@ takes about 80 ms for `ls` and about 230 ms for `git status` (the original seven
 ms), far below the 25-second deadline. A file call runs two scripts per path, a read one script.
 
 Script reuse: the runner is `runChain` in `run.ts` (steps of script plus payloads, one deadline,
-the same failure rules); `buildToolPayload` in `payload.ts` builds a payload and `scriptsFor` in
-`manifest.ts` lists the scripts of a kind. `plan.ts` maps tool arguments to payloads. The plan code
+the same failure rules); `buildToolPayload` and `buildEventPayload` in `payload.ts` build a payload and
+`scriptsFor` in `manifest.ts` lists the scripts of a kind. `plan.ts` maps tool arguments to payloads. The plan code
 imports one function from `delegate-gate/decide.ts` (`textTargets`, the edit-text header parser), so
 the two extension folders are installed together, as setup does.
 
 Status: unit-tested and load-tested only. A live block in a logged-in omp session
 has not been run.
+
+## Lifecycle hooks (end of turn, prompt, session and subagent start, hand-back)
+
+`events.ts` in the same extension runs the Claude scripts that are not tool gates. Unlike the gates
+above they are advisory: a missing script, a crash, an odd exit code, garbage output, a timeout, a
+missing `bash`, `jq` or `python3`, a missing working directory, the 25-second deadline and an error in
+the bridge's own code all end in one warning (shown with `ctx.ui.notify`) and the turn or prompt goes on.
+Only a script's own verdict counts. The same runner, `runChain`, serves both: its `advisory` option
+turns infrastructure failures into warnings, `joinBlocks` runs every script and joins the reasons of all
+that block, and `plainContext` reads non-JSON stdout as context (the prompt scripts print plain text).
+Pre-tool behaviour is unchanged.
+
+| Claude hook | Scripts (in order) | omp event | What the bridge sends | What a block or output does | On failure |
+|-------------|--------------------|-----------|-----------------------|-----------------------------|------------|
+| Stop | `enforce-response-cap.sh`, `completion-gate.sh`, `brain-pr-ask-gate.sh` | `session_stop`, main session only | `Stop`, `stop_hook_active` (omp's own value), `last_assistant_message` as plain text (the text parts joined, no thinking), no `transcript_path` | Every blocking reason is joined (each names its script) into one `{ continue: true, additionalContext }`: one hidden continuation turn | Turn ends, warning |
+| UserPromptSubmit | `delegate-reminder.sh`, `reply-cap-prompt.sh`, `clock-reminder.sh`, `completion-gate.sh` | `before_agent_start`, main session, `reason: "prompt"` | `UserPromptSubmit` with `prompt` | Output becomes one message: `customType` `claude-hook-context`, `display: false`, `attribution: "agent"` (hidden, never shown as the person's words). A `systemMessage` is shown to the person as a notice | Prompt goes through, warning |
+| SessionStart | `context-docs-start.sh`, `clock-reminder.sh` | the first `before_agent_start` of a session, and the first after `session_clear` | `SessionStart` with `source` `startup` or `clear` | Same message, ahead of the prompt reminders (one handler, one message) | Same |
+| SubagentStart | `context-docs-start.sh` | a subagent's first `before_agent_start` | `SubagentStart` with `agent_id`, `agent_type` | Same message | Same |
+| SubagentStop, SubagentHandback | `handback-gate.sh` | `tool_call` of a subagent's `yield` | `PreToolUse` for `SubagentHandback`, `tool_input.message` = the report | A sent-back report refuses the yield with the script's reason; the subagent fixes it and yields again | Yield goes through, warning |
+| PostToolUseFailure (`mcp__brain__.*`) | `brain-schema-hint.sh` | `tool_result` with `isError`, tools named `mcp__brain_*` or `mcp__brain__*` | `PostToolUseFailure`, name rewritten to `mcp__brain__<tool>`, `tool_input`, `tool_use_id`, `error` text | Hint returned as `additionalContext` | Result untouched, warning |
+
+Details that matter:
+
+- No endless loops. A Stop block asks omp for a continuation with `continue: true`, never `decision: "block"`:
+  omp caps `continue` continuations at 8 per chain (`SESSION_STOP_CONTINUATION_CAP`) and does not cap a
+  block. The scripts' own single retry is the real limit: `enforce-response-cap`, `completion-gate` and
+  `brain-pr-ask-gate` all stay silent when `stop_hook_active` is true. The bridge adds a hard guard: it
+  passes `stop_hook_active` through truthfully, and if a script blocks anyway while it is true the block is
+  dropped with a warning, so one failed check continues the session once and never twice.
+- omp does not emit `session_stop` for an aborted turn, while a background job, child agent or queued
+  message will resume the run, or for subagents. It does emit it after an errored turn, so the bridge skips a
+  last message whose `stopReason` is not `stop` (error, aborted, length) or that is missing.
+- Reply cap: main session only (omp emits no `session_stop` for a subagent and the bridge also skips one;
+  `agent_id` and `agent_type` are set for subagents only, since scripts treat `agent_id` as "not the main
+  session"). Approvals ("go long", "limit off", "limit on") work because every event sends the session
+  manager's `getSessionId()`; `session_stop`'s own `session_id` can be a provider session id, so it is not
+  used. The scripts' state (`reply-cap-approval-<id>`, the completion gate's baseline, hand-back counts, hint
+  markers) sits under `${XDG_CACHE_HOME:-~/.cache}/claude-hooks`, shared with live Claude sessions.
+- `transcript_path` is omitted everywhere: omp's session file is not Claude's transcript format. The reply
+  cap and completion gate read `last_assistant_message` first; the completion gate then cannot tell which
+  tools a turn used and judges by changed files alone (as it does for a payload with no transcript).
+- Context docs and the clock reminders arrive once per session (tracked by session id) and again after
+  `session_clear`; a new or resumed session id counts as a new start. After a compaction they are not
+  repeated.
+- A subagent's yield is judged only when it is terminal (no array `type`), carries no `error`, and has
+  report text: a string `data`, or the string values of an object `data` joined in order (`data` is a free-form
+  object unless the task has an output schema). Structured results with no text are not judged. The script
+  sends a report back twice at most per subagent, then lets it through.
+- `OMP_HOOK_BRIDGE=off` switches these off with the tool gates; `~/.claude` off-files (for example
+  `completion-gate.off`, `acceptance-gate.off`) keep working. Each event has one 25-second deadline under
+  omp's 30-second handler limit; each script also keeps the 10-second limit.
+
+Evidence for the choices (omp v19.6.0 source, `session/agent-session.ts`, `extensibility/`):
+
+- Subagent hand-back. omp has no SubagentStop event. `session_stop` is emitted only when the session is not a
+  subagent (`#agentKind === "sub"` returns early), and a subagent ends its run by calling `yield` (its
+  schema is `{ data, error, type }`), so the `tool_call` for `yield` is the last point where the subagent can
+  still fix its report. The parent's `task` tool_result is too late: the subagent has finished.
+- hook-router and domain hooks. `local-hooks/domains/` holds one hook, `craft/PostToolUse/brain-task-reminder.sh`
+  (matcher `Bash`, run after `git push` and `gh pr create`); `dfwsc/` is empty. None sits on Stop,
+  UserPromptSubmit, SessionStart, SubagentStart or SubagentStop, or on a Brain tool, so the router has
+  nothing to run for the bridged events and is not bridged. That one hook writes the marker that
+  `brain-pr-ask-gate.sh` looks for, so under omp the PR question stays silent (it is bridged as asked, but no
+  marker is written); a subagent opens the PR, and the marker is keyed by the session id, which differs from
+  the main session's in omp.
+
+Left out on purpose:
+
+| Script | Reason |
+|--------|--------|
+| `auto-ask-work.sh`, `sync-memory.sh` | Claude-session tooling (they live in `~/.claude-personal`, not in this repo). |
+| `craft-stack-update-check.sh` | Checks a Claude plugin that omp does not have. |
+| `message-display-cap.sh` | It rewrites what the person sees while the original stays in the transcript, working on streamed batches (`delta`, `index`, `final`). omp's closest hook, `assistant_message`, replaces a finalized message in history, persistence and the next provider request, and does not retract streamed text, so it would change what the model sees and still show the original while streaming. Not the same behaviour. (The script itself makes no model call.) |
+| `require-agent-model.sh` | See above: per-call models are off. |
+| `delegate-gate.sh` (Claude) | Replaced by omp's own `delegate-gate` extension. |
+| `hook-router.sh` | See above: no domain hook for the bridged events. |
+
+Timing, measured with the real scripts in a temp repo (median of 9, this machine, a turn with no changes): about
+65 ms for a session's first prompt (start scripts plus prompt scripts), 48 ms for a later prompt and 58 ms at turn end.
+A turn end with changed files adds the completion gate's git scan (about 0.2 s in the tests).
+
+Status: unit-tested with the real scripts through the registered handlers, and load-tested only. Whether
+omp delivers the hidden message the way its source says, how a subagent's `agent.name` is spelled for the
+exempt agent types, and a real Stop continuation in a logged-in session have not been run live.
 
 ## Tests
 

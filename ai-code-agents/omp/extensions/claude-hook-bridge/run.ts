@@ -40,7 +40,14 @@ export type ChainOptions = {
   timeoutMs?: number
   deadlineMs?: number
   maxOutputBytes?: number
-  noun?: "command" | "tool call"
+  noun?: "command" | "tool call" | "hook"
+  // Advisory events (end of turn, prompt, session start ...) are not gates: a missing or failing script, a
+  // missing tool or the deadline become warnings and the event goes on. Only a script's own block counts.
+  advisory?: boolean
+  // With `advisory`: run every script and join the reasons of all that block, instead of stopping at the first.
+  joinBlocks?: boolean
+  // Output that is not JSON is the script's context (prompt and session-start hooks print plain text).
+  plainContext?: boolean
 }
 
 // Resolves the extension's own real path first, so a symlinked install (the extensions folder
@@ -122,43 +129,60 @@ export async function runBridge(opts: BridgeOptions): Promise<BridgeResult> {
 export async function runChain(opts: ChainOptions): Promise<BridgeResult> {
   const env = opts.env ?? process.env
   const noun = opts.noun ?? "tool call"
-  const plural = noun === "command" ? "bash commands" : "tool calls"
+  const plural = noun === "command" ? "bash commands" : noun === "hook" ? "hook events" : "tool calls"
+  const advisory = opts.advisory === true
   // Resolved once, so the existence check and the spawn use the same absolute folder.
   const root = resolve(opts.claudeDir ?? defaultClaudeDir(env))
   const steps = opts.steps
   const out: BridgeResult = { block: false, notices: [], warnings: [] }
+  // A fault that stops the whole chain: a block for a gate, a warning (nothing run) for an advisory event.
+  const stop = (reason: string): BridgeResult => {
+    if (advisory) out.warnings.push(reason.replace(/^\[claude-hook-bridge\] /, ""))
+    else {
+      out.block = true
+      out.reason = reason
+    }
+    return out
+  }
   // One directory for both the payload and the spawn. A missing one is refused, not replaced.
   if (typeof opts.cwd !== "string" || !opts.cwd) {
-    out.block = true
-    out.reason = `[claude-hook-bridge] the working directory is empty or not a string, so the git-safety hooks cannot judge this ${noun}. Fix the session directory and retry.`
-    return out
+    return stop(`[claude-hook-bridge] the working directory is empty or not a string, so the git-safety hooks cannot judge this ${noun}. Fix the session directory and retry.`)
   }
   const cwd = resolve(opts.cwd)
   if (!isDir(cwd)) {
-    out.block = true
-    out.reason = `[claude-hook-bridge] the working directory ${cwd} does not exist, so the git-safety hooks cannot judge this ${noun}. Fix the directory and retry.`
-    return out
+    return stop(`[claude-hook-bridge] the working directory ${cwd} does not exist, so the git-safety hooks cannot judge this ${noun}. Fix the directory and retry.`)
   }
   // No bridged script at all means a broken install: refuse rather than run every call unchecked.
   if (!steps.some((s) => existsSync(join(root, s.script.dir, s.script.file)))) {
-    out.block = true
-    out.reason = `[claude-hook-bridge] none of the Claude hook scripts were found under ${root}, so ${plural} cannot be checked. Repair the install or point ${CLAUDE_DIR_ENV} at the claude config folder (ai-code-agents/claude).`
-    return out
+    return stop(`[claude-hook-bridge] none of the Claude hook scripts were found under ${root}, so ${plural} cannot be checked. Repair the install or point ${CLAUDE_DIR_ENV} at the claude config folder (ai-code-agents/claude).`)
   }
   // The scripts run with this env, so look on its PATH.
   const missing = REQUIRED_TOOLS.filter((t) => !onPath(t, env.PATH))
   if (missing.length) {
-    out.block = true
-    out.reason = `[claude-hook-bridge] ${missing.join(", ")} not found on PATH, and the hook scripts allow every call without it, so ${plural} cannot be checked. Install it or fix PATH. The user can restart omp with OMP_HOOK_BRIDGE=off to disable the bridge.`
-    return out
+    return stop(`[claude-hook-bridge] ${missing.join(", ")} not found on PATH, and the hook scripts allow every call without it, so ${plural} cannot be checked. Install it or fix PATH. The user can restart omp with OMP_HOOK_BRIDGE=off to disable the bridge.`)
   }
   const started = Date.now()
   const deadlineMs = opts.deadlineMs ?? DEADLINE_MS
   const deadlineReason = (file: string) => `[claude-hook-bridge] the overall ${deadlineMs} ms deadline for the hook scripts was reached at ${file}, so this ${noun} was not fully checked and is blocked. Retry; if it keeps happening a hook script is slow.`
   const contexts: string[] = []
+  const reasons: string[] = []
+  // The chain is cut short: a block for a gate, a warning for an advisory event (what ran so far still counts).
+  const cut = (file: string): boolean => {
+    if (advisory) {
+      out.warnings.push(`${file}: the overall ${deadlineMs} ms deadline for the hook scripts was reached; it and the scripts after it did not run`)
+      return false
+    }
+    out.block = true
+    out.reason = deadlineReason(file)
+    return true
+  }
   outer: for (const { script, payloads } of steps) {
     const path = join(root, script.dir, script.file)
     if (!existsSync(path)) {
+      if (advisory) {
+        out.warnings.push(`${script.file}: the script was not found at ${path}; skipped`)
+        continue
+      }
       // A missing script means a broken install; allowing would silently switch that gate off.
       out.block = true
       out.reason = `[claude-hook-bridge] ${script.file}: the script was not found at ${path}, so this ${noun} was not checked and is blocked. Repair the install, or the user can restart omp with OMP_HOOK_BRIDGE=off to disable the bridge.`
@@ -167,29 +191,33 @@ export async function runChain(opts: ChainOptions): Promise<BridgeResult> {
     for (const p of payloads) {
       const remaining = deadlineMs - (Date.now() - started)
       if (remaining <= 0) {
-        out.block = true
-        out.reason = deadlineReason(script.file)
+        cut(script.file)
         break outer
       }
       const perScript = opts.timeoutMs ?? TIMEOUT_MS
       const raw = await runScript(script.interpreter, path, JSON.stringify({ ...p, cwd }), env, cwd, Math.min(perScript, remaining), opts.maxOutputBytes)
       if (raw.timedOut && remaining < perScript) {
-        out.block = true
-        out.reason = deadlineReason(script.file)
+        cut(script.file)
         break outer
       }
-      const decision = parseHookResult(raw)
+      const decision = parseHookResult(raw, { advisory, plainContext: opts.plainContext })
       if (decision.warning) out.warnings.push(`${script.file}: ${decision.warning}`)
       if (decision.notice) out.notices.push(`${script.file}: ${decision.notice}`)
       if (decision.additionalContext) contexts.push(decision.additionalContext)
       if (decision.block) {
         out.block = true
-        out.reason = `[claude-hook-bridge] ${script.file}: ${decision.reason}`
+        const reason = `[claude-hook-bridge] ${script.file}: ${decision.reason}`
+        if (advisory && opts.joinBlocks) {
+          reasons.push(reason)
+          continue outer
+        }
+        out.reason = reason
         break outer
       }
     }
   }
-  if (contexts.length) out.additionalContext = contexts.join("\n")
+  if (reasons.length) out.reason = reasons.join("\n\n")
+  if (contexts.length) out.additionalContext = contexts.join(advisory ? "\n\n" : "\n")
   return out
 }
 

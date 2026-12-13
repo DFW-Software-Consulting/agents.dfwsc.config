@@ -1,0 +1,186 @@
+// The Claude hook scripts that are not tool gates, on omp's lifecycle events. They are advisory: a
+// missing script, a crash, a timeout or an error in this file must never trap the session, so every
+// failure ends in one visible warning and the turn or prompt goes on (runChain runs them with
+// `advisory`). Only a script's own verdict counts, and only where omp has a way to act on it.
+//
+//   Claude hook                           omp event                       what a script's block does
+//   Stop                                  session_stop (main session)     one continuation turn, all reasons joined
+//   UserPromptSubmit                      before_agent_start (main)       nothing to block; context becomes one hidden message
+//   SessionStart                          the first before_agent_start,   same message; again after session_clear
+//                                         and the first after a clear
+//   SubagentStart                         a subagent's first before_agent_start
+//   SubagentStop / SubagentHandback       tool_call of the subagent's `yield`   the yield is refused, the subagent can fix its report
+//   PostToolUseFailure (mcp__brain__.*)   tool_result with isError       context for the model
+import { scriptsFor, type GateKind } from "./manifest.ts"
+import { buildEventPayload, type BridgeAgent } from "./payload.ts"
+import type { BridgeResult, ChainOptions, ChainStep } from "./run.ts"
+
+// Below omp's 30 s limit on an extension handler, one deadline per event.
+export const EVENT_DEADLINE_MS = 25_000
+export const CONTEXT_TYPE = "claude-hook-context"
+
+export type LifecycleDeps = {
+  off: boolean
+  runEvent: (o: ChainOptions) => Promise<BridgeResult>
+  scriptEnv?: Record<string, string | undefined>
+  claudeDir?: string
+}
+
+export function tell(ctx: any, message: string, level: string) {
+  try {
+    if (ctx?.hasUI && ctx.ui?.notify) ctx.ui.notify(message, level)
+  } catch {}
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v)
+
+// The text of a message's text parts, joined; thinking and tool calls are left out.
+export function messageText(content: unknown): string | undefined {
+  if (typeof content === "string") return content
+  if (!Array.isArray(content)) return undefined
+  return content
+    .filter((p) => isRecord(p) && p.type === "text" && typeof p.text === "string")
+    .map((p) => (p as { text: string }).text)
+    .join("\n")
+}
+
+// A yield's `data` is free-form (a string, or an object whose fields hold the report), so the report is the
+// string values in order.
+export function reportText(data: unknown, depth = 0): string {
+  if (typeof data === "string") return data
+  if (depth > 4) return ""
+  const parts = Array.isArray(data) ? data : isRecord(data) ? Object.values(data) : []
+  return parts.map((v) => reportText(v, depth + 1)).filter((t) => t.trim() !== "").join("\n")
+}
+
+export function makeLifecycle(deps: LifecycleDeps) {
+  // Sessions whose start context was given, and those cleared since (a clear starts them again).
+  const started = new Set<string>()
+  const cleared = new Set<string>()
+
+  // The session manager's id is the one every event shares. session_stop's own session_id can be a provider
+  // session id, and the reply-cap approval written on the prompt is read at the end of the turn by id.
+  const sessionId = (ctx: any, fallback?: unknown) => String(ctx?.sessionManager?.getSessionId?.() ?? fallback ?? "omp-session")
+  const agentOf = (ctx: any): BridgeAgent | undefined => ctx?.agent
+  const stepsOf = (kind: GateKind, payload: Record<string, unknown>): ChainStep[] => scriptsFor(kind).map((script) => ({ script, payloads: [payload] }))
+  const run = (ctx: any, steps: ChainStep[], extra: Partial<ChainOptions> = {}) =>
+    deps.runEvent({ steps, cwd: ctx?.cwd, env: deps.scriptEnv, claudeDir: deps.claudeDir, noun: "hook", advisory: true, deadlineMs: EVENT_DEADLINE_MS, ...extra })
+  const report = (ctx: any, r: BridgeResult) => {
+    for (const w of r.warnings) tell(ctx, `claude-hook-bridge warning: ${w}`, "warning")
+    for (const n of r.notices) tell(ctx, n, "info")
+  }
+  const failed = (ctx: any, what: string, error: unknown) =>
+    tell(ctx, `claude-hook-bridge warning: ${what} failed inside the bridge (${error instanceof Error ? error.message : String(error)}); continuing without it`, "warning")
+
+  async function onStop(event: any, ctx: any) {
+    if (deps.off) return undefined
+    try {
+      // omp emits session_stop for the main session only; the reply cap and the completion line are
+      // person-facing rules, so a subagent is skipped here too.
+      if (agentOf(ctx)?.kind === "sub") return undefined
+      const last = event?.last_assistant_message
+      // An aborted or errored turn has nothing to answer for. omp itself skips an abort and a session that waits on
+      // background work, and does not emit this event then.
+      if (!isRecord(last) || (last.role !== undefined && last.role !== "assistant")) return undefined
+      if (last.stopReason !== undefined && last.stopReason !== "stop") return undefined
+      const text = messageText(last.content)
+      if (text === undefined) return undefined
+      const active = event?.stop_hook_active === true
+      // No transcript_path: omp's session file is not in Claude's transcript format, and the scripts read the
+      // reply from last_assistant_message first.
+      const payload = buildEventPayload({ event: "Stop", sessionId: sessionId(ctx, event?.session_id), extra: { stop_hook_active: active, last_assistant_message: text } })
+      const r = await run(ctx, stepsOf("stop", payload), { joinBlocks: true })
+      report(ctx, r)
+      if (!r.block) return undefined
+      // omp is already continuing because of a stop hook: the scripts allow that second stop themselves, so a
+      // block now means a script is looping. Ending the turn is the only safe answer.
+      if (active) {
+        tell(ctx, "claude-hook-bridge warning: a Stop script blocked again although stop_hook_active was set; ignored so the session cannot loop", "warning")
+        return undefined
+      }
+      // `continue`, not `decision: "block"`: omp counts these continuations against its own cap, a block does not.
+      return { continue: true, additionalContext: r.reason }
+    } catch (error) {
+      failed(ctx, "the end-of-turn check", error)
+      return undefined
+    }
+  }
+
+  async function onBeforeAgentStart(event: any, ctx: any) {
+    if (deps.off || event?.reason !== "prompt") return undefined
+    try {
+      const agent = agentOf(ctx)
+      const sub = agent?.kind === "sub"
+      const sid = sessionId(ctx)
+      const steps: ChainStep[] = []
+      if (!started.has(sid)) {
+        started.add(sid)
+        const payload = sub
+          ? buildEventPayload({ event: "SubagentStart", sessionId: sid, agent })
+          : buildEventPayload({ event: "SessionStart", sessionId: sid, extra: { source: cleared.has(sid) ? "clear" : "startup" } })
+        steps.push(...stepsOf(sub ? "subagent-start" : "session-start", payload))
+      }
+      // UserPromptSubmit is the person's prompt; a subagent's task text is not one.
+      if (!sub) steps.push(...stepsOf("prompt", buildEventPayload({ event: "UserPromptSubmit", sessionId: sid, extra: { prompt: typeof event?.prompt === "string" ? event.prompt : "" } })))
+      if (steps.length === 0) return undefined
+      const r = await run(ctx, steps, { plainContext: true })
+      report(ctx, r)
+      // One message: omp keeps one per handler and a hidden, agent-attributed one is not shown as the person's words.
+      if (!r.additionalContext) return undefined
+      return { message: { customType: CONTEXT_TYPE, content: r.additionalContext, display: false, attribution: "agent" } }
+    } catch (error) {
+      failed(ctx, "the prompt hooks", error)
+      return undefined
+    }
+  }
+
+  function onClear(_event: any, ctx: any) {
+    const sid = sessionId(ctx)
+    started.delete(sid)
+    cleared.add(sid)
+  }
+
+  // A failed Brain tool call: omp names the tool mcp__<server>_<tool>, the script matches Claude's mcp__brain__<tool>.
+  async function onToolResult(event: any, ctx: any) {
+    if (deps.off || event?.isError !== true || typeof event.toolName !== "string") return undefined
+    const m = /^mcp__brain_{1,2}(.+)$/.exec(event.toolName)
+    if (!m) return undefined
+    try {
+      const payload = buildEventPayload({
+        event: "PostToolUseFailure",
+        sessionId: sessionId(ctx),
+        agent: agentOf(ctx),
+        extra: { tool_name: `mcp__brain__${m[1]}`, tool_input: isRecord(event.input) ? event.input : {}, tool_use_id: event.toolCallId, error: messageText(event.content) ?? "" },
+      })
+      const r = await run(ctx, stepsOf("brain-failure", payload))
+      report(ctx, r)
+      return r.additionalContext ? { additionalContext: r.additionalContext } : undefined
+    } catch (error) {
+      failed(ctx, "the Brain schema hint", error)
+      return undefined
+    }
+  }
+
+  // A subagent's final report is its `yield`: refusing it sends the subagent back to fix the report, which is
+  // what Claude's SubagentHandback check does. Only a terminal yield with report text is judged.
+  async function onYield(event: any, ctx: any): Promise<{ block: true; reason: string } | undefined> {
+    if (deps.off || agentOf(ctx)?.kind !== "sub") return undefined
+    try {
+      const input = event?.input
+      if (!isRecord(input)) return undefined
+      if (typeof input.error === "string" && input.error.trim()) return undefined
+      if (input.type !== undefined && input.type !== null && typeof input.type !== "string") return undefined
+      const text = reportText(input.data)
+      if (!text.trim()) return undefined
+      const payload = buildEventPayload({ event: "PreToolUse", sessionId: sessionId(ctx), agent: agentOf(ctx), extra: { tool_name: "SubagentHandback", tool_input: { message: text } } })
+      const r = await run(ctx, stepsOf("handback", payload))
+      report(ctx, r)
+      return r.block ? { block: true, reason: r.reason ?? "[claude-hook-bridge] the hand-back check refused this report" } : undefined
+    } catch (error) {
+      failed(ctx, "the hand-back check", error)
+      return undefined
+    }
+  }
+
+  return { onStop, onBeforeAgentStart, onClear, onToolResult, onYield }
+}

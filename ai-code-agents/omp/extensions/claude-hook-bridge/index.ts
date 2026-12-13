@@ -4,10 +4,14 @@
 // (plan.ts maps their arguments). A tool no gate covers passes with no script run.
 // The scripts keep their own ~/.claude config and off-files, so one switch serves both tools.
 //
+// The lifecycle scripts (end of turn, prompt, session start, subagent start and hand-back, Brain failures)
+// are advisory and live in events.ts: their failures only warn, they never trap the session.
+//
 // A script's own failure (crash, odd exit, garbage, timeout) allows the call with a warning, as Claude
 // Code does. A failure in the bridge's own code blocks the call: shell work happens in subagents, so
 // failing open would silently switch every git gate off. Recovery switch the agent cannot reach:
 // start omp with OMP_HOOK_BRIDGE=off in its environment (read once, at load).
+import { makeLifecycle, tell } from "./events.ts"
 import { gatedKinds, planToolCall } from "./plan.ts"
 import { runBridge, runChain, type BridgeOptions, type BridgeResult, type ChainOptions } from "./run.ts"
 
@@ -19,6 +23,8 @@ const OFF_NOTICE = `[claude-hook-bridge] switched off by ${OFF_ENV}=off in omp's
 export type BridgeDeps = {
   run?: (o: BridgeOptions) => ReturnType<typeof runBridge>
   runTool?: (o: ChainOptions) => ReturnType<typeof runChain>
+  // The lifecycle events' runner (tests: a spy around runChain).
+  runEvent?: (o: ChainOptions) => ReturnType<typeof runChain>
   // Environment for the off switch (default: omp's own).
   env?: Record<string, string | undefined>
   // Environment and claude folder for the scripts themselves (tests: a temp HOME).
@@ -30,10 +36,17 @@ export function makeExtension(deps: BridgeDeps = {}) {
   const run = deps.run ?? runBridge
   const runTool = deps.runTool ?? runChain
   const off = (deps.env ?? process.env)[OFF_ENV] === "off"
+  const lifecycle = makeLifecycle({ off, runEvent: deps.runEvent ?? runChain, scriptEnv: deps.scriptEnv, claudeDir: deps.claudeDir })
   return (pi: Pi) => {
     let noticeGiven = false
+    // The tool_call handler is registered last on purpose: tests (and any host that keeps only one handler) look it up as the last one.
+    pi.on("session_stop", lifecycle.onStop)
+    pi.on("before_agent_start", lifecycle.onBeforeAgentStart)
+    pi.on("session_clear", lifecycle.onClear)
+    pi.on("tool_result", lifecycle.onToolResult)
     pi.on("tool_call", async (event: { toolName: string; input: any }, ctx: any) => {
       const toolName = event?.toolName
+      if (toolName === "yield") return await lifecycle.onYield(event, ctx)
       if (gatedKinds(toolName).length === 0) return undefined
       if (off) {
         if (noticeGiven) return undefined
@@ -80,12 +93,6 @@ export function makeExtension(deps: BridgeDeps = {}) {
       }
     })
   }
-}
-
-function tell(ctx: any, message: string, level: string) {
-  try {
-    if (ctx?.hasUI && ctx.ui?.notify) ctx.ui.notify(message, level)
-  } catch {}
 }
 
 export default makeExtension()

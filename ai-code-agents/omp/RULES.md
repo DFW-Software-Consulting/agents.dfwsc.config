@@ -7,7 +7,9 @@
   keys or tokens.
 - Do not call a metered model API (OpenRouter, Anthropic, OpenAI keys) unless the
   user approved that specific run in the conversation.
-- In omp the git-safety gates run on shell commands only; the rest of the Claude
-  hook rules are not enforced. Follow them anyway.
+- In omp an extension runs the Claude hook scripts on shell commands, file edits,
+  reads, task calls, SQL and mail MCP tools, the end of a turn, prompts, subagent
+  start and hand-back. The rules those scripts do not cover (the `eval` tool, the
+  per-call model rule) are not enforced. Follow them anyway.
 - Report a hand-back as evidence: what you ran and what it returned. Do not claim
   success you did not check.

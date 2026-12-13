@@ -7,7 +7,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 hooks="$(cd "$here/.." && pwd)"
 export HOME; HOME="$(mktemp -d)"
 trap 'rm -rf "$HOME"' EXIT
-scratch="${SCRATCH:-/home/messyginger0804/.cache/tmp/claude-1000/-home-messyginger0804/7d9c7718-6dce-42d0-bf45-720a9e7269da/scratchpad}"
+scratch="${SCRATCH:-$HOME/scratchpad}"
 mkdir -p "$scratch"; export TMPDIR="$scratch"
 unset XDG_CACHE_HOME CLAUDE_CODE_ENTRYPOINT
 run="$(date +%s)-$$"

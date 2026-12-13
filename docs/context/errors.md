@@ -17,6 +17,20 @@ Newest first. Before proposing a fix, search here for the failure's signature; a
 - Guard: `ai-code-agents/opencode/test/workflow-integration.test.mjs` reports the limitation separately from passing reviewer routing and write-denial assertions.
 - Date: 2026-12-10
 
+## `run-handback-tests.sh` and `run-reply-cap-tests.sh` failed on a machine without the developer's scratch directory
+- Signature: `FAIL - ... without shared file`, `bash: /enforce-response-cap.sh: No such file or directory` (9 and 19 failures, only off the developer machine).
+- Cause: both suites defaulted `SCRATCH` to a session scratchpad folder that exists only on one machine; `mkdir -p` failed silently and `TMPDIR` pointed at a missing folder, so every `mktemp -d` printed nothing.
+- Fix: the default is `$HOME/scratchpad` (inside the suite's own temporary HOME, removed on exit); `SCRATCH` still overrides.
+- Guard: run the suite as a non-root user with an empty HOME (what `tests/ci/run-suite.sh` does).
+- Date: 2026-12-13
+
+## Two suites failed on a clean machine; a python test file ran zero tests (run-cmd-dirs-tests.sh, run-repo-hygiene-tests.sh, tests/opencode_wiring_test.py)
+- Signature: `FAIL - checks-gate: repository lookup exception: [...]` in `run-cmd-dirs-tests.sh`; `table rows with a wrong column count` for `docs/context/hooks-overview.md:12` in `run-repo-hygiene-tests.sh`; `python3 tests/opencode_wiring_test.py` prints nothing and exits 0.
+- Cause: (1) the case passed `/home/u`, a directory that does not exist, so `pr_repo_flag()` in `_checks-gate-check.py` returned at its `os.path.isdir` guard and the forced `ghr.resolve` error was never reached. (2) Three unescaped `|` inside table cells (`go test|build`, `dbt run|build|test`). (3) The wiring file has no `unittest.main()`, so running it as a script runs no test.
+- Fix: the case uses a real temporary directory (assertion unchanged; with the error left uncaught in `analyze()` the case now crashes, so it has teeth); the pipes are escaped as `\|`; run python tests with `python3 -m unittest -v <file>` (4 tests). `tests/ci/run-suite.sh` fails a node or python suite that ran zero tests. No hook changed.
+- Guard: `tests/run-ci-scripts-tests.sh` (zero-test python and node cases); CI runs every discovered suite.
+- Date: 2026-12-13
+
 ## Main worktree removed: every hook link dangles, gates silently off or Bash denied (live worktree)
 - Signature: `~/.claude/{agents,commands,hooks,local-hooks,skills}` and `~/.claude-personal/{agents,commands,skills}` point at a missing path; hooks exit 127 (`bash <missing file>`), or exit 2 for the one registered as `python3 <missing file>`, and every Bash call is denied.
 - Cause: a cleanup removed the long-lived main worktree. Exit 127 is a non-blocking error, so each `bash` gate stopped enforcing without any message; exit 2 blocks.

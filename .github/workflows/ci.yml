@@ -1,0 +1,76 @@
+name: CI
+
+# Runs every test suite found by tests/ci/list-suites.sh, one job per suite, and
+# one summary job (ci-summary) that passes only when every other job passed.
+# The same scripts run locally: see docs/context/hooks-testing.md.
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# Pull requests cancel their own superseded runs. Each push to main has its own
+# group (its commit), so a later push never cancels an earlier main run.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  discover:
+    name: discover suites
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      suites: ${{ steps.list.outputs.suites }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: list
+        run: |
+          suites="$(bash tests/ci/list-suites.sh)"
+          echo "suites=$suites" >> "$GITHUB_OUTPUT"
+          echo "$suites" | jq -r '.[] | "\(.kind)\t\(.name)\t\(.path)"'
+
+  suite:
+    name: ${{ matrix.name }}
+    needs: discover
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.discover.outputs.suites) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Run suite
+        env:
+          SUITE_NAME: ${{ matrix.name }}
+          SUITE_KIND: ${{ matrix.kind }}
+          SUITE_PATH: ${{ matrix.path }}
+        run: bash tests/ci/run-suite.sh "$SUITE_KIND" "$SUITE_PATH"
+
+  summary:
+    name: ci-summary
+    if: always()
+    needs: [discover, suite]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check every job passed
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: bash tests/ci/summary.sh

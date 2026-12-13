@@ -48,3 +48,33 @@ test("destructive operations and bypasses remain blocked", () => {
     "git -c core.hooksPath=/dev/null commit -m x",
   ]) assert.notEqual(blockedReason(command), undefined, command)
 })
+
+test("every spelling of a forced branch deletion is blocked", () => {
+  for (const command of [
+    "git branch -D x",
+    "git branch -d -f x",
+    "git branch -f -d x",
+    "git branch -df x",
+    "git branch -fd x",
+    "git branch --delete --force x",
+    "git branch --force --delete x",
+    "git branch -d --force x",
+    "git branch --delete -f x",
+    "git branch -d x -f",
+    "git branch -Dr origin/x",
+    "git -C /repo branch -d -f x",
+    "bash -c 'git branch -d -f x'",
+  ]) assert.equal(blockedReason(command), "Forced branch deletion is blocked", command)
+})
+
+test("plain branch deletion and branch listing stay allowed", () => {
+  for (const command of [
+    "git branch -d x",
+    "git branch --delete x",
+    "git branch -d x && rm -f /tmp/y",
+    "git branch -d x; git fetch --force",
+    "git branch --list",
+    "git branch -d fix-f",
+    "git branch -d feat/-force-note",
+  ]) assert.equal(blockedReason(command), undefined, command)
+})

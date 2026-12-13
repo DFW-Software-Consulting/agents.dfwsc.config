@@ -15,6 +15,10 @@ const RULES: readonly [RegExp, string][] = [
   [/\bgit\b[\s\S]*\bcommit\b[\s\S]*(?:^|\s)-(?:C|c)\s+HEAD(?:\s|$)/i, "Commit reuse from HEAD is blocked"],
   [/\bgit\b[\s\S]*\breflog\s+expire\b/i, "Reflog expiration is blocked"],
   [/\bgit\b[\s\S]*\bbranch\b[\s\S]*(?:^|\s)-D(?:\s|$)/, "Forced branch deletion is blocked"],
+  // `-Dr` cluster; flags are matched within one command (no `;`, `&`, `|` or newline between them).
+  [/\bgit\b[^;&|\n]*\bbranch\b[^;&|\n]*(?:^|\s)-[a-zA-Z]*D[a-zA-Z]*(?:\s|$)/, "Forced branch deletion is blocked"],
+  // Delete (`-d`, `--delete`) and force (`-f`, `--force`) in any order or cluster, e.g. `-df`, `-fd`, `-d -f`.
+  [/\bgit\b[^;&|\n]*\bbranch\b(?=[^;&|\n]*(?:^|\s)(?:-[a-zA-Z]*d[a-zA-Z]*|--delete)(?:\s|$))(?=[^;&|\n]*(?:^|\s)(?:-[a-zA-Z]*f[a-zA-Z]*|--force)(?:\s|$))/, "Forced branch deletion is blocked"],
   [/\bgit\b[\s\S]*\bstash\s+(?:drop|clear)\b/i, "Stash deletion is blocked"],
   [/\bgit\b[\s\S]*\bworktree\s+remove\b[\s\S]*(?:--force|-f)(?:\s|$)/i, "Forced worktree removal is blocked"],
   // `config` as its own shell word, `git-config`, `--config`/`--config-env`, or the repo config file.

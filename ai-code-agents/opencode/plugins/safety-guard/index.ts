@@ -10,11 +10,15 @@ const RULES: readonly [RegExp, string][] = [
   [/\bgit\b[\s\S]*\bpush\b[\s\S]*(?:--force(?:-with-lease|-if-includes)?|-f)(?:[=\s]|$)/i, "Force push is blocked"],
   [/\bgit\b[\s\S]*\bpush\b[\s\S]*(?:--mirror|--delete|--prune|-d)(?:[=\s]|$)/i, "Destructive push is blocked"],
   [/\bgit\b[\s\S]*\bpush\b[\s\S]*(?:^|\s)(?:\+|:)\S+/i, "Force/delete push refspec is blocked"],
-  [/\bgit\b[\s\S]*\b(?:reset|rebase|filter-branch|filter-repo|replace|update-ref|clean|restore)\b/i, "History rewrite or destructive cleanup is blocked"],
+  [/\bgit\b[\s\S]*\b(?:reset|rebase|filter-branch|filter-repo|replace|update-ref|clean|restore)\b(?!:)/i, "History rewrite or destructive cleanup is blocked"],
   [/\bgit\b[\s\S]*\bcommit\b[\s\S]*--amend\b/i, "Commit history rewrite is blocked"],
   [/\bgit\b[\s\S]*\bcommit\b[\s\S]*(?:^|\s)-(?:C|c)\s+HEAD(?:\s|$)/i, "Commit reuse from HEAD is blocked"],
   [/\bgit\b[\s\S]*\breflog\s+expire\b/i, "Reflog expiration is blocked"],
-  [/\bgit\b[\s\S]*\bbranch\b[\s\S]*(?:^|\s)-(?:d|D)(?:\s|$)/i, "Branch deletion is blocked"],
+  [/\bgit\b[\s\S]*\bbranch\b[\s\S]*(?:^|\s)-D(?:\s|$)/, "Forced branch deletion is blocked"],
+  // `-Dr` cluster; flags are matched within one command (no `;`, `&`, `|` or newline between them).
+  [/\bgit\b[^;&|\n]*\bbranch\b[^;&|\n]*(?:^|\s)-[a-zA-Z]*D[a-zA-Z]*(?:\s|$)/, "Forced branch deletion is blocked"],
+  // Delete (`-d`, `--delete`) and force (`-f`, `--force`) in any order or cluster, e.g. `-df`, `-fd`, `-d -f`.
+  [/\bgit\b[^;&|\n]*\bbranch\b(?=[^;&|\n]*(?:^|\s)(?:-[a-zA-Z]*d[a-zA-Z]*|--delete)(?:\s|$))(?=[^;&|\n]*(?:^|\s)(?:-[a-zA-Z]*f[a-zA-Z]*|--force)(?:\s|$))/, "Forced branch deletion is blocked"],
   [/\bgit\b[\s\S]*\bstash\s+(?:drop|clear)\b/i, "Stash deletion is blocked"],
   [/\bgit\b[\s\S]*\bworktree\s+remove\b[\s\S]*(?:--force|-f)(?:\s|$)/i, "Forced worktree removal is blocked"],
   // `config` as its own shell word, `git-config`, `--config`/`--config-env`, or the repo config file.

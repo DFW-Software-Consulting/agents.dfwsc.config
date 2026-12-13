@@ -25,8 +25,13 @@
 # followed; a `cd` to a missing directory or after `false &&` is followed as if
 # it ran (as before); word splitting under a changed IFS is not modelled.
 #
+# Review: with REVIEW_MODE=warn|deny the HEAD commit also needs a recorded, passing code review
+# (record-review.sh); docs-only branches and an empty branch diff are exempt. A review still counts
+# for the same branch diff after an amended message, or after a merge or rebase of main when main
+# changed none of the files the branch changed.
 # Mode (data file, never sourced): ${CLAUDE_CHECKS_GATE_CONF:-~/.claude/checks-gate.conf}
 #   MODE=warn|deny (default warn), DENY_AFTER=YYYY-MM-DD (deny from that date).
+#   REVIEW_MODE=off|warn|deny (default off; its own mode, a deny in either part denies).
 # warn prints a systemMessage plus additionalContext and allows; deny denies.
 # Fails open on any problem. Escape hatch: CLAUDE_CHECKS_GATE=off.
 set -uo pipefail

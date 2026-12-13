@@ -31,6 +31,13 @@ missing directory or after `false &&` is followed as if it ran (as on main);
 `bash -c`/`eval` nesting deeper than 3, git aliases and command lines over
 about 128 KB are not followed; word splitting under a changed IFS is not modelled.
 
+Review (REVIEW_MODE=off|warn|deny in the config; absent means off, an unrecognised value
+acts as warn): the HEAD commit also needs a recorded, passing code review, read from
+<git dir>/claude-reviews/ through _review_stamp.py (written by record-review.sh). Docs-only
+branches and an empty branch diff with a known base are exempt, and it applies to repos with
+no checks. The review part has its own mode: a part that is missing and in deny denies, with
+every reason in one message; the unknown-directory message denies when either mode is deny.
+
 Env: CMD, CWD, GATE_HOME, CLAUDE_CHECKS_GATE_CONF, CHECKS_GATE_TODAY.
 """
 import datetime
@@ -56,6 +63,10 @@ def load(name, fn):
 sys.path.insert(0, _here)
 import _cmd_dirs as cd  # noqa: E402  shared directory walker (an import failure disables the gate)
 import _gh_repo as ghr  # noqa: E402  repository a branch's PRs belong to (same failure rule)
+try:
+    import _review_stamp as rs  # noqa: E402  review records; only used when REVIEW_MODE is on
+except Exception:
+    rs = None  # no review part (fail open); the check part is unaffected
 gg = load("_git_guard_check", "_git-guard-check.py")   # git(), stamp_info(), push_parts(), default_branch()
 scan = gg.scan
 pt = load("_public_text_check", "_public-text-check.py")  # find_hits() locates gh commands
@@ -95,6 +106,21 @@ def deny_mode(conf):
     except ValueError:
         now = datetime.date.today()
     return now >= limit
+
+
+REVIEW_MODES = ("off", "warn", "deny")
+
+
+def review_mode(conf):
+    """-> (mode, bad): REVIEW_MODE off|warn|deny (default off when absent, independent of
+    MODE and DENY_AFTER). An unrecognised value is never read as off: it acts as warn and
+    bad holds the value so the message can say so."""
+    if "REVIEW_MODE" not in conf:
+        return "off", None
+    v = conf["REVIEW_MODE"].lower()
+    if v in REVIEW_MODES:
+        return v, None
+    return "warn", conf["REVIEW_MODE"]
 
 
 def branch_base(d, remote):
@@ -206,17 +232,83 @@ def stamp_message(d, get_base, info):
             f"{'; '.join(info['detected'])}.")
 
 
-def judge(d, remote):
-    """-> message or None for the HEAD of directory d: the check-record
-    requirement and the context-docs rule, both reasons in one message."""
+def branch_changed(d, base):
+    """Paths changed on the branch since base: a list ([] when the diff is empty), or None when
+    base is unknown or the diff cannot be read."""
+    if not base:
+        return None
+    out = git_lossy(d, "-c", "core.quotePath=false", "diff", "--name-only", "-z", base, "HEAD")
+    if out is None:
+        return None
+    return [p for p in out.split("\0") if p]
+
+
+def review_fault(why):
+    """The review part could not run. Never a silent allow: a visible message (a denial in
+    REVIEW_MODE=deny) that names the fault and the way out."""
+    return (f"checks-gate: the review check could not run ({why}), so no review could be "
+            f"confirmed. Repair the hooks install, or set REVIEW_MODE=off in checks-gate.conf "
+            f"to turn the review requirement off.")
+
+
+def review_message(d, get_base, info, bad_value=None):
+    """-> message or None: the recorded-review requirement for the HEAD of d. Exempt: a
+    docs-only branch and an empty branch diff with a known base. A fault reading the
+    repository or the records is never a denial of its own (no message)."""
+    if rs is None:
+        return review_fault("_review_stamp.py could not be loaded")
+    gd = gg.git(d, "rev-parse", "--absolute-git-dir")
+    if not gd:
+        return None
+    paths = branch_changed(d, get_base())
+    if paths is not None and (not paths or all(DOC_PATTERN.search(p) for p in paths)):
+        return None
+    head, tree = info["head"], info["tree"]
+    ev = rs.evaluate(gd, d, head, tree, get_base)
+    if ev["valid"]:
+        return None
+    short = head[:10]
+    if ev["reason"] == "stale" and ev.get("fp_failed"):
+        return (f"checks-gate: the diff fingerprint of this branch could not be computed (timeout or "
+                f"git error), so an earlier review could not be matched to {short}. Re-record the "
+                f"review on this exact commit with ~/.claude/local-hooks/record-review.sh --dir "
+                f"<repo> --report <file> --reviewer <name>, then retry."
+                + (f" REVIEW_MODE={bad_value} is not off, warn or deny, so it is treated as warn." if bad_value is not None else ""))
+    why = {"none": f"there is no recorded review of {short}",
+           "stale": f"the recorded review does not cover {short}: the branch changed since it was reviewed",
+           "not_passing": f"the latest review of this code is not passing ({rs.VERDICTS.get(ev['verdict'], 'not passing')})"}[ev["reason"]]
+    msg = (f"checks-gate: {why}. Have a separate reviewer (never the session that wrote or pushes "
+           f"this) run the pr-review skill in local mode, save its report to a file outside the "
+           f"repository, then run ~/.claude/local-hooks/record-review.sh --dir <repo> --report "
+           f"<file> --reviewer <name> and retry. A review still counts after an amended message, "
+           f"or after a merge or rebase of main when main changed none of the files this branch changed.")
+    if bad_value is not None:
+        msg += (f" REVIEW_MODE={bad_value} is not off, warn or deny, so it is treated as warn.")
+    return msg
+
+
+def join_messages(parts):
+    """One message from several; the checks-gate prefix stays on the first only."""
+    return " ".join(m.replace("checks-gate: ", "", 1) if i else m for i, m in enumerate(parts))
+
+
+def judge(d, remote, review=None):
+    """-> (check message or None, review message or None) for the HEAD of directory d: the
+    check-record requirement and the context-docs rule (both reasons in one message), and,
+    when review is (mode, bad value), the recorded-review requirement."""
     info = gg.stamp_info(d)
     if not info:
-        return None  # repository or HEAD unreadable
+        return None, None  # repository or HEAD unreadable
     get_base = lazy_base(d, remote)  # looked up on first need, once: paths, docs-only test and log share it
     parts = [m for m in (stamp_message(d, get_base, info), context_message(d, get_base)) if m]
-    if not parts:
-        return None
-    return " ".join(m.replace("checks-gate: ", "", 1) if i else m for i, m in enumerate(parts))
+    check_msg = join_messages(parts) if parts else None
+    review_msg = None
+    if review:
+        try:
+            review_msg = review_message(d, get_base, info, review[1])
+        except Exception as e:
+            review_msg = review_fault(f"{type(e).__name__}: {e}")
+    return check_msg, review_msg
 
 
 def push_target(d, c):
@@ -403,8 +495,15 @@ def _analyze(cmd, cwd):
     return out
 
 
-def unknown_message(kind, why):
+def unknown_message(kind, why, review_on=False):
     what = "git push" if kind == "push" else "gh pr create"
+    msg = _unknown_message(kind, why, what)
+    if review_on:
+        msg = msg.replace("check record", "check record and review record")
+    return msg
+
+
+def _unknown_message(kind, why, what):
     if isinstance(why, CannotAnalyse):
         return (f"checks-gate: could not analyse this command, so the repository for this {what} "
                 f"and its check record cannot be found ({why}). Simplify the command or split it "
@@ -437,7 +536,6 @@ def resolved_targets(cmd, cwd):
 def main():
     cmd, cwd = os.environ.get("CMD", ""), os.environ.get("CWD", "")
     scan.HOME = os.environ.get("GATE_HOME", "")
-    msg = None
     seen, unknown = set(), []
     if len(WORDS_RE.findall(cmd)) > cd.MAX_CMDS:
         # Too many commands to analyse (the walker is quadratic): a push or a
@@ -458,20 +556,29 @@ def main():
             # An error while finding the pushes: a push on the line is an unknown directory.
             jobs = []
             unknown = [(k, w) for k, _d, _c, w in _error_result(cmd, "an error while analysing the command")]
+    conf = parse_conf(os.environ.get("CLAUDE_CHECKS_GATE_CONF")
+                      or os.path.join(os.environ.get("GATE_HOME", ""), ".claude", "checks-gate.conf"))
+    rmode, rbad = review_mode(conf)
+    review = (rmode, rbad) if rmode != "off" else None
+    check_msg = review_msg = None
     for d, remote in jobs:
         if (d, remote) in seen:
             continue
         seen.add((d, remote))
-        msg = judge(d, remote)
-        if msg:
+        check_msg, review_msg = judge(d, remote, review)
+        if check_msg or review_msg:
             break
-    if not msg and unknown:
-        msg = unknown_message(*unknown[0])
-    if not msg:
+    check_deny = deny_mode(conf)
+    if check_msg or review_msg:
+        msg = join_messages([m for m in (check_msg, review_msg) if m])
+        # Each part has its own mode; either part in deny denies, with every reason in the message.
+        deny = bool((check_msg and check_deny) or (review_msg and rmode == "deny"))
+    elif unknown:
+        msg = unknown_message(*unknown[0], review_on=review is not None)
+        deny = check_deny or rmode == "deny"
+    else:
         return
-    conf = parse_conf(os.environ.get("CLAUDE_CHECKS_GATE_CONF")
-                      or os.path.join(os.environ.get("GATE_HOME", ""), ".claude", "checks-gate.conf"))
-    if deny_mode(conf):
+    if deny:
         print(json.dumps({"hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",

@@ -14,9 +14,9 @@ function handlerFor(result) {
   return { call: (event, ctx = { cwd: "/r", agent: { kind: "main" }, sessionManager: { getSessionId: () => "s" } }) => handler(event, ctx), calls }
 }
 
-test("non-bash tools are ignored", async () => {
+test("tools no gate covers are ignored", async () => {
   const h = handlerFor({ block: true, reason: "x", notices: [], warnings: [] })
-  assert.equal(await h.call({ toolName: "read", input: { path: "a" } }), undefined)
+  assert.equal(await h.call({ toolName: "grep", input: { pattern: "a" } }), undefined)
   assert.equal(h.calls.length, 0)
 })
 

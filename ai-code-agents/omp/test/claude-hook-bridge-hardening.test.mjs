@@ -23,7 +23,8 @@ function fakeClaude(name, body) {
   return root
 }
 const one = (file) => [{ file, dir: "local-hooks", interpreter: "bash" }]
-const base = { command: "git status", cwd: tmp, sessionId: "s", agent: { kind: "main" }, env: process.env }
+// A temp HOME and cache: git-guard and friends read and write state under them.
+const base = { command: "git status", cwd: tmp, sessionId: "s", agent: { kind: "main" }, env: { ...process.env, HOME: tmp, XDG_CACHE_HOME: join(tmp, "cache") } }
 
 // 1. timeout ends the wait even when a grandchild holds the pipes, and the group is killed
 test("a hung script with a long-lived grandchild times out promptly and the group is killed", { timeout: 8000 }, async () => {
@@ -133,7 +134,7 @@ for (const missing of ["bash", "jq", "python3"]) {
   test(`a missing ${missing} on the scripts' PATH blocks and names it`, async () => {
     const root = fakeClaude("ok.sh", "#!/usr/bin/env bash\nexit 0\n")
     const dir = toolDir(["bash", "jq", "python3"].filter((n) => n !== missing))
-    const r = await runBridge({ ...base, env: { ...process.env, PATH: dir }, claudeDir: root, scripts: one("ok.sh") })
+    const r = await runBridge({ ...base, env: { ...base.env, PATH: dir }, claudeDir: root, scripts: one("ok.sh") })
     assert.equal(r.block, true)
     assert.match(r.reason, new RegExp(missing))
     assert.match(r.reason, /OMP_HOOK_BRIDGE/)
@@ -143,7 +144,7 @@ for (const missing of ["bash", "jq", "python3"]) {
 test("with bash, jq and python3 on PATH the preflight passes", async () => {
   const root = fakeClaude("ok.sh", "#!/bin/sh\nexit 0\n")
   const dir = toolDir(["bash", "jq", "python3"])
-  const r = await runBridge({ ...base, env: { ...process.env, PATH: `${dir}:/bin:/usr/bin` }, claudeDir: root, scripts: one("ok.sh") })
+  const r = await runBridge({ ...base, env: { ...base.env, PATH: `${dir}:/bin:/usr/bin` }, claudeDir: root, scripts: one("ok.sh") })
   assert.equal(r.block, false)
 })
 

@@ -247,15 +247,82 @@ been run live.
 
 ## Hook bridge
 
-`omp/extensions/claude-hook-bridge/` runs the Claude hook scripts on omp's `bash`
-tool calls. In orchestrator mode only subagents have a shell, so this is where it matters. On each shell command, for the main agent and for subagents, it sends
-the script a Claude-style PreToolUse payload (command, the session's working directory, session id, plus the
-agent id and name for a subagent) and runs these scripts in this order, the first
-block winning and later scripts not running: `git-guard.sh` (git guard),
-`commit-gate.sh`, `pr-gate.sh`, `checks-gate.sh`, `public-repo-text-gate.sh`
-(public-text gate), `worktree-gate.sh` and `no-agent-mention.py`. They are the
-scripts under `claude/local-hooks` and `claude/hooks`; needs `bash`, `python3`,
-`jq` and `git` on PATH.
+`omp/extensions/claude-hook-bridge/` runs the Claude hook scripts on omp tool calls (and, in the
+lifecycle section below, on end of turn, prompts, session and subagent start and hand-back). In
+orchestrator mode only subagents have a shell, so the bash gates matter there; the file, read,
+task and MCP gates below also cover the main agent. For each call it sends the script a
+Claude-style PreToolUse payload (the session's working directory, session id, plus the agent id
+and name for a subagent) and runs only the scripts registered for that tool, in this order, the
+first block winning and later scripts not running. They are the scripts under `claude/local-hooks`
+and `claude/hooks`; needs `bash`, `python3`, `jq` and `git` on PATH.
+
+| omp tool | Scripts (in order) | What the bridge sends |
+|----------|--------------------|-----------------------|
+| `bash` | `git-guard.sh`, `commit-gate.sh`, `pr-gate.sh`, `checks-gate.sh`, `public-repo-text-gate.sh`, `worktree-gate.sh`, `no-agent-mention.py`, `merge-gate.sh`, `no-google-url-redirect.sh` | `Bash` with `command` |
+| `write`, `edit`, `ast_edit` | `worktree-gate.sh`, `merge-gate.sh` | one `Write`/`Edit` payload per target path, `file_path` only (no content) |
+| `bash` running `apply_patch` (heredoc or quoted patch) | the same two, after the bash chain | one `Edit` payload per patched path (omp sends such a patch to its `apply_patch` tool with no tool_call of its own, `tools/bash.ts`); a patch the bridge cannot parse is blocked |
+| `lsp` renaming (`rename`, `rename_file`) or applying code actions (`code_actions` with `apply: true`) | the same two | `Edit` payloads for the file, a `rename_file` destination and the session directory as the project root (the files the edits reach are not known up front); every other action, and `apply: false`, runs no script |
+| `read` | `read-size-gate.sh` | `Read` with `file_path` and, for a bounded line range, `limit` |
+| `task` | `require-acceptance-criteria.sh` | one `Task` payload per subagent, `prompt` and `subagent_type` |
+| MCP `*execute_sql`, `*apply_migration` | `shared-db-write-gate.sh` | the tool's own arguments, under the Claude name `mcp__<server>__<tool>` |
+| MCP tools with `send`, `reply`, `forward` or `draft` in the name | `no-google-url-redirect.sh` | the tool's own arguments |
+
+`ast_edit` takes a list in one string as well (`paths: ["a.ts;b.ts"]`): the same splits, plus brace
+alternatives (`{a,b}`), are expanded and every part is judged. `write` and `edit` take one literal path.
+
+Any other tool (grep, glob, todo, eval, github, gitlab, ...) passes with no script run. `github` and
+`gitlab` have no merge operation (`GITHUB_OPS` in `tools/gh.ts` and `GITLAB_OPS` in `tools/gl.ts`; their
+`state` is `open`/`closed` and `mr_update` only sets `squash` and `removeSourceBranch` for a later
+merge), so there is nothing to block like `gh pr merge`; their operations are `repo_view`, `file_read`,
+`pr_create`, `pr_update`, `pr_checkout`, `pr_push`, `search_*`, `run_watch` (github) and `repo_view`,
+`file_read`, `issue_view`, `mr_create`, `mr_update`, `mr_checkout`, `mr_push`, `mr_discussions`,
+`mr_note`, `mr_discussion_resolve`, `search_*`, `pipeline_*`, `job_log`, `job_retry`, `ci_lint` (gitlab).
+`pr_push` and `mr_push` push a branch without the git-guard, pr and checks gates (they are tools, not shell
+commands) and are not gated. The scripts are
+unchanged; the delegate gate has its own omp port (`delegate-gate/`) and is not bridged.
+
+How omp's arguments map (from `omp://tools/*.md` and the omp source; v19.6.0):
+
+- File tools. `write` takes `path`; `edit` takes `path` (replace and patch modes), `edits[].rename`,
+  or a text `input` whose `[PATH#TAG]`, `@@:open`, `*** Add|Update|Delete File:`, `*** Move to:`,
+  `MV` and `# path` headers name every file; omp also adds derived `path` and `paths` fields to the
+  event. `ast_edit` takes `paths` (files, directories, globs). Every target of the call is judged, one
+  script run per path, so a call naming several files is blocked when any one of them is. Relative
+  paths resolve against the session working directory; `~`, `@~`, `file://`, a stray leading colon
+  and a copied `[path#TAG]` wrapper are expanded the way omp does before the script sees the path.
+  Internal URLs (`local://`, `agent://`, `omp://`, ...) are not files on disk and are skipped; a call
+  whose targets are all internal runs no script. A call naming no readable target is blocked.
+- `read` takes one `path` with the line range inline (`file:10-60`, `file:100+50`, `file:-40`,
+  comma lists, `:raw`). The bridge peels the selector off (a file whose real name ends in
+  selector-like text wins, as in omp) and turns a bounded range into the `limit` the Claude gate
+  understands (ranges sum up; open-ended, a bare line number and no range mean no limit, so a large
+  file is blocked). `offset` and `limit` are accepted and translated as omp does (`tools/read.ts`
+  `translateReadRangeArguments`): both give a bounded range, a negative `offset` alone is a tail,
+  `offset` alone is open-ended and unreadable values count as unbounded. Any other extra argument
+  (`start_line`, `range`, ...) is blocked with a note to put the range in `path`. A `path` that is a
+  list in one string (`a;b`, `a, b`, `a b`) is split by omp when no file has that literal name
+  (`splitDelimitedPathEntry`), so every part of every split is judged, each with its own selector; a
+  literal that exists is judged whole. Internal and web URLs are not judged. An
+  archive member, SQLite selector or JSON query on a large file is judged by the file part only
+  when it resolves to a regular file; otherwise the script allows it.
+- `task` takes either one task (`task` or `steps`, `agent`) or a batch (`context`, `tasks[]`). One
+  payload per subagent: its brief is the shared `context` plus the task text, and `agent` is sent as
+  `subagent_type`, so the scripts' exempt agent types apply by exact name. Every task of a batch is
+  checked; one without a "Done when" section blocks the call. A call with no task text is blocked.
+- MCP tools. omp names them `mcp__<server>_<tool>` (single underscore; the model may also emit
+  Claude's `mcp__<server>__<tool>`, which the bridge reads too). The SQL gate matches on the name
+  ending in `execute_sql` or `apply_migration` and sees the name rewritten to Claude's spelling,
+  which its script needs. omp shortens names over 64 characters with a hash; names of 60 or more
+  characters are searched for the tool words instead. MCP arguments that are not an object are blocked.
+- Subagent calls carry `agent_id`, which several scripts treat as "not the main session" (the read
+  and task gates skip subagents, as in Claude).
+
+Not bridged on purpose: `require-agent-model.sh`. Claude's gate demands a `model` argument on every
+subagent call. omp's `task` tool does have an optional per-call `model`, but it is accepted only when
+the setting `task.perCallModel` is `on` (it reads `off` in this install) and only for models the
+operator has approved; otherwise the call fails before it starts. Requiring `model` would therefore
+refuse every `task` call. omp agent files choose models by role (see Model roles), and the model-role
+choice is on hold, so no model config was changed. Revisit when per-call models are enabled.
 
 How a result maps: a `deny` is a block with the script's reason; exit code 2 blocks
 with its stderr; the old top-level `decision: "block"` counts as deny; an `ask`
@@ -292,13 +359,164 @@ The scripts keep reading their config and off-files under `~/.claude`, so one
 off-file (for example `~/.claude/git-guard.off`) switches that gate off for both
 Claude Code and omp. The bridge's own recovery switch is the environment variable above.
 
-Not covered in omp: file tools (`read`, `write`, `edit`; the delegate gate limits the main agent's), MCP tools, the `eval`
-tool, and end-of-turn checks (the reply cap, the completion line, hand-back
-checks). The read-size, shared-database and merge gates and the per-call model
-requirement are also not bridged. Follow those rules by hand.
+Not covered in omp: the `eval` tool (deliberately not gated or blocked) and other tools that can write
+(`manage_skill`, `memory_edit`, `github` and `gitlab` push operations), the display condenser and the per-call model requirement (above); the
+lifecycle scripts have their own section below. Follow those rules by hand. The merge gate can never find an approval in omp (it reads a Claude session
+transcript), so a `gh pr merge` from the bash tool is always blocked; the person runs it with the
+`!` prefix.
 
-Status: unit-tested and load-tested only. A live block in a logged-in omp session
-has not been run.
+Who can call `eval` here (read from the omp source, not run live). A subagent's `tools:` line is an
+allowlist: its tool list is `agent.tools` (`task/executor.ts`) and `createTools` builds only the requested
+names (`tools/registry.ts`, `requestedTools`; `eval` needs `requestedTools` to be unset or to include it).
+(1) The main session: no, while the delegate gate is on (its list in `delegate-gate/decide.ts` has no `eval`;
+off, it gets everything). (2) Our 18 agents: 17 list their tools and none lists `eval`, so they cannot
+(`orchestrator`, `Explore`, `Plan`, `check`, `codebase-*`, `git-workflow`, `executor`, ... all
+`read, glob, grep` plus `write, edit, bash` or `task`); `general-purpose` has no `tools:` line, so it gets every
+tool, `eval` included (`eval` is on by default and the JS backend needs no preflight). (3) omp's bundled
+agents: `task` (the default worker, no list, full access) can; `scout`, `reviewer` and `security-reviewer`
+list their tools without `eval` and cannot. `eval` is not covered by the bridge or the delegate gate; whether to
+restrict it for `general-purpose` and `task` is the owner's decision.
+
+Timing: the bash chain is now nine scripts. Measured on this machine with a temp repo, a bash call
+takes about 80 ms for `ls` and about 230 ms for `git status` (the original seven: about 60 and 220
+ms), far below the 25-second deadline. A file call runs two scripts per path, a read one script.
+
+Script reuse: the runner is `runChain` in `run.ts` (steps of script plus payloads, one deadline,
+the same failure rules); `buildToolPayload` and `buildEventPayload` in `payload.ts` build a payload and
+`scriptsFor` in `manifest.ts` lists the scripts of a kind. `plan.ts` maps tool arguments to payloads. The plan code
+imports one function from `delegate-gate/decide.ts` (`textTargets`, the edit-text header parser), so
+the two extension folders are installed together, as setup does.
+
+Status: unit-tested, and the blocks of git-guard, require-acceptance-criteria, read-size-gate and worktree-gate
+were seen live (see the lifecycle section's status).
+
+## Lifecycle hooks (end of turn, prompt, session and subagent start, hand-back)
+
+`events.ts` in the same extension runs the Claude scripts that are not tool gates. Unlike the gates
+above they are advisory: a missing script, a crash, an odd exit code, garbage output, a timeout, a
+missing `bash`, `jq` or `python3`, a missing working directory, the 25-second deadline and an error in
+the bridge's own code all end in one warning (shown with `ctx.ui.notify`) and the turn or prompt goes on.
+Only a script's own verdict counts. The same runner, `runChain`, serves both: its `advisory` option
+turns infrastructure failures into warnings, `joinBlocks` runs every script and joins the reasons of all
+that block, and `plainContext` reads non-JSON stdout as context (the prompt scripts print plain text).
+Pre-tool behaviour is unchanged.
+
+| Claude hook | Scripts (in order) | omp event | What the bridge sends | What a block or output does | On failure |
+|-------------|--------------------|-----------|-----------------------|-----------------------------|------------|
+| Stop | `enforce-response-cap.sh`, `completion-gate.sh`, `brain-pr-ask-gate.sh` | `session_stop`, main session only | `Stop`, `stop_hook_active` (omp's own value), `last_assistant_message` as plain text (the text parts joined, no thinking), no `transcript_path` | Every blocking reason is joined (each names its script) into one `{ continue: true, additionalContext }`: one hidden continuation turn | Turn ends, warning |
+| UserPromptSubmit | `reply-cap-prompt.sh`, `clock-reminder.sh`, `completion-gate.sh` | `before_agent_start`, main session, `reason: "prompt"` | `UserPromptSubmit` with `prompt` | Output becomes one message: `customType` `claude-hook-context`, `display: false`, `attribution: "agent"` (hidden, never shown as the person's words). A `systemMessage` is shown to the person as a notice | Prompt goes through, warning |
+| SessionStart | `context-docs-start.sh`, `clock-reminder.sh` | the first `before_agent_start` of a session, and the first after `session_clear` | `SessionStart` with `source` `startup` or `clear` | Same message, ahead of the prompt reminders (one handler, one message) | Same |
+| SubagentStart | `context-docs-start.sh` | a subagent's first `before_agent_start` | `SubagentStart` with `agent_id`, `agent_type` | Same message | Same |
+| SubagentStop, SubagentHandback | `handback-gate.sh` | `turn_end` of a subagent's finished turn (the default: omp gives subagents no `yield` while `task.structured` is off), and `tool_call` of its `yield` (tasks with an `outputSchema`) | `PreToolUse` for `SubagentHandback`, `tool_input.message` = the report (the turn's text, or the yield's `data` text) | A sent-back report starts one more turn through a hidden follow-up message (`pi.sendMessage`, `deliverAs: "followUp"`, `triggerTurn`) carrying the script's reason; a sent-back yield is refused with it. The subagent fixes the report and ends again | Report goes through, warning |
+| PostToolUseFailure (`mcp__brain__.*`) | `brain-schema-hint.sh` | `tool_result` with `isError`, tools named `mcp__brain_*` or `mcp__brain__*` | `PostToolUseFailure`, name rewritten to `mcp__brain__<tool>`, `tool_input`, `tool_use_id`, `error` text | Hint returned as `additionalContext` | Result untouched, warning |
+
+Details that matter:
+
+- No endless loops. A Stop block asks omp for a continuation with `continue: true`, never `decision: "block"`:
+  omp caps `continue` continuations at 8 per chain (`SESSION_STOP_CONTINUATION_CAP`) and does not cap a
+  block. The scripts' own single retry is the real limit: `enforce-response-cap`, `completion-gate` and
+  `brain-pr-ask-gate` all stay silent when `stop_hook_active` is true. The bridge adds a hard guard: it
+  passes `stop_hook_active` through truthfully, and if a script blocks anyway while it is true the block is
+  dropped with a warning, so one failed check continues the session once and never twice.
+- omp does not emit `session_stop` for an aborted turn, while a background job, child agent or queued
+  message will resume the run, or for subagents. It does emit it after an errored turn, so the bridge skips a
+  last message whose `stopReason` is not `stop` (error, aborted, length) or that is missing.
+- Reply cap: main session only (omp emits no `session_stop` for a subagent and the bridge also skips one;
+  `agent_id` and `agent_type` are set for subagents only, since scripts treat `agent_id` as "not the main
+  session"). Approvals ("go long", "limit off", "limit on") work because every event sends the session
+  manager's `getSessionId()`; `session_stop`'s own `session_id` can be a provider session id, so it is not
+  used. The scripts' state (`reply-cap-approval-<id>`, the completion gate's baseline, hand-back counts, hint
+  markers) sits under `${XDG_CACHE_HOME:-~/.cache}/claude-hooks`, shared with live Claude sessions.
+- `transcript_path` is omitted everywhere: omp's session file is not Claude's transcript format. The reply
+  cap and completion gate read `last_assistant_message` first; the completion gate then cannot tell which
+  tools a turn used and judges by changed files alone (as it does for a payload with no transcript).
+- Context docs and the clock reminders arrive once per session (tracked by session id) and again after
+  `session_clear`; a new or resumed session id counts as a new start. After a compaction they are not
+  repeated. A session counts as started only when its start scripts ran without a warning; otherwise the
+  next prompt tries again, up to 3 times, then gives up for that session. The start and prompt scripts run
+  as two chains inside one event, so a prompt-script warning never repeats the start context.
+- Warnings use `ctx.ui.notify`. With no UI (print or RPC mode, `hasUI` false) the main session's warnings go
+  to stderr, leaving stdout (print and JSON output) alone; a subagent never writes there, because it runs
+  inside its parent's terminal with `hasUI` false.
+- The subagent start text of `context-docs-start.sh` ends with a "Tool card" written for Claude Code (tool
+  names with capitals, Monitor, ToolSearch, sleep limits); omp's tools are lower case and differ, so the
+  bridge cuts that block off and keeps the rest (context docs, acceptance rule, hand-back length).
+- The hand-back script keeps its send-back count per `agent_id`, in a file shared across sessions, and omp's
+  ids (`0-Explore`) repeat, so the bridge sends `<session id>-<agent id>` as `agent_id` for that check
+  (nothing else reads the bare id).
+- A subagent's yield is judged only when it is terminal (no array `type`), carries no `error`, and has
+  report text: a string `data`, or the string values of an object `data` joined in order (`data` is a free-form
+  object unless the task has an output schema). A string that parses to an object or array is unwrapped first:
+  omp 19.6.0 with Anthropic sends `data` as a JSON-encoded string, whose newlines are escapes on one line, so the
+  raw string made the script report a missing "Acceptance check" section for a good report (live, session
+  r6/r10). Structured results with no text are not judged. The script sends a report back twice at most per
+  subagent, then lets it through; a pass is recorded as `passed`, so a later report from the same agent id starts
+  a fresh count (the script's own design, left alone).
+- Default config, no `yield`. With `task.structured` off (omp's default; the setting `task.structured: true` alone
+  did not add `yield` live, only a task item with `outputSchema` did) a subagent ends with a plain final
+  assistant message that goes to the parent unjudged. The bridge handles `turn_end` of a subagent: a turn with
+  `stopReason` `stop`, text and no tool call or tool result is sent to handback-gate, and a refusal is sent back
+  as a hidden follow-up message with `triggerTurn`, which starts one more turn in the same subagent session.
+  omp's docs name no event that holds a finished subagent, so this was settled live: the executor waits for the
+  continuation and returns the corrected message to the parent (session r11). The script's cap of two and a
+  bridge cap of two per subagent end it; an aborted or errored turn, a turn with tool calls, a main session and
+  any failure are skipped or let through with a warning.
+- A Stop continuation is not a prompt. omp feeds the continuation text back to `before_agent_start` as the
+  prompt; the Stop handler remembers the exact text it returned and the next prompt of that session equal to it
+  (once) skips the prompt scripts, so the reminders are not repeated and the completion-gate baseline the Stop
+  check wrote is not rewritten. Start context still comes when due; any other prompt, including text that only
+  contains the bridge's, runs the scripts.
+- `OMP_HOOK_BRIDGE=off` switches these off with the tool gates; `~/.claude` off-files (for example
+  `completion-gate.off`, `acceptance-gate.off`) keep working. Each event has one 25-second deadline under
+  omp's 30-second handler limit; each script also keeps the 10-second limit.
+
+Evidence for the choices (omp v19.6.0 source, `session/agent-session.ts`, `extensibility/`):
+
+- Subagent hand-back. omp has no SubagentStop event. `session_stop` is emitted only when the session is not a
+  subagent (`#agentKind === "sub"` returns early), and a subagent ends its run by calling `yield` (its
+  schema is `{ data, error, type }`), so the `tool_call` for `yield` is the last point where the subagent can
+  still fix its report. The parent's `task` tool_result is too late: the subagent has finished.
+- hook-router and domain hooks. `local-hooks/domains/` holds one hook, `craft/PostToolUse/brain-task-reminder.sh`
+  (matcher `Bash`, run after `git push` and `gh pr create`); `dfwsc/` is empty. None sits on Stop,
+  UserPromptSubmit, SessionStart, SubagentStart or SubagentStop, or on a Brain tool, so the router has
+  nothing to run for the bridged events and is not bridged. That one hook writes the marker that
+  `brain-pr-ask-gate.sh` looks for, so under omp the PR question stays silent (it is bridged as asked, but no
+  marker is written); a subagent opens the PR, and the marker is keyed by the session id, which differs from
+  the main session's in omp.
+
+Left out on purpose:
+
+| Script | Reason |
+|--------|--------|
+| `auto-ask-work.sh`, `sync-memory.sh` | Claude-session tooling (they live in `~/.claude-personal`, not in this repo). |
+| `craft-stack-update-check.sh` | Checks a Claude plugin that omp does not have. |
+| `message-display-cap.sh` | It rewrites what the person sees while the original stays in the transcript, working on streamed batches (`delta`, `index`, `final`). omp's closest hook, `assistant_message`, replaces a finalized message in history, persistence and the next provider request, and does not retract streamed text, so it would change what the model sees and still show the original while streaming. Not the same behaviour. (The script itself makes no model call.) |
+| `require-agent-model.sh` | See above: per-call models are off. |
+| `delegate-reminder.sh` | Its text tells the model to use the Agent tool, set a model per call (omp's `task` refuses a per-call model while `task.perCallModel` is off) and run pr-wait in Bash; omp's `APPEND_SYSTEM.md` already carries the delegation rule. |
+| `delegate-gate.sh` (Claude) | Replaced by omp's own `delegate-gate` extension. |
+| `hook-router.sh` | See above: no domain hook for the bridged events. |
+
+Timing, measured with the real scripts in a temp repo (median of 9, this machine, a turn with no changes): about
+65 ms for a session's first prompt (start scripts plus prompt scripts), 48 ms for a later prompt and 58 ms at turn end.
+A turn end with changed files adds the completion gate's git scan (about 0.2 s in the tests).
+
+Status: unit-tested with the real scripts through the registered handlers, and run live in print mode
+(`--mode json` and `text`) on an Anthropic login, haiku only, 13 runs. Confirmed live: the extensions load with
+nothing on stderr; the hidden context message arrives once, `display: false`, agent-attributed; git-guard,
+require-acceptance-criteria, read-size-gate (main blocked, ranged read and subagents pass) and worktree-gate block
+with the reason reaching the model; the main session's tool list has no bash, edit-by-shell or eval; `session_stop`
+fires in print mode, an over-cap reply continues once and "go long" does not; the completion gate continues once;
+a subagent's `agent_type` is its agent file name (`executor`, `task` for the default agent) and `agent_id` its task
+label; a warning goes to stderr and stdout stays clean; a plain subagent report with a bare `met` is sent back and the
+corrected one reaches the parent, a good one is accepted at the first try; after a Stop continuation the prompt
+scripts do not run again; a `yield` with JSON-string `data` and a good report is accepted. Not covered: a
+subagent's `yield` object-form `data` (the model always sent a string), `--mode rpc`, the interactive UI, a
+subagent that is revived after it finished, and `report_issue` (below).
+
+`report_issue` is in the main session's tool list but not in the delegate gate's list, so the gate blocks a call. It
+is omp's Auto-QA tool: a report is pushed to `dev.autoqaPush.endpoint` (`https://qa.omp.sh/v1/grievances`) when
+`dev.autoqa` is on and `dev.autoqaConsent` is granted (it reads `unset` here). It can send data off this machine,
+so it stays blocked; the block was not exercised live.
 
 ## Tests
 

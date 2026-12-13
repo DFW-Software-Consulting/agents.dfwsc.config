@@ -4,8 +4,14 @@ export type HookDecision = { block: boolean; reason?: string; additionalContext?
 
 const ASK_SUFFIX = " (omp cannot ask: the user must run or approve this command themselves.)"
 
-export function parseHookResult(raw: RawResult): HookDecision {
+// `advisory`: the hook is not a gate (end of turn, prompt, session start ...), so a script that could not
+// start is a warning, not a block. `plainContext`: output that is not JSON is the context itself, as
+// Claude Code reads the stdout of a prompt or session-start hook.
+export type ParseOptions = { advisory?: boolean; plainContext?: boolean }
+
+export function parseHookResult(raw: RawResult, opts: ParseOptions = {}): HookDecision {
   // The script never started: an environment or install fault, not a verdict, so the gate is not applied. Fail closed.
+  if (raw.spawnError && opts.advisory) return { block: false, warning: `could not be started (${raw.spawnError}); skipped` }
   if (raw.spawnError) return { block: true, reason: `could not be started (${raw.spawnError}), so this command was not checked and is blocked. Repair the install, or the user can restart omp with OMP_HOOK_BRIDGE=off to disable the bridge.` }
   if (raw.truncated) return { block: false, warning: "output exceeded the byte cap (per stream); call allowed" }
   if (raw.timedOut) return { block: false, warning: "timed out; call allowed" }
@@ -18,6 +24,7 @@ export function parseHookResult(raw: RawResult): HookDecision {
   }
   const text = raw.stdout.trim()
   if (!text) return { block: false }
+  if (opts.plainContext && !text.startsWith("{")) return { block: false, additionalContext: text }
   let json: any
   try {
     json = JSON.parse(text)

@@ -38,6 +38,14 @@ Newest first. Before proposing a fix, search here for the failure's signature; a
 - Guard: the worktree is locked, so a plain `git worktree remove` refuses it. Cleanups must skip it and never unlock it.
 - Date: 2026-12-10
 
+## omp hand-back check never ran, then rejected good reports (claude-hook-bridge, handback-gate)
+- Signature: `handback-gate.sh: Handback sent back (attempt 1 of 2). Your report has no 'Acceptance check' section` for a report that has one; or no `handback-gate.sh` line at all in a subagent run.
+- Cause: (1) with omp's default `task.structured: false` a subagent has no `yield` and ends with a plain message, so the `yield` hook was never reached. (2) omp 19.6.0 with Anthropic sends `yield` `data` as a JSON-encoded string; its newlines are escapes on one line, so the script's line-anchored section check found nothing.
+- Fix: `turn_end` of a subagent sends its finished final message to the script and a refusal goes back as a hidden follow-up message with `triggerTurn` (the executor waits for it); a string `data` that parses to an object or array is unwrapped first (`events.ts`).
+- Tried and failed: `task.structured: true` in a `--config` overlay, and `structured: true` in the agent file, did not give the subagent a `yield`; only a task item with `outputSchema` did.
+- Guard: `node --test ai-code-agents/omp/test/claude-hook-bridge-events.test.mjs` (the turn_end and JSON-string tests failed on 3f001cb).
+- Date: 2026-12-13
+
 ## Pull request merged before its fix commit; looked like head sync lag (gh, GitHub)
 - Signature: a review-fix commit pushed to a PR branch does not appear in the PR head, and waiting does not help.
 - Cause: the PR was squash-merged from its first commit while the fix was being pushed. After a merge GitHub stops updating the PR head.

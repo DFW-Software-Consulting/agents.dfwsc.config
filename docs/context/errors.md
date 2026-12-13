@@ -2,6 +2,14 @@
 
 Newest first. Before proposing a fix, search here for the failure's signature; an entry whose Status is not fixed, or with a `Tried and failed` line, changes the theory before another attempt. Entry fields: Signature (optional, the stable searchable part of the message or symptom), Cause, Fix, Tried and failed (optional, what was attempted that did not work and why), Guard (optional, the test, check or hook that now prevents a repeat), Status (optional: open, fixed or worked around; none means fixed), Date.
 
+## checkback add --at HH:MM already passed was due at the wrong hour under GNU date (bin/checkback)
+- Signature: `checkback add --at 09:15` after 09:15 printed `due=2026-11-25T08:15:00Z` (zone UTC) instead of tomorrow 09:15; suite cases "add --at earlier than now: tomorrow", "exactly now counts as passed: tomorrow" and the local-zone "already passed" case failed under GNU coreutils date and passed under uutils date.
+- Cause: the code ran `date -d "$day $at:00 + 1 day"`. GNU date reads a signed number after a clock time as a UTC offset, so `+ 1` shifted the time by an hour instead of adding a day; uutils date accepts the relative item, which hid it.
+- Fix: resolve in two steps: tomorrow's calendar date in UTC (`date -u -d "$day + 1 day" +%Y-%m-%d`), then `date -d "$tomorrow $at:00"`. Never put a signed relative item after a clock time (`"$day 12:00 + 1 day"` returns the wrong day in Pacific/Auckland, Pacific/Kiritimati and Etc/GMT+12), and never add the day in local time (GNU date rejects `"$day + 1 day"` when 00:00 does not exist that day: Africa/Cairo 2026-04-24, America/Havana 2026-03-08). When tomorrow's date resolves but the clock time does not (a clock change skips it, e.g. America/Chicago 02:30 on 2026-03-08), the error names the time and date. uutils date moves such a time one hour later instead of rejecting it; that is left as is. Checked with GNU 9.7 and uutils 0.10.
+- Guard: `local-hooks/tests/run-checkback-tests.sh` runs the three cases above plus an east-of-UTC case, the two daylight-saving cases, a Cairo transition-day case, an Auckland case and a skipped-time case (Chicago 02:30; the test probes `date` once to expect either the rejection message with nothing written, or 03:30 local); run it under GNU date as well as on a host with uutils date.
+- Status: fixed
+- Date: 2026-12-13
+
 ## Explicit grep path is not protected by read-tool secret denies (OpenCode)
 - Signature: `LIMITATION-PROBE build: reviewer grep on explicit .env path returned the secret line: true`.
 - Cause: the existing secret policy denies `read` and shell reads, but the runtime's explicit-path `grep` does not consult the `read` action.

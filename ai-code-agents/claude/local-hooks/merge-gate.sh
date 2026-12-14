@@ -29,6 +29,9 @@
 # jsonl, gh, a shell or script word.
 # A guard against honest mistakes and casual self-approval, not a barrier: see
 # docs/context/hooks-overview.md for what it cannot see.
+# Writes to the live omp gate files (any file under ~/.omp/agent/extensions/claude-hook-bridge
+# and delegate-gate, the two folders and the extensions link) are denied with their own
+# message: the edit belongs in a worktree and goes live by merge and pull.
 # The gate cannot be switched off by a tool call: writes to merge-gate.off and to
 # this script and its checker under ~/.claude*/local-hooks are denied. Escape hatch: CLAUDE_MERGE_GATE=off, or touch
 # ~/.claude/merge-gate.off (path overridable with CLAUDE_MERGE_GATE_OFF_FILE);
@@ -54,7 +57,7 @@ note=""
 # Without jq or python3 nothing can be parsed: deny merge-related text in the raw payload, allow the rest.
 if ! command -v jq >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1; then
   raw="$(printf '%s' "$payload" | sed -E 's/"(transcript_path|cwd|session_id)" *: *"[^"]*"//g')"   # path fields are not the command
-  if printf '%s' "$raw" | grep -qiE 'merge|enqueue|alias|graphql|jsonl' \
+  if printf '%s' "$raw" | grep -qiE 'merge|enqueue|alias|graphql|jsonl|\.omp' \
      || printf '%s' "$raw" | grep -qiE 'gh.{0,60}pr.*[$`]'; then
     printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"merge-gate (tools-missing): jq or python3 is missing, so this command cannot be judged and it holds merge-related text. Install them, or the person can run the command with ! at the prompt."}}'
   fi
@@ -67,18 +70,23 @@ case "$tool" in
   Bash) command_str="$(jq -r '.tool_input.command // empty' <<<"$payload" 2>/dev/null)"
         [ -n "$command_str" ] || exit 0
         # Shell-side early exit: none of these words, nothing to judge, no python started.
-        printf '%s' "$command_str" | grep -qiE 'merge|enqueue|alias|graphql|jsonl|local-hooks|_gate-common|_cmd_dirs|_git-cmd-scan|_bash-write-check|\bgh\b|\b(bash|sh|zsh|dash|ksh|source|eval)\b|\.(sh|bash|zsh|py|mjs|js|rb|pl)\b|\./|(^|[;&|])[[:space:]]*\.[[:space:]]' || exit 0
+        printf '%s' "$command_str" | grep -qiE 'merge|enqueue|alias|graphql|jsonl|local-hooks|\.omp|_gate-common|_cmd_dirs|_git-cmd-scan|_bash-write-check|\bgh\b|\b(bash|sh|zsh|dash|ksh|source|eval)\b|\.(sh|bash|zsh|py|mjs|js|rb|pl)\b|\./|(^|[;&|])[[:space:]]*\.[[:space:]]' \
+          || jq -r '.cwd // empty' <<<"$payload" 2>/dev/null | grep -qiE '\.omp|omp/extensions' || exit 0  # cwd inside the omp gate files
         file_path="" ;;
   Edit|Write|NotebookEdit)
         command_str=""
         file_path="$(jq -r '.tool_input.file_path // .tool_input.notebook_path // empty' <<<"$payload" 2>/dev/null)"
         [ -n "$file_path" ] || exit 0
-        printf '%s' "$file_path" | grep -qiE 'jsonl|merge-gate|local-hooks' || exit 0 ;;
+        printf '%s' "$file_path" | grep -qiE 'jsonl|merge-gate|local-hooks|\.omp|omp/extensions' \
+          || jq -r '.cwd // empty' <<<"$payload" 2>/dev/null | grep -qiE '\.omp|omp/extensions' || exit 0 ;;  # a relative path resolves against cwd
   *) exit 0 ;;
 esac
 
 emit_deny() {  # RULE WHY
-  jq -n --arg r "merge-gate ($1): $2 If JC explicitly asked for this exact action, he can run the command himself with ! at the prompt, or touch ~/.claude/merge-gate.off (valid 12 hours), or launch with CLAUDE_MERGE_GATE=off." --arg n "$note" '{
+  local tail="If JC explicitly asked for this exact action, he can run the command himself with ! at the prompt, or touch ~/.claude/merge-gate.off (valid 12 hours), or launch with CLAUDE_MERGE_GATE=off."
+  # The omp gate files have a rule of their own: do not point at the merge gate's off-file.
+  [ "$1" = omp-gate-files ] && tail="If JC explicitly asked for an in-place edit, he can make it himself with ! at the prompt or by hand."
+  jq -n --arg r "merge-gate ($1): $2 $tail" --arg n "$note" '{
     hookSpecificOutput: {
       hookEventName: "PreToolUse",
       permissionDecision: "deny",
@@ -96,7 +104,7 @@ hit="$(TOOL="$tool" CMD="$command_str" FILE_PATH="$file_path" CWD="$cwd" SESSION
 rc=$?
 if [ "$rc" -ne 0 ]; then
   # The checker could not run at all (missing or broken file): fail closed on merge-looking text only.
-  if printf '%s' "$command_str" | grep -qiE 'merge|enqueue|alias|graphql|jsonl|gh.{0,60}pr.*[$`]' || printf '%s' "$file_path" | grep -qiE 'jsonl|merge-gate'; then
+  if printf '%s' "$command_str" | grep -qiE 'merge|enqueue|alias|graphql|jsonl|\.omp|gh.{0,60}pr.*[$`]' || printf '%s' "$file_path" | grep -qiE 'jsonl|merge-gate|\.omp|omp/extensions'; then
     emit_deny "checker-failed" "the merge-gate checker could not run, so this command cannot be judged."
   fi
   exit 0

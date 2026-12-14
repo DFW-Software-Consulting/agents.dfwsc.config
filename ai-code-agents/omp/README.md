@@ -281,6 +281,8 @@ merge), so there is nothing to block like `gh pr merge`; their operations are `r
 commands) and are not gated. The scripts are
 unchanged; the delegate gate has its own omp port (`delegate-gate/`) and is not bridged.
 
+`merge-gate.sh` also refuses a write to the live `~/.omp/agent/extensions/claude-hook-bridge/` and `delegate-gate/` files (through the `~/.omp` path, and by real path for the file tools), so a session cannot edit its own gates in place; make the change in a worktree, and it goes live when merged and pulled in the primary checkout.
+
 How omp's arguments map (from `omp://tools/*.md` and the omp source; v19.6.0):
 
 - File tools. `write` takes `path`; `edit` takes `path` (replace and patch modes), `edits[].rename`,

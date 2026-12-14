@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url"
 
 const ompRoot = join(dirname(fileURLToPath(import.meta.url)), "..")
 const { gatedKinds, planToolCall } = await import(join(ompRoot, "extensions/claude-hook-bridge/plan.ts"))
-const { makeExtension } = await import(join(ompRoot, "extensions/claude-hook-bridge/index.ts"))
+const { makeExtension } = await import(join(ompRoot, "extensions/claude-hook-bridge/bridge.ts"))
 
 const plan = (toolName, input) => planToolCall({ toolName, input, cwd: "/tmp", home: "/tmp/h", sessionId: "s1", agent: { kind: "sub" } })
 const spy = { runs: 0 }

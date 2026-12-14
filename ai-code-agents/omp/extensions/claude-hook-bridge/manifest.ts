@@ -6,7 +6,7 @@
 //   bash       the bash tool
 //   file-write write, edit, ast_edit (Claude: Edit|Write|NotebookEdit)
 //   read       read
-//   task       task (Claude: Agent|Task)
+//   task       task acceptance criteria (Claude: Agent|Task); OMP's routing guard runs natively in plan.ts
 //   mcp-sql    MCP tools named *execute_sql / *apply_migration
 //   mcp-mail   MCP tools with send, reply, forward or draft in the name
 //   blocked    no script: tools the hooks cannot judge (plan.ts planBlocked): eval, debug, ssh, write operations of github and gitlab
@@ -22,7 +22,7 @@ export type BridgedScript = { file: string; dir: "local-hooks" | "hooks"; interp
 
 export const SCRIPTS: BridgedScript[] = [
   // Second layer for the main agent's read-only bash (the primary judge is delegate-gate/bash-allow.ts): the shared
-  // write and test-run denial. It reads a payload without agent_id as the main session, so index.ts leaves it out
+  // write and test-run denial. It reads a payload without agent_id as the main session, so bridge.ts leaves it out
   // for subagents and while omp's own delegate gate is off.
   { file: "delegate-gate.sh", dir: "local-hooks", interpreter: "bash", kinds: ["bash"] },
   { file: "git-guard.sh", dir: "local-hooks", interpreter: "bash", kinds: ["bash"] },

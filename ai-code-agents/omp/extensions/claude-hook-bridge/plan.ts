@@ -9,9 +9,10 @@ import { textTargets } from "../delegate-gate/decide.ts"
 import { SCRIPTS, type GateKind } from "./manifest.ts"
 import { buildToolPayload, type BridgeAgent } from "./payload.ts"
 import type { ChainStep } from "./run.ts"
+import { taskRoutingProblem, type TaskRouting } from "./task-routing.ts"
 
 export type ToolPlan = { kind: "skip" } | { kind: "block"; reason: string } | { kind: "run"; steps: ChainStep[] }
-export type PlanArgs = { toolName: string; input: unknown; cwd: string; home?: string; sessionId: string; agent?: BridgeAgent }
+export type PlanArgs = { toolName: string; input: unknown; cwd: string; home?: string; sessionId: string; agent?: BridgeAgent; taskRouting?: TaskRouting }
 
 const FILE_TOOLS = new Set(["write", "edit", "ast_edit", "apply_patch"])
 // omp mints `mcp__<server>_<tool>` (a single underscore); Claude's spelling is `mcp__<server>__<tool>`
@@ -328,28 +329,45 @@ function planRead(a: PlanArgs): { skip: true } | { block: string } | { payloads:
 }
 
 // --- task ---
-// One unit per subagent: the batch shape `{ context?, tasks: [{ task | steps, agent? }] }` or the flat
-// shape `{ task | steps, agent? }`. The brief the subagent gets is the shared context plus the task.
+// OMP can insert a default agent before emitting tool_call, so index.ts also runs
+// this check on the original assistant tool arguments, before schema validation.
+export function explicitTaskAgentProblem(input: unknown): string | undefined {
+  if (!isRecord(input)) return "has no object input"
+  if (input.tasks === undefined) return isText(input.agent) ? undefined : "needs an explicit `agent`"
+  if (Object.hasOwn(input, "agent")) return "uses a top-level `agent` in a batch; specify `agent` on each `tasks[]` item"
+  if (!Array.isArray(input.tasks) || input.tasks.length === 0) return "needs a non-empty list of `tasks`"
+  const missing = input.tasks.findIndex((item) => !isRecord(item) || !isText(item.agent))
+  if (missing !== -1) return `item ${missing + 1} needs an explicit \`agent\``
+}
+
+// One brief per spawn: shared context plus the item's task or ordered steps.
 function planTask(a: PlanArgs): { block: string } | { payloads: Record<string, unknown>[] } {
-  const input = a.input
-  if (!isRecord(input)) return { block: "has no object input" }
+  const explicitProblem = explicitTaskAgentProblem(a.input)
+  if (explicitProblem) return { block: explicitProblem }
+  const input = a.input as Record<string, unknown>
+  const batch = input.tasks !== undefined
+  if (batch && (input.task !== undefined || input.steps !== undefined)) return { block: "mixes flat `task` or `steps` with `tasks`; put the brief in each item" }
+  if (batch && !isText(input.context)) return { block: "needs non-empty shared `context` in a batch" }
+  if (batch && input.model != null && (typeof input.model !== "string" || input.model.trim())) return { block: "uses a top-level `model` in a batch; select an explicit agent per item instead" }
   if (input.context !== undefined && typeof input.context !== "string") return { block: "has a `context` that is not a string" }
-  const context = typeof input.context === "string" && input.context.trim() ? input.context : undefined
-  const units: Record<string, unknown>[] = []
-  if (input.tasks !== undefined) {
-    if (!Array.isArray(input.tasks) || input.tasks.length === 0 || !input.tasks.every(isRecord)) return { block: "has `tasks` that is not a non-empty list of objects" }
-    units.push(...(input.tasks as Record<string, unknown>[]))
-  }
-  if (input.task !== undefined || input.steps !== undefined || input.tasks === undefined) units.push(input)
+  const context = typeof input.context === "string" ? input.context.trim() : undefined
+  if (!a.taskRouting) return { block: "could not read the effective OMP task routing settings and agent definitions" }
+  const units = batch ? input.tasks as Record<string, unknown>[] : [input]
   const payloads: Record<string, unknown>[] = []
-  for (const u of units) {
-    let text: string | undefined
-    if (typeof u.task === "string") text = u.task
-    else if (Array.isArray(u.steps) && u.steps.length && u.steps.every((s) => typeof s === "string")) text = (u.steps as string[]).join("\n")
-    if (text === undefined || !text.trim()) return { block: "has a task with no non-empty `task` text or `steps`" }
-    const agent = typeof u.agent === "string" && u.agent ? u.agent : typeof input.agent === "string" && input.agent ? input.agent : undefined
-    const toolInput: Record<string, unknown> = { prompt: context ? `${context}\n\n${text}` : text }
-    if (agent) toolInput.subagent_type = agent
+  for (const [index, item] of units.entries()) {
+    const prefix = batch ? `item ${index + 1} ` : ""
+    const agent = (item.agent as string).trim()
+    if (item.model != null && (typeof item.model !== "string" || item.model.trim())) {
+      return { block: `${prefix}supplies a per-call \`model\`; this guard checks agent-configured routing only. Omit \`model\`.` }
+    }
+    let brief: string | string[]
+    if (item.steps === undefined && isText(item.task)) brief = item.task
+    else if (item.task === undefined && Array.isArray(item.steps) && item.steps.length && item.steps.every(isText)) brief = item.steps
+    else return { block: `${prefix}needs non-empty \`task\` text or non-empty \`steps\`, not both` }
+    const problem = taskRoutingProblem(a.taskRouting, agent, context, brief)
+    if (problem) return { block: prefix + problem }
+    const text = typeof brief === "string" ? brief : brief.join("\n")
+    const toolInput = { prompt: context ? `${context}\n\n${text}` : text, subagent_type: agent }
     payloads.push(buildToolPayload({ toolName: "Task", toolInput, sessionId: a.sessionId, agent: a.agent }))
   }
   return { payloads }
@@ -397,7 +415,7 @@ export function planToolCall(a: PlanArgs): ToolPlan {
       if ("payloads" in p) byKind.set(kind, p.payloads)
     } else if (kind === "task") {
       const p = planTask(a)
-      if ("block" in p) return blockPlan(a.toolName, p.block)
+      if ("block" in p) return { kind: "block", reason: `[claude-hook-bridge] Task call: ${p.block}` }
       byKind.set(kind, p.payloads)
     } else if (kind === "mcp-sql" || kind === "mcp-mail") {
       if (!isRecord(a.input)) return blockPlan(a.toolName, "has arguments that are not an object")

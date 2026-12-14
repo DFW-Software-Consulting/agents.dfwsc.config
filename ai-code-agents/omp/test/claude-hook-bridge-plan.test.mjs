@@ -18,7 +18,8 @@ mkdirSync(join(tmp, "d"))
 writeFileSync(join(tmp, "f.txt"), "x\n")
 writeFileSync(join(tmp, "g:1.txt"), "x\n")
 const home = join(tmp, "home")
-const plan = (toolName, input, over = {}) => planToolCall({ toolName, input, cwd: tmp, home, sessionId: "s1", agent: { kind: "main" }, ...over })
+const taskRouting = { agents: [{ name: "Explore", model: ["@small"] }], modelRoles: { small: "anthropic/claude-haiku-5-5" } }
+const plan = (toolName, input, over = {}) => planToolCall({ toolName, input, cwd: tmp, home, sessionId: "s1", agent: { kind: "main" }, taskRouting, ...over })
 const files = (p) => p.steps.map((s) => s.script.file)
 const payloads = (p, file) => p.steps.find((s) => s.script.file === file).payloads
 
@@ -40,7 +41,7 @@ test("manifest: scripts per kind, in the bridge's order", () => {
   assert.deepEqual(names("mcp-sql"), ["shared-db-write-gate.sh"])
   assert.deepEqual(names("mcp-mail"), ["no-google-url-redirect.sh"])
   assert.deepEqual(names("bash"), ["delegate-gate.sh", "git-guard.sh", "commit-gate.sh", "pr-gate.sh", "checks-gate.sh", "public-repo-text-gate.sh", "worktree-gate.sh", "no-agent-mention.py", "merge-gate.sh", "no-google-url-redirect.sh"])
-  assert.ok(!SCRIPTS.some((s) => s.file === "require-agent-model.sh"), "the model gate is not bridged")
+  assert.ok(!SCRIPTS.some((s) => s.file === "require-agent-model.sh"), "OMP uses its native routing gate, not Claude's per-call model gate")
   assert.deepEqual(SCRIPTS.filter((s) => s.file === "delegate-gate.sh").map((s) => s.kinds), [["bash"]], "the delegate gate is bridged for bash only (second layer for the main agent)")
 })
 
@@ -111,17 +112,17 @@ test("read: input other than a lone string path cannot be judged", () => {
 })
 
 test("task: one unit per task, brief = shared context + task, agent from the item", () => {
-  const p = plan("task", { context: "CTX", agent: "task", tasks: [{ task: "A", agent: "Explore" }, { steps: ["B1", "B2"] }] })
+  const p = plan("task", { context: "CTX", tasks: [{ task: "A", agent: "Explore" }, { steps: ["B1", "B2"], agent: "Explore" }] })
   assert.deepEqual(files(p), ["require-acceptance-criteria.sh"])
   assert.deepEqual(
     payloads(p, "require-acceptance-criteria.sh").map((x) => x.tool_input),
-    [{ prompt: "CTX\n\nA", subagent_type: "Explore" }, { prompt: "CTX\n\nB1\nB2", subagent_type: "task" }],
+    [{ prompt: "CTX\n\nA", subagent_type: "Explore" }, { prompt: "CTX\n\nB1\nB2", subagent_type: "Explore" }],
   )
   assert.ok(payloads(p, "require-acceptance-criteria.sh").every((x) => x.tool_name === "Task" && !("model" in x.tool_input)))
 })
 
 test("task: a subagent's call carries agent_id and agent_type", () => {
-  const p = plan("task", { task: "A" }, { agent: { kind: "sub", id: "a1", name: "executor" } })
+  const p = plan("task", { agent: "Explore", task: "A" }, { agent: { kind: "sub", id: "a1", name: "executor" } })
   const x = payloads(p, "require-acceptance-criteria.sh")[0]
   assert.equal(x.agent_id, "a1")
   assert.equal(x.agent_type, "executor")

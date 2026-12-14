@@ -48,6 +48,8 @@ primary="$T/primary"; wt="$T/wt"; plain="$T/plain"; unborn="$T/unborn"; sub="$T/
 git init -q "$primary"; echo "ignored.txt" > "$primary/.gitignore"; mkdir "$primary/src"; echo a > "$primary/src/a.txt"
 git -C "$primary" add -A; git -C "$primary" commit -qm init
 git -C "$primary" worktree add -q -b feat "$wt"
+echo "worktrees/" >> "$primary/.gitignore"; git -C "$primary" add .gitignore; git -C "$primary" commit -qm ign
+git -C "$primary" worktree add -q -b nested "$primary/worktrees/nested"
 mkdir "$plain"; git init -q "$unborn"
 git init -q "$T/inner"; echo x > "$T/inner/f"; git -C "$T/inner" add -A; git -C "$T/inner" commit -qm i
 git init -q "$sub"; git -C "$sub" submodule -q add "$T/inner" vendor 2>/dev/null; git -C "$sub" commit -qm withsub
@@ -64,6 +66,8 @@ check "Edit in primary checkout denied" deny "$(fp "$primary/src/a.txt")"
 check "Edit in primary checkout denied (subagent)" deny "$(fpa "$primary/src/a.txt")"
 check "Edit in linked worktree allowed" allow "$(fp "$wt/src/a.txt")"
 check "Edit in linked worktree allowed (subagent)" allow "$(fpa "$wt/src/a.txt")"
+check "Edit in a worktree nested inside the primary checkout allowed" allow "$(fp "$primary/worktrees/nested/src/a.txt")"
+check "Edit in a nested worktree allowed with cwd in the primary" allow "$(fp "$primary/worktrees/nested/src/a.txt" "$primary")"
 check "Edit outside any repo allowed" allow "$(fp "$plain/x.txt")"
 check "Edit in unborn repo allowed" allow "$(fp "$unborn/x.txt")"
 check "Edit of git-ignored file in primary allowed" allow "$(fp "$primary/ignored.txt")"
@@ -78,13 +82,15 @@ check "submodule of a repo with a primary superproject denied" deny "$(fp "$sub/
 check "ignored file in not-yet-existing dir allowed" allow "$(fp "$primary/ignored.txt/x")"
 check "payload with no path allowed" allow '{"tool_name":"Edit","tool_input":{}}'
 out="$(printf '%s' "$(fp "$primary/src/a.txt")" | $gate)"
-if jq -e '.hookSpecificOutput.permissionDecisionReason | test("'"$primary"'") and test("git worktree add -b <branch> ~/worktrees/<repo>-<slug> origin/main") and test("worktree-gate.off") and test("CLAUDE_WORKTREE_GATE=off")' <<<"$out" >/dev/null; then
+if jq -e '.hookSpecificOutput.permissionDecisionReason | test("'"$primary"'") and test("git worktree add -b <branch> '"$primary"'/worktrees/<slug> origin/main") and test("worktree-gate.off") and test("CLAUDE_WORKTREE_GATE=off")' <<<"$out" >/dev/null; then
   pass=$((pass + 1)); echo "ok   - denial names root, worktree command and escape hatch"
 else fail=$((fail + 1)); echo "FAIL - denial message: $out"; fi
 
 # --- Bash ---
 check "git commit with cwd primary denied" deny "$(bp 'git commit -m x' "$primary")"
 check "git commit with cwd primary denied (subagent)" deny "$(bp 'git commit -m x' "$primary" | jq '.agent_id="a1"')"
+check "git commit with cwd in a nested worktree allowed" allow "$(bp 'git commit -m x' "$primary/worktrees/nested")"
+check "git -C nested worktree commit from primary cwd allowed" allow "$(bp "git -C $primary/worktrees/nested commit -m x" "$primary")"
 check "git commit with cwd worktree allowed" allow "$(bp 'git commit -m x' "$wt")"
 check "git -C worktree commit from primary cwd allowed" allow "$(bp "git -C $wt commit -m x" "$primary")"
 check "git -C primary commit from worktree cwd denied" deny "$(bp "git -C $primary commit -m x" "$wt")"

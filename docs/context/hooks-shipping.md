@@ -19,6 +19,7 @@ Two skills are committed as absolute links and still resolve through the primary
 ## Steps
 1. Create a branch in a new worktree off the default branch, running git through the long-lived main worktree, not the primary checkout:
    `git -C <main worktree> fetch origin && git -C <main worktree> worktree add -b <branch> <new worktree path> origin/main`
+   (the new worktree path is `<primary checkout>/worktrees/<slug>`)
 2. Edit and test in the new worktree only (see hooks-testing.md). All suites must report 0 failed.
 3. Before pushing a long-lived local branch, run `git status -sb` and `git log origin/<branch>..HEAD` and scan the unpushed diff for identifiers (see errors.md). Open a pull request; to edit it later use `gh api -X PATCH repos/<owner>/<name>/pulls/<n>`, since `gh pr edit` fails here. Describe behavior, testing, known limits and how to switch it on. Text on this public repo must contain no hostnames, addresses, emails or machine names.
 4. Merge (a sub-session in auto mode may be refused `gh pr merge`; the person or the main session runs it, with `--match-head-commit`). Do not stack a pull request on an unmerged branch (see errors.md).

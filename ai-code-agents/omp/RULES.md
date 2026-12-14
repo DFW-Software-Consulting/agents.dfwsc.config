@@ -1,6 +1,7 @@
 # Hard rules for every omp session, subagents included
 
 - Work in a git worktree on a branch, never in the primary checkout.
+  Create git worktrees inside the project's own repo, at `<primary checkout>/worktrees/<slug>`, branched from the remote default branch. Never nest a worktree inside another worktree, and never create new ones in `~/worktrees`. `worktrees/` is ignored through the global git ignore, so do not add it to a repo's .gitignore. Leave existing worktrees where they are.
 - Never bypass git hooks (`--no-verify`), rewrite shared history, force push, or
   push to a default branch.
 - Preserve unrelated work and secrets: do not print, copy or commit env files,

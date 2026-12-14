@@ -49,6 +49,10 @@ Never guess the model or tier. If the result exposes the actual model, report it
 Announce a re-dispatch after a capacity failure with the reason. The DFWSC
 reviewer has no fallback route.
 
+## Git worktrees
+
+Create git worktrees inside the project's own repo, at `<primary checkout>/worktrees/<slug>`, branched from the remote default branch. Never nest a worktree inside another worktree, and never create new ones in `~/worktrees`. `worktrees/` is ignored through the global git ignore, so do not add it to a repo's .gitignore. Leave existing worktrees where they are.
+
 ## DFWSC workflow gates
 
 Before implementation, verification, review, or shipping in a repository, run:

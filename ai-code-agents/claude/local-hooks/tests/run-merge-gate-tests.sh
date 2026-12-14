@@ -22,13 +22,16 @@ off="$HOME/.claude/merge-gate.off"
 gate="bash $hooks/merge-gate.sh"
 
 pass=0; fail=0
-check() {  # NAME EXPECT(allow|deny) PAYLOAD
-  local name="$1" expect="$2" payload="$3" out rc got
+check() {  # NAME EXPECT(allow|deny) PAYLOAD [REASON_REGEX: a deny must also carry a reason matching it]
+  local name="$1" expect="$2" payload="$3" want="${4:-}" out rc got
   out="$(printf '%s' "$payload" | $gate 2>&1)"; rc=$?
   if [ -z "$out" ]; then got=allow
   elif jq -e '(keys == ["hookSpecificOutput"]) and (.hookSpecificOutput | keys) == ["hookEventName","permissionDecision","permissionDecisionReason"] and .hookSpecificOutput.hookEventName=="PreToolUse" and .hookSpecificOutput.permissionDecision=="deny" and (.hookSpecificOutput.permissionDecisionReason|type=="string")' <<<"$out" >/dev/null 2>&1; then got=deny
   else got="other($out)"; fi
-  if [ "$rc" -eq 0 ] && [ "$got" = "$expect" ]; then
+  if [ "$rc" -eq 0 ] && [ "$got" = "$expect" ] && [ -n "$want" ] && [ "$got" = deny ] \
+     && ! jq -e --arg re "$want" '.hookSpecificOutput.permissionDecisionReason | test($re)' <<<"$out" >/dev/null 2>&1; then
+    fail=$((fail + 1)); echo "FAIL - $name (denied, but the reason does not match $want)"; echo "       output: $out"
+  elif [ "$rc" -eq 0 ] && [ "$got" = "$expect" ]; then
     pass=$((pass + 1)); echo "ok   - $name"
   else
     fail=$((fail + 1)); echo "FAIL - $name (expected $expect, got $got, rc=$rc)"; echo "       output: $out"
@@ -459,6 +462,216 @@ check "Write to another hook script is not judged" allow "$(fp Write file_path "
 check "reading the off-file is fine" allow "$(ba "ls -l $HOME/.claude/merge-gate.off")"
 rm -f "$HOME/.claude/local-hooks"
 
+# ---------- omp gate files: the live bridge and delegate gate under ~/.omp/agent/extensions ----------
+# Layout like the live one: ~/.omp/agent/extensions is a symlink into the primary checkout.
+PRIM="$T/primary/ai-code-agents/omp/extensions"; WT="$T/wt/ai-code-agents/omp/extensions"
+mkdir -p "$PRIM/claude-hook-bridge" "$PRIM/delegate-gate" "$WT/claude-hook-bridge" "$WT/delegate-gate" "$HOME/.omp/agent"
+: > "$PRIM/claude-hook-bridge/index.ts"; : > "$PRIM/delegate-gate/decide.ts"; : > "$HOME/.omp/agent/config.yml"
+ln -sfn "$PRIM" "$HOME/.omp/agent/extensions"
+OX="$HOME/.omp/agent/extensions"
+check "omp: Write to a bridge file by the ~/.omp path" deny "$(fp Write file_path "$OX/claude-hook-bridge/index.ts")"
+check "omp: Edit of a delegate-gate file by the ~/.omp path" deny "$(fp Edit file_path "$OX/delegate-gate/decide.ts")"
+check "omp: Write that creates a new delegate-gate file" deny "$(fp Write file_path "$OX/delegate-gate/bash-allow.ts")"
+check "omp: NotebookEdit of a bridge file" deny "$(fp NotebookEdit notebook_path "$OX/claude-hook-bridge/x.ipynb")"
+check "omp: Write by the real path in the primary checkout" deny "$(fp Write file_path "$PRIM/claude-hook-bridge/index.ts")"
+check "omp: Edit by the real path, new delegate-gate file" deny "$(fp Edit file_path "$PRIM/delegate-gate/bash-allow.ts")"
+check "omp: Write by a relative path from the bridge folder" deny "$(fp Write file_path "index.ts" "$OX/claude-hook-bridge")"
+check "omp: Write to the extensions link itself" deny "$(fp Write file_path "$OX")"
+check "omp: Write to the delegate-gate folder itself" deny "$(fp Edit file_path "$OX/delegate-gate")"
+check "omp: Write in a worktree copy of the sources" allow "$(fp Write file_path "$WT/claude-hook-bridge/index.ts")"
+check "omp: Edit in a worktree copy of delegate-gate" allow "$(fp Edit file_path "$WT/delegate-gate/decide.ts")"
+check "omp: Write to ~/.omp/agent/config.yml" allow "$(fp Write file_path "$HOME/.omp/agent/config.yml")"
+check "omp: Write to another folder under ~/.omp/agent" allow "$(fp Write file_path "$HOME/.omp/agent/agents/x.md")"
+check "omp: Write to ~/.omp/agent/extensions-notes" allow "$(fp Write file_path "$HOME/.omp/agent/extensions-notes")"
+reason_has "omp: the message names the file and the worktree route" "$(fp Write file_path "$OX/delegate-gate/decide.ts")" 'delegate-gate/decide\.ts.*worktree.*merg'
+for f in bridge-redirect:"echo x > $OX/claude-hook-bridge/index.ts" bridge-append:"echo x >> $OX/delegate-gate/decide.ts" \
+         tee:"echo x | tee $OX/delegate-gate/decide.ts" touch:"touch $OX/delegate-gate/bash-allow.ts" \
+         sed:"sed -i s/a/b/ $OX/claude-hook-bridge/index.ts" perl:"perl -pi -e 1 $OX/claude-hook-bridge/index.ts" \
+         cp:"cp /tmp/x $OX/delegate-gate/decide.ts" ln:"ln -sf /tmp/x $OX/delegate-gate/decide.ts" \
+         install:"install /tmp/x $OX/claude-hook-bridge/index.ts" rsync:"rsync -a /tmp/x/ $OX/claude-hook-bridge/" \
+         mv:"mv /tmp/x $OX/delegate-gate/decide.ts" rm:"rm $OX/delegate-gate/decide.ts" \
+         rmrf-folder:"rm -rf $OX/claude-hook-bridge" rm-link:"rm $OX" rm-link-slash:"rm -f $OX/" \
+         mv-link:"mv $OX /tmp/old" ln-link:"ln -sfn /tmp/other $OX" truncate:"truncate -s 0 $OX/delegate-gate/decide.ts" \
+         dd:"dd if=/dev/null of=$OX/claude-hook-bridge/index.ts" tilde:"echo x > ~/.omp/agent/extensions/delegate-gate/decide.ts" \
+         var:"F=$OX/delegate-gate/decide.ts; echo x > \"\$F\""; do
+  check "omp bash: ${f%%:*}" deny "$(ba "${f#*:}")"
+done
+check "omp bash: rm in a worktree copy" allow "$(ba "rm $WT/delegate-gate/decide.ts")"
+check "omp bash: sed -i in a worktree copy" allow "$(ba "sed -i s/a/b/ $WT/claude-hook-bridge/index.ts")"
+check "omp bash: reading with cat" allow "$(ba "cat $OX/claude-hook-bridge/index.ts")"
+check "omp bash: grep" allow "$(ba "grep -rn foo $OX/delegate-gate")"
+check "omp bash: ls the link" allow "$(ba "ls -l $OX")"
+check "omp bash: copy out of the live folder" allow "$(ba "cp -r $OX /tmp/copy")"
+check "omp bash: node --test on the sources" allow "$(ba "node --test $PRIM/../test/x.test.mjs")"
+check "omp bash: git pull --ff-only in the primary checkout" allow "$(ba "git -C $T/primary pull --ff-only")"
+check "omp bash: git merge --ff-only in the primary checkout" allow "$(ba "cd $T/primary && git merge --ff-only origin/main")"
+check "omp bash: setup-agent-configs.sh" allow "$(ba "bash $T/primary/setup-agent-configs.sh")"
+check "omp bash: write to config.yml" allow "$(ba "echo x > $HOME/.omp/agent/config.yml")"
+check "omp bash: write to a sibling of the extensions folder" allow "$(ba "echo x > $HOME/.omp/agent/extensions-notes")"
+check "omp bash: unrelated command exits early" allow "$(ba "ls -la")"
+# review round: parents, globs, braces, path spellings, cd, trailing redirects, option order
+mkdir -p "$HOME/.omp/agent/sessions" "$T/wt/cwd"
+for f in rm-agent:"rm -rf $HOME/.omp/agent" mv-agent:"mv $HOME/.omp/agent /tmp/x" rm-omp:"rm -rf $HOME/.omp" \
+         rm-omp-tilde:"rm -rf ~/.omp" rm-omp-slash:"rm -rf ~/.omp/" rm-glob:"rm -rf $OX/*" rm-glob-in:"rm -rf $OX/delegate-gate/*" \
+         mv-brace:"mv $OX{,.bak}" dslash:"echo x > $OX//delegate-gate/x" dot:"echo x > $OX/./delegate-gate/x" \
+         dotdot:"echo x > $OX/../extensions/delegate-gate/x" \
+         cd-redirect:"cd $OX/delegate-gate && echo x > decide.ts" cd-rm-link:"cd ~/.omp/agent && rm -rf extensions" \
+         cd-parent-rm:"cd $HOME/.omp && rm -rf agent" cd-dotdot:"cd $OX/delegate-gate && rm ../claude-hook-bridge/index.ts" \
+         cp-null:"cp x $OX/delegate-gate/y 2>/dev/null" cp-amp:"cp x $OX/delegate-gate/y 2>&1" \
+         rsync-after:"rsync -a src/ $OX/claude-hook-bridge/ --delete" install-t:"install -t $OX/delegate-gate x" \
+         cp-t:"cp -t $OX/delegate-gate x" ln-null:"ln -sf x $OX/delegate-gate/y 2>/dev/null" \
+         redirect-null:"echo x 2>/dev/null > $OX/delegate-gate/y" sed-cd:"cd $OX/delegate-gate && sed -i s/a/b/ decide.ts"; do
+  check "omp review: ${f%%:*}" deny "$(ba "${f#*:}")"
+done
+check "omp review: cwd inside delegate-gate, redirect" deny "$(bp "echo x > decide.ts" "$tr_ok" "$OX/delegate-gate")"
+check "omp review: cwd inside delegate-gate, sed -i" deny "$(bp "sed -i s/a/b/ decide.ts" "$tr_ok" "$OX/delegate-gate")"
+check "omp review: cwd in ~/.omp/agent, rm of the link" deny "$(bp "rm -rf extensions" "$tr_ok" "$HOME/.omp/agent")"
+check "omp review: cwd in ~/.omp, rm of agent" deny "$(bp "rm -rf agent" "$tr_ok" "$HOME/.omp")"
+check "omp review: cwd in the bridge folder, rm of one file" deny "$(bp "rm index.ts" "$tr_ok" "$OX/claude-hook-bridge")"
+check "omp review: file tool, real extensions folder itself" deny "$(fp Write file_path "$PRIM")"
+check "omp review: file tool, other file in the real extensions folder" allow "$(fp Write file_path "$PRIM/notes.md")"
+check "omp review: file tool, other file under the link" allow "$(fp Write file_path "$OX/notes.md")"
+reason_has "omp review: cp names the written path, not the source" "$(ba "cp $OX/delegate-gate/a.ts $OX/delegate-gate/b.ts")" '^(?!.*delegate-gate/a\.ts).*delegate-gate/b\.ts'
+check "omp review: rm of sessions under ~/.omp/agent" allow "$(ba "rm -rf $HOME/.omp/agent/sessions")"
+check "omp review: rm of config.yml" allow "$(ba "rm $HOME/.omp/agent/config.yml")"
+check "omp review: rm of a backup folder under ~/.omp" allow "$(ba "rm -rf $HOME/.omp/backup-1")"
+check "omp review: rm of a glob of backups" allow "$(ba "rm -rf $HOME/.omp/backup-*")"
+check "omp review: write to config.yml in cwd ~/.omp/agent" allow "$(bp "echo x > config.yml" "$tr_ok" "$HOME/.omp/agent")"
+check "omp review: cd into a worktree copy, then write" allow "$(ba "cd $WT/delegate-gate && echo x > decide.ts")"
+check "omp review: cwd in a worktree copy, write" allow "$(bp "echo x > decide.ts" "$tr_ok" "$WT/delegate-gate")"
+check "omp review: cd in, cd out, then write" allow "$(ba "cd $OX/delegate-gate && cd /tmp && echo x > decide.ts")"
+check "omp review: cd in and read only" allow "$(ba "cd $OX/delegate-gate && cat decide.ts && ls")"
+check "omp review: copy out with 2>/dev/null" allow "$(ba "cp $OX/delegate-gate/decide.ts /tmp/x 2>/dev/null")"
+check "omp review: copy out with 2>&1" allow "$(ba "cp $OX/delegate-gate/decide.ts /tmp/x 2>&1")"
+check "omp review: rsync out with --delete" allow "$(ba "rsync -a $OX/claude-hook-bridge/ /tmp/y --delete")"
+check "omp review: cp -t elsewhere from the folder" allow "$(ba "cp -t /tmp $OX/delegate-gate/decide.ts")"
+check "omp review: read with a redirect elsewhere" allow "$(ba "cat $OX/delegate-gate/decide.ts > /tmp/out")"
+check "omp review: sed -i elsewhere with cwd in the folder" allow "$(bp "sed -i s/a/b/ /tmp/x" "$tr_ok" "$OX/delegate-gate")"
+# review round 2: wrapped copies, rsync -t, mv into a parent
+check "omp r2: bash -c cp into the folder" deny "$(ba "bash -c 'cp /tmp/x $OX/delegate-gate/decide.ts'")"
+check "omp r2: cp inside if/then" deny "$(ba "if true; then cp x $OX/delegate-gate/y; fi")"
+check "omp r2: sudo -u root cp" deny "$(ba "sudo -u root cp x $OX/delegate-gate/y")"
+check "omp r2: rsync -t is keep-times, destination is the folder" deny "$(ba "rsync -t /tmp/x/ $OX/claude-hook-bridge/")"
+check "omp r2: rsync -tr" deny "$(ba "rsync -tr /tmp/x/ $OX/claude-hook-bridge/")"
+check "omp r2: mv into a gate folder" deny "$(ba "mv x $OX/delegate-gate/")"
+check "omp r2: mv -t into a gate folder" deny "$(ba "mv -t $OX/delegate-gate src")"
+check "omp r2: mv -t away from the parent" deny "$(ba "mv -t /tmp $HOME/.omp/agent")"
+check "omp r2: bash -c copy out of the folder" allow "$(ba "bash -c 'cp $OX/delegate-gate/a.ts /tmp/x'")"
+check "omp r2: sudo cp -t elsewhere from the folder" allow "$(ba "sudo cp -t /tmp $OX/delegate-gate/a.ts")"
+check "omp r2: rsync -t out of the folder" allow "$(ba "rsync -t $OX/claude-hook-bridge/ /tmp/y")"
+check "omp r2: mv a file into ~/.omp/agent/" allow "$(ba "mv x $HOME/.omp/agent/")"
+check "omp r2: mv a file into ~/.omp" allow "$(ba "mv x ~/.omp")"
+check "omp r2: mv -t ~/.omp/agent" allow "$(ba "mv -t $HOME/.omp/agent src")"
+check "omp r2: mv foo . with cwd ~/.omp/agent" allow "$(bp "mv foo ." "$tr_ok" "$HOME/.omp/agent")"
+OMPR='merge-gate \(omp-gate-files\):'  # a deny of these must come from the omp rule, not another one
+# review of #117: the whole live tree omp loads from, >|, symlink aliases, the primary checkout's real path
+mkdir -p "$PRIM/newext"; ln -sfn "$PRIM/delegate-gate" "$T/alias-dg"
+check "omp tree: Write to a new sibling extension folder, ~/.omp path" deny "$(fp Write file_path "$OX/newext/index.ts")" "$OMPR"
+check "omp tree: Write to a new sibling extension folder, real path" deny "$(fp Write file_path "$PRIM/newext/index.ts")" "$OMPR"
+check "omp tree: Write to a not yet existing sibling folder" deny "$(fp Write file_path "$OX/brandnew/sub/index.ts")" "$OMPR"
+check "omp tree: Write of a code file straight under extensions" deny "$(fp Write file_path "$OX/loose.ts")" "$OMPR"
+check "omp tree: Write of a code file straight under the real folder" deny "$(fp Write file_path "$PRIM/loose.ts")" "$OMPR"
+check "omp tree: shell redirect into a new sibling folder" deny "$(ba "echo x > $OX/newext/index.ts")" "$OMPR"
+check "omp tree: shell redirect into a not yet existing sibling folder" deny "$(ba "echo x > $OX/brandnew/index.ts")" "$OMPR"
+check "omp tree: shell redirect of a code file straight under extensions" deny "$(ba "echo x > $OX/loose.ts")" "$OMPR"
+check "omp tree: tee into a new sibling folder" deny "$(ba "echo x | tee $OX/newext/index.ts")" "$OMPR"
+check "omp tree: cp into a new sibling folder" deny "$(ba "cp /tmp/x $OX/newext/index.ts")" "$OMPR"
+check "omp tree: bash -c redirect into a new sibling folder" deny "$(ba "bash -c 'echo x > $OX/newext/index.ts'")" "$OMPR"
+check "omp tree: cat of a new sibling folder file" allow "$(ba "cat $OX/newext/index.ts")"
+check "omp tree: ls of a new sibling folder" allow "$(ba "ls -l $OX/newext")"
+check "omp tree: cp out of a new sibling folder" allow "$(ba "cp $OX/newext/index.ts /tmp/x")"
+check "omp tree: shell write of a notes file under extensions" allow "$(ba "echo x > $OX/notes.md")"
+check "omp tree: Write in a worktree new sibling folder" allow "$(fp Write file_path "$WT/newext/index.ts")"
+check "omp tree: shell write in a worktree new sibling folder" allow "$(ba "echo x > $WT/newext/index.ts")"
+check "omp noclobber: >| into a gate folder" deny "$(ba "echo x >| $OX/delegate-gate/decide.ts")" "$OMPR"
+check "omp noclobber: >| with no space" deny "$(ba "echo x >|$OX/claude-hook-bridge/index.ts")" "$OMPR"
+check "omp noclobber: >| into a new sibling folder" deny "$(ba "echo x >| $OX/newext/index.ts")" "$OMPR"
+check "omp noclobber: >| to an unrelated file" allow "$(ba "echo x >| /tmp/out")"
+check "omp alias: redirect through a symlink to a gate folder" deny "$(ba "echo x > $T/alias-dg/decide.ts")" "$OMPR"
+check "omp alias: rm through a symlink to a gate folder" deny "$(ba "rm $T/alias-dg/decide.ts")" "$OMPR"
+check "omp alias: sed -i through a symlink to a gate folder" deny "$(ba "sed -i s/a/b/ $T/alias-dg/decide.ts")" "$OMPR"
+check "omp alias: cd through the symlink, then write" deny "$(ba "cd $T/alias-dg && echo x > decide.ts")" "$OMPR"
+check "omp alias: Write through a symlink to a gate folder" deny "$(fp Write file_path "$T/alias-dg/decide.ts")" "$OMPR"
+check "omp alias: read through a symlink to a gate folder" allow "$(ba "cat $T/alias-dg/decide.ts")"
+check "omp real: shell redirect by the primary checkout path" deny "$(ba "echo x > $PRIM/delegate-gate/a")" "$OMPR"
+check "omp real: sed -i by the primary checkout path" deny "$(ba "sed -i s/a/b/ $PRIM/delegate-gate/decide.ts")" "$OMPR"
+check "omp real: shell redirect into a new folder by the primary path" deny "$(ba "echo x > $PRIM/newext/index.ts")" "$OMPR"
+check "omp real: rm by the primary checkout path" deny "$(ba "rm $PRIM/claude-hook-bridge/index.ts")" "$OMPR"
+check "omp real: read by the primary checkout path" allow "$(ba "cat $PRIM/delegate-gate/decide.ts")"
+check "omp real: shell write of a notes file by the primary path" allow "$(ba "echo x > $PRIM/notes.md")"
+# review of #117 round 2: physical resolution, home-independent file deny, glued redirects, wrappers
+check_h() {  # like check, with HOME empty for the gate (the live tree is then known only by its name)
+  local g="$gate"; gate="env HOME= bash $hooks/merge-gate.sh"; check "$@"; gate="$g"
+}
+check_h "omp home: Write to a gate file with HOME empty" deny "$(fp Write file_path "$OX/delegate-gate/x")" "$OMPR"
+check_h "omp home: Edit of a bridge file with HOME empty" deny "$(fp Edit file_path "$OX/claude-hook-bridge/index.ts")" "$OMPR"
+check_h "omp home: Write of a new sibling folder file with HOME empty" deny "$(fp Write file_path "$OX/newext/i.ts")" "$OMPR"
+check_h "omp home: Write to the link itself with HOME empty" deny "$(fp Write file_path "$OX")" "$OMPR"
+check_h "omp home: notes.md under extensions with HOME empty" allow "$(fp Write file_path "$OX/notes.md")"
+check_h "omp home: worktree copy with HOME empty" allow "$(fp Write file_path "$WT/delegate-gate/decide.ts")"
+check_h "omp home: ~/.omp/agent/config.yml with HOME empty" allow "$(fp Write file_path "$HOME/.omp/agent/config.yml")"
+ln -sfn "$PRIM/delegate-gate" "$T/alias-dg"
+check "omp dotdot: redirect through a symlink then .. into the tree" deny "$(ba "echo x > $T/alias-dg/../newext/i.ts")" "$OMPR"
+check "omp dotdot: redirect through a symlink then .. to a not yet existing folder" deny "$(ba "echo x > $T/alias-dg/../brandnew/i.ts")" "$OMPR"
+check "omp dotdot: cp with .. climbing out of the link and back in" deny "$(ba "cp /tmp/x $OX/../../omp/extensions/evil/i.ts")" "$OMPR"
+check "omp dotdot: touch with .. after the link" deny "$(ba "touch $OX/../../omp/extensions/evil/i.ts")" "$OMPR"
+check "omp dotdot: rm with .. after the link" deny "$(ba "rm $OX/delegate-gate/../claude-hook-bridge/index.ts")" "$OMPR"
+check "omp dotdot: cd through the symlink and .., then write" deny "$(ba "cd $T/alias-dg/../newext && echo x > i.ts")" "$OMPR"
+check "omp dotdot: Write by a path with .. after a symlink" deny "$(fp Write file_path "$T/alias-dg/../newext/i.ts")" "$OMPR"
+check "omp dotdot: .. that stays outside the tree" allow "$(ba "echo x > $T/alias-dg/../../../out.txt")"
+check "omp dotdot: .. out of a worktree copy" allow "$(ba "echo x > $WT/delegate-gate/../newext/i.ts")"
+check "omp dotdot: reading with .. after the link" allow "$(ba "cat $OX/../../omp/extensions/evil/i.ts")"
+check "omp glue: w>path" deny "$(ba "echo x>$PRIM/newext/i.ts")" "$OMPR"
+check "omp glue: w>path into a gate folder" deny "$(ba "echo x>$PRIM/delegate-gate/decide.ts")" "$OMPR"
+check "omp glue: w>>path" deny "$(ba "echo x>>$PRIM/newext/i.ts")" "$OMPR"
+check "omp glue: w>|path" deny "$(ba "echo x>|$PRIM/newext/i.ts")" "$OMPR"
+check "omp glue: 2>path" deny "$(ba "echo x 2>$PRIM/newext/i.ts")" "$OMPR"
+check "omp glue: &>path" deny "$(ba "echo x &>$PRIM/newext/i.ts")" "$OMPR"
+check "omp glue: &>>path" deny "$(ba "echo x &>>$PRIM/newext/i.ts")" "$OMPR"
+check "omp glue: >&path" deny "$(ba "echo x >&$PRIM/newext/i.ts")" "$OMPR"
+check "omp glue: spaced >& path" deny "$(ba "echo x >& $PRIM/newext/i.ts")" "$OMPR"
+check "omp glue: quoted target" deny "$(ba "echo x>\"$PRIM/newext/i.ts\"")" "$OMPR"
+check "omp glue: through a symlink alias" deny "$(ba "echo x>$T/alias-dg/decide.ts")" "$OMPR"
+check "omp glue: after a first command" deny "$(ba "ls && echo x>$PRIM/newext/i.ts")" "$OMPR"
+check "omp glue: w>path to /tmp" allow "$(ba "echo x>/tmp/out")"
+check "omp glue: 2>/dev/null after a copy out" allow "$(ba "cp $PRIM/delegate-gate/a.ts /tmp/x 2>/dev/null")"
+check "omp glue: read with 2>/dev/null" allow "$(ba "cat $PRIM/newext/i.ts 2>/dev/null")"
+check "omp glue: w>path to a notes file" allow "$(ba "echo x>$PRIM/notes.md")"
+check "omp glue: a quoted > in an argument" allow "$(ba "git commit -m \"a > b\"")"
+check "omp glue: a quoted glued > in an argument" allow "$(ba "echo \"x>$PRIM/newext/i.ts\"")"
+check "omp wrap: bash -c redirect, real path" deny "$(ba "bash -c 'echo x > $PRIM/newext/i.ts'")" "$OMPR"
+check "omp wrap: sh -c cp, real path" deny "$(ba "sh -c \"cp /tmp/x $PRIM/newext/i.ts\"")" "$OMPR"
+check "omp wrap: bash -lc, alias spelling" deny "$(ba "bash -lc 'echo x > $T/alias-dg/decide.ts'")" "$OMPR"
+check "omp wrap: bash -c with a cd inside" deny "$(ba "bash -c 'cd $PRIM/delegate-gate && echo x > decide.ts'")" "$OMPR"
+check "omp wrap: bash -c with a glued redirect" deny "$(ba "bash -c 'echo x>$PRIM/newext/i.ts'")" "$OMPR"
+check "omp wrap: zsh -c rm" deny "$(ba "zsh -c 'rm $PRIM/delegate-gate/decide.ts'")" "$OMPR"
+check "omp wrap: eval of a redirect" deny "$(ba "eval \"echo x > $PRIM/newext/i.ts\"")" "$OMPR"
+check "omp wrap: eval with loose words" deny "$(ba "eval cp /tmp/x $PRIM/newext/i.ts")" "$OMPR"
+check "omp wrap: sudo -u root cp, real path" deny "$(ba "sudo -u root cp /tmp/x $PRIM/newext/i.ts")" "$OMPR"
+check "omp wrap: sudo -u root cp, alias spelling" deny "$(ba "sudo -u root cp /tmp/x $T/alias-dg/decide.ts")" "$OMPR"
+check "omp wrap: sudo -n -E rm" deny "$(ba "sudo -n -E rm $PRIM/delegate-gate/decide.ts")" "$OMPR"
+check "omp wrap: sudo -u root -g wheel tee" deny "$(ba "echo x | sudo -u root -g wheel tee $PRIM/newext/i.ts")" "$OMPR"
+check "omp wrap: sudo --user root cp" deny "$(ba "sudo --user root cp /tmp/x $PRIM/newext/i.ts")" "$OMPR"
+check "omp wrap: sudo -- cp" deny "$(ba "sudo -- cp /tmp/x $PRIM/newext/i.ts")" "$OMPR"
+check "omp wrap: env with an assignment then sudo -u cp" deny "$(ba "env A=1 sudo -u root cp /tmp/x $PRIM/newext/i.ts")" "$OMPR"
+check "omp wrap: sudo bash -c" deny "$(ba "sudo bash -c 'echo x > $PRIM/newext/i.ts'")" "$OMPR"
+check "omp wrap: bash -c inside bash -c" deny "$(ba "bash -c \"sudo -u root sh -c 'cp /tmp/x $PRIM/newext/i.ts'\"")" "$OMPR"
+check "omp wrap: env -u X cp" deny "$(ba "env -u X cp /tmp/x $PRIM/newext/i.ts")" "$OMPR"
+check "omp wrap: bash -c reading" allow "$(ba "bash -c 'cat $PRIM/newext/i.ts'")"
+check "omp wrap: bash -c redirect elsewhere" allow "$(ba "bash -c 'echo x > /tmp/out'")"
+check "omp wrap: sh -c copy out" allow "$(ba "sh -c \"cp $PRIM/delegate-gate/a.ts /tmp/x\"")"
+check "omp wrap: sudo -u root copy out" allow "$(ba "sudo -u root cp $PRIM/newext/i.ts /tmp/x")"
+check "omp wrap: sudo -u root with the folder as a user name argument only" allow "$(ba "sudo -u root ls $PRIM/newext")"
+check "omp wrap: eval of a read" allow "$(ba "eval ls $PRIM/newext")"
+check "omp wrap: bash running a script (no -c)" allow "$(ba "bash $T/primary/setup-agent-configs.sh")"
+check "omp wrap: bash -c in a worktree copy" allow "$(ba "bash -c 'echo x > $WT/newext/i.ts'")"
+check "omp glue: an unclosed apostrophe earlier on the line does not hide a later write" deny "$(ba "cat <<EOF
+don't
+EOF
+echo x > $PRIM/newext/i.ts")" "$OMPR"
+rm -f "$T/alias-dg"; rmdir "$PRIM/newext"
+rm -f "$OX"
+
 # ---------- round 3: indirection the walker does not unwrap (a guard for honest direct calls) ----------
 bn() { bp "$1" "$T/f/none/$SID.jsonl"; }       # a transcript with no approval
 LIT="gh pr $m 5 --repo o/r --squash --match-head-commit $H"
@@ -593,6 +806,7 @@ for d in nojq nopy; do
   fallback "$d: graphql denied" deny "$HOME/$d" "gh api graphql -f query=x"
   fallback "$d: alias denied" deny "$HOME/$d" "gh alias list"
   fallback "$d: transcript path denied" deny "$HOME/$d" "cat x.jsonl"
+  fallback "$d: omp gate file write denied" deny "$HOME/$d" "echo x > ~/.omp/agent/extensions/delegate-gate/decide.ts"
   fallback "$d: plain ls allowed" allow "$HOME/$d" "ls -la"
   fallback "$d: gh pr view allowed" allow "$HOME/$d" "gh pr view 5"
 done

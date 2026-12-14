@@ -591,6 +591,14 @@ PROTECTED = ("merge-gate.sh", "_merge-gate-check.py", "_gate-common.sh", "_cmd_d
 _PROT = "|".join(re.escape(n) for n in PROTECTED)
 GATEFILE = r"[^\s'\"]*\.claude[^/\s'\"]*/local-hooks/(?:" + _PROT + ")"
 IGN = re.I
+# The live omp gate files: ~/.omp/agent/extensions links to the primary checkout's omp/extensions, and omp loads
+# every extension from that tree (claude-hook-bridge/ and delegate-gate/ are the bridge and the omp delegate gate,
+# but a new folder next to them would be loaded the same way). So the whole tree is protected: the link, every folder
+# and file below it, and a code file straight under it. Only a plain doc file straight under it (OMP_DOC_EXT) is left
+# alone. OMP_DIRS names the known folders; it is used only to expand globs that match nothing on disk.
+OMP_DIRS = ("claude-hook-bridge", "delegate-gate")
+OMP_DOC_EXT = (".md", ".txt")
+OMPPATH = (r"[^\s'\"]*\.omp/agent/extensions(?:/(?![^/\s'\"]*\.(?:md|txt)(?=[\s'\")]|$))[^\s'\"]*|(?=[\s'\")]|$))")
 
 
 def write_forms(P):
@@ -608,8 +616,14 @@ def write_forms(P):
 
 FORMS_T, FORMS_LOOSE = write_forms(PATH), write_forms(LOOSE)
 FORMS_OFF, FORMS_GATE = write_forms(OFFFILE), write_forms(GATEFILE)
+# The cp/ln/install/rsync form is left to omp_bash, which finds the destination (the regex took the last word as it is, so
+# copying out of the folder with -t was denied).
+FORMS_OMP = [f for k, f in enumerate(write_forms(OMPPATH)) if k != 5]
+FORM_OMP_COPY = write_forms(OMPPATH)[5]  # the cp/ln/install/rsync form, for wrapped copies only (see tripwire_bash)
+OMP_WRITEISH = re.compile(r">|\b(?:tee|touch|sed|perl|awk|cp|ln|install|rsync|mv|rm|truncate|dd)\b")
+COPY_VERBS = ("cp", "ln", "install", "rsync")
 PROJECTS_CD = re.compile(r"\b(?:cd|pushd)\s+[\"']?\S*\.claude[^/\s'\"]*/projects\b", IGN)
-ASSIGN_PATH = re.compile(r"\b(\w+)=[\"']?([^\s;&|\"']*(?:" + PATH + r"|" + OFFFILE + r"|" + GATEFILE + r"))", IGN)
+ASSIGN_PATH = re.compile(r"\b(\w+)=[\"']?([^\s;&|\"']*(?:" + PATH + r"|" + OFFFILE + r"|" + GATEFILE + r"|" + OMPPATH + r"))", IGN)
 TRANSCRIPT_FILE = re.compile(r"/\.claude[^/]*/projects/.+\.jsonl$", IGN)
 GATE_FILE = re.compile(r"/\.claude[^/]*/local-hooks/(?:" + _PROT + ")$")
 GATE_NAMES = PROTECTED
@@ -617,6 +631,42 @@ TRIPWIRE_WHY = ("this writes to a Claude Code transcript file (*.jsonl under a p
                 "The merge approval is read from the transcript, so the gate never lets a tool call edit one.")
 SWITCH_WHY = ("this changes the merge gate's off-file or its own script. The gate is switched off by the person "
               "(with ! at the prompt, or by hand), never by a tool call.")
+
+
+OMP_NAME = re.compile(r"/\.omp/agent/extensions(?:/(.*))?$", re.S)
+
+
+def _omp_rel(rel):
+    """True when `rel` (what lies below the extensions folder, '' for the folder itself) is protected: everything but a
+    plain doc file straight under it."""
+    parts = [x for x in rel.split(os.sep) if x]
+    return not parts or len(parts) > 1 or not parts[0].lower().endswith(OMP_DOC_EXT)
+
+
+def _omp_tree(path, home):
+    """True when `path` is the live omp extensions tree or lies in it. The path is resolved PHYSICALLY (realpath on the
+    raw path, so a `..` after a symlink climbs out of the symlink's target, as the kernel does), and compared with the
+    ~/.omp link and the real folder behind it. Separately, a path that names `.omp/agent/extensions` (as written, or
+    resolved) is protected whatever HOME is, so an empty or wrong HOME cannot hide the tree."""
+    ext = os.path.join(home, ".omp", "agent", "extensions")
+    real = os.path.realpath(path)
+    for base in {ext, os.path.realpath(ext)}:
+        if real == base:
+            return True
+        if real.startswith(base + os.sep) and _omp_rel(real[len(base) + 1:]):
+            return True
+    for cand in {os.path.normpath(path), real}:
+        m = OMP_NAME.search(cand)
+        if m and _omp_rel(m.group(1) or ""):
+            return True
+    return False
+
+
+def omp_why(path):
+    return (f"{path} is one of the live omp gate files (the hook bridge or the delegate gate under "
+            "~/.omp/agent/extensions, which links to the primary checkout), and a tool call never edits them in place. "
+            "Make the change in a git worktree of this repo (git worktree add -b <branch> ~/worktrees/<repo>-<slug> "
+            "origin/main); it goes live when it is merged and the primary checkout is updated with git pull --ff-only.")
 
 
 def in_projects(cwd):
@@ -630,13 +680,15 @@ def tripwire_file(path, cwd=""):
     p = home + path[1:] if path == "~" or path.startswith("~/") else path
     if not os.path.isabs(p) and cwd:
         p = os.path.join(cwd, p)
-    cands = (os.path.normpath(p), os.path.realpath(p))
+    cands = (os.path.normpath(p), os.path.realpath(p))  # the omp tree below is judged on the raw p: physical resolution
     for cand in cands:
         if TRANSCRIPT_FILE.search(cand):
             return ("transcript-write", TRIPWIRE_WHY)
         if os.path.basename(cand) == "merge-gate.off" or GATE_FILE.search(cand):
             return ("gate-switch", SWITCH_WHY)
     real = cands[1]
+    if _omp_tree(p, home):
+        return ("omp-gate-files", omp_why(real))
     for base in (".claude", ".claude-personal"):
         for n in GATE_NAMES:
             if os.path.realpath(os.path.join(home, base, "local-hooks", n)) == real:
@@ -644,10 +696,289 @@ def tripwire_file(path, cwd=""):
     return None
 
 
+# ---- omp gate files in shell commands: words, paths and the destination, judged by verb ----
+def _omp_brace(word):
+    out, todo = [], [word]
+    while todo and len(out) < 64:
+        w = todo.pop()
+        m = re.search(r"\{([^{}]*,[^{}]*)\}", w)
+        if not m:
+            out.append(w)
+            continue
+        todo.extend(w[:m.start()] + alt + w[m.end():] for alt in m.group(1).split(","))
+    return out
+
+
+def _omp_home(word, home):
+    word = re.sub(r"^~(?=/|$)", lambda _m: home, word)
+    return re.sub(r"\$\{HOME\}|\$HOME\b", lambda _m: home, word)
+
+
+def _omp_path_hit(word, cwd, home, destroy):
+    """The path (as written, normalised for the message) when `word` is, or lies under, an omp gate folder (or, with
+    `destroy`, a parent of them). The judgement resolves the raw path physically (see _omp_tree)."""
+    import fnmatch
+    import glob
+    ext = os.path.join(home, ".omp", "agent", "extensions")
+    dirs = [os.path.join(ext, d) for d in OMP_DIRS]
+    parents = [os.path.join(home, ".omp"), os.path.join(home, ".omp", "agent")] if destroy else []
+    for w in _omp_brace(word):
+        w = _omp_home(w, home)
+        if not w or w.startswith("-"):
+            continue
+        raw = w if os.path.isabs(w) else os.path.join(cwd or "/", w)
+        shown = os.path.normpath(raw)
+        if any(c in raw for c in "*?["):
+            if any(fnmatch.fnmatchcase(t, shown) for t in [ext] + dirs + parents):
+                return shown
+            if any(_omp_tree(m, home) for m in glob.glob(raw)):  # what the glob matches on disk, new folders included
+                return shown
+        elif shown in parents or os.path.realpath(raw) in parents or _omp_tree(raw, home):
+            return shown
+    return None
+
+
+def _omp_words(seg):
+    """Split one command segment into ('w', word) and ('r', '>') items like the shell does for quotes, backslashes and
+    redirects: `x>path`, `x>>path`, `2>path` (the digits are the file descriptor, not a word) are a word or nothing,
+    a redirect and the target word. A `>` inside quotes is part of the word."""
+    toks, cur, has, q, i, n = [], [], False, None, 0, len(seg)
+
+    def flush():
+        nonlocal cur, has
+        if has:
+            toks.append(("w", "".join(cur)))
+        cur, has = [], False
+
+    while i < n:
+        c = seg[i]
+        if q == "'":
+            if c == "'":
+                q = None
+            else:
+                cur.append(c)
+        elif q == '"':
+            if c == '"':
+                q = None
+            elif c == "\\" and i + 1 < n and seg[i + 1] in '"\\$`':
+                cur.append(seg[i + 1])
+                i += 1
+            else:
+                cur.append(c)
+        elif c in "'\"":
+            q, has = c, True
+        elif c == "\\" and i + 1 < n:
+            cur.append(seg[i + 1])
+            i += 1
+            has = True
+        elif c.isspace():
+            flush()
+        elif c == ">":
+            if has and "".join(cur).isdigit():
+                cur, has = [], False  # `2>`: a file descriptor
+            else:
+                flush()
+            while i + 1 < n and seg[i + 1] == ">":
+                i += 1
+            toks.append(("r", ">"))
+        else:
+            cur.append(c)
+            has = True
+        i += 1
+    flush()
+    return toks
+
+
+def _omp_segments(cmd):
+    """Split on unquoted ; & | and newlines, so a quoted script (bash -c '...; ...') stays one segment. A quote that is
+    never closed (an apostrophe in a heredoc body, say) falls back to a plain split of the rest, so nothing after it is
+    hidden."""
+    segs, cur, q, i, n, start, qstart = [], [], None, 0, len(cmd), 0, 0
+    while i < n:
+        c = cmd[i]
+        if q:
+            if c == q:
+                q = None
+            elif c == "\\" and q == '"' and i + 1 < n:
+                cur.append(c)
+                i += 1
+                c = cmd[i]
+            cur.append(c)
+        elif c in "'\"":
+            q, qstart = c, i
+            cur.append(c)
+        elif c == "\\" and i + 1 < n:
+            cur.append(c)
+            cur.append(cmd[i + 1])
+            i += 1
+        elif c in ";&|\n":
+            segs.append("".join(cur))
+            cur, start = [], i + 1
+        else:
+            cur.append(c)
+        i += 1
+    if q:
+        segs.extend(re.split(r"[;&|\n]+", cmd[start:]))
+    else:
+        segs.append("".join(cur))
+    return segs
+
+
+SUDO_ARG_SHORT = {"-u", "-g", "-h", "-p", "-C", "-D", "-R", "-r", "-t", "-U", "-T"}
+SUDO_ARG_LONG = {"--user", "--group", "--host", "--prompt", "--chdir", "--chroot", "--role", "--type", "--other-user",
+                 "--command-timeout", "--close-from"}
+ENV_ARG = {"-u", "-C", "-S", "--unset", "--chdir", "--split-string"}
+SHELLS = ("bash", "sh", "zsh", "dash", "ksh")
+
+
+def _omp_strip(args):
+    """Drop the words in front of the real command: NAME=value assignments, sudo (with its option flags and their
+    arguments), env (options and assignments), command, nohup, time, exec."""
+    while args:
+        w = args[0]
+        name = os.path.basename(w)
+        if "=" in w and not w.startswith("-"):
+            args = args[1:]
+        elif name in ("sudo", "doas", "command", "env", "nohup", "time", "exec", "nice"):
+            args = args[1:]
+            takes = SUDO_ARG_SHORT if name in ("sudo", "doas") else ENV_ARG if name == "env" else {"-n"} if name == "nice" else set()
+            longs = SUDO_ARG_LONG if name in ("sudo", "doas") else set()
+            while args:
+                a = args[0]
+                if a == "--":
+                    args = args[1:]
+                    break
+                if not a.startswith("-") or a == "-":
+                    if name == "env" and "=" in a:  # env NAME=value
+                        args = args[1:]
+                        continue
+                    break
+                args = args[1:]
+                if a in takes or a in longs:  # the option takes the next word
+                    args = args[1:]
+        else:
+            break
+    return args
+
+
+def _omp_script(verb, rest):
+    """The shell text a `bash -c '...'` or `eval ...` runs, or None."""
+    if verb == "eval":
+        return " ".join(rest) if rest else None
+    if verb in SHELLS:
+        for j, a in enumerate(rest):
+            if re.match(r"^-[A-Za-z]*c[A-Za-z]*$", a) and j + 1 < len(rest):
+                return rest[j + 1]
+            if not a.startswith("-") and a != "-":
+                break
+    return None
+
+
+def omp_bash(cmd, cwd="", depth=0):
+    """('omp-gate-files', why) when a shell write reaches the live omp gate files. Plain spellings only: words are
+    split like the shell (quotes, glued redirects), ~ and $HOME expanded, paths resolved physically against the working
+    directory (tracked through cd/pushd), `bash -c`, `sh -c`, `eval` and sudo/env prefixes are unwrapped, and the
+    destination is picked by verb."""
+    home = os.environ.get("GATE_HOME") or os.path.expanduser("~")
+    cur = cwd or "/"
+    cmd = cmd.replace(">|", ">")  # the noclobber override is a redirect; the segment split below would cut it at the |
+    cmd = re.sub(r"&>(?!&)", ">", cmd)  # &> and &>> redirect both streams
+    cmd = re.sub(r">&(?![\d-])", ">", cmd)  # >&file, but not 2>&1 or >&-
+    for seg in _omp_segments(cmd):
+        seg = seg.strip().lstrip("({ ")
+        toks = _omp_words(seg)
+        args, i = [], 0
+        while i < len(toks):  # redirect targets are judged here; the redirect words leave the argument list
+            if toks[i][0] == "w":
+                args.append(toks[i][1])
+                i += 1
+                continue
+            has_tgt = i + 1 < len(toks) and toks[i + 1][0] == "w"
+            tgt = toks[i + 1][1] if has_tgt else ""
+            i += 2 if has_tgt else 1
+            hit = _omp_path_hit(tgt, cur, home, False) if tgt else None
+            if hit:
+                return ("omp-gate-files", omp_why(hit))
+        args = _omp_strip(args)
+        if not args:
+            continue
+        verb, rest = os.path.basename(args[0]), args[1:]
+        script = _omp_script(verb, rest)
+        if script is not None:
+            if depth < 4:
+                hit = omp_bash(script, cur, depth + 1)
+                if hit:
+                    return hit
+            continue
+        if verb in ("cd", "pushd"):
+            tgt = next((a for a in rest if not a.startswith("-")), "~")
+            if tgt != "-":
+                tgt = _omp_home(tgt, home)
+                cur = tgt if os.path.isabs(tgt) else os.path.join(cur, tgt)  # raw: `..` is resolved physically at use
+            continue
+        opts = [a for a in rest if a.startswith("-") and a != "-"]
+        pos = [a for a in rest if not (a.startswith("-") and a != "-")]
+        written = []
+        destroy = verb == "rm"  # parents of the gate folders may not be removed; for mv this holds for sources only
+        if verb in ("rm", "touch", "tee"):
+            written = pos
+        elif verb == "mv":
+            tdir = None
+            for j, a in enumerate(rest):
+                if a in ("-t", "--target-directory") and j + 1 < len(rest):
+                    tdir = rest[j + 1]
+                elif a.startswith("--target-directory="):
+                    tdir = a.split("=", 1)[1]
+                elif re.match(r"^-t.+", a):
+                    tdir = a[2:]
+            if tdir:
+                srcs = list(pos)
+                if tdir in srcs:
+                    srcs.remove(tdir)
+            else:
+                srcs = pos[:-1]
+            for w in srcs:  # a source that is a parent of the gate folders (or a gate path) is moved away
+                hit = _omp_path_hit(w, cur, home, True)
+                if hit:
+                    return ("omp-gate-files", omp_why(hit))
+            written = [tdir] if tdir else pos[-1:]  # the destination: only a gate path counts
+        elif verb == "truncate":
+            sized = any(o in ("-s", "--size") for o in opts)
+            written = [a for j, a in enumerate(pos) if not (sized and j == 0)]
+        elif verb == "dd":
+            written = [a[3:] for a in rest if a.startswith("of=")]
+        elif verb in ("cp", "ln", "install", "rsync"):
+            tdir = None
+            for j, a in enumerate(rest):
+                if verb == "rsync":  # for rsync -t is "keep times", not a target directory
+                    break
+                if a in ("-t", "--target-directory") and j + 1 < len(rest):
+                    tdir = rest[j + 1]
+                elif a.startswith("--target-directory="):
+                    tdir = a.split("=", 1)[1]
+                elif re.match(r"^-t.+", a):
+                    tdir = a[2:]
+            written = [tdir] if tdir else pos[-1:]
+        elif verb == "sed" and any(re.match(r"^-[A-Za-z]*i|^--in-place", o) for o in opts):
+            written = pos if any(o in ("-e", "-f") or o.startswith("--expression") for o in opts) else pos[1:]
+        elif verb == "perl" and any(re.match(r"^-[A-Za-z]*i", o) for o in opts):
+            skip = {rest[j + 1] for j, a in enumerate(rest[:-1]) if a in ("-e", "-E")}
+            written = [a for a in pos if a not in skip]
+        elif verb == "awk" and "-i" in rest and "inplace" in rest:
+            written = [a for a in pos if a != "inplace"][1:]
+        for w in reversed(written):  # the destination first, so the message names the file that is written
+            hit = _omp_path_hit(w, cur, home, destroy)
+            if hit:
+                return ("omp-gate-files", omp_why(hit))
+    return None
+
+
 def tripwire_bash(cmd, cwd=""):
     low = cmd.lower()
-    if not any(k in low for k in (".jsonl", "merge-gate.off", "local-hooks") + tuple(n.lower() for n in PROTECTED)):
-        return None
+    if (not any(k in low for k in (".jsonl", "merge-gate.off", "local-hooks", ".omp") + tuple(n.lower() for n in PROTECTED))
+            and ".omp" not in (cwd or "").lower() and not OMP_WRITEISH.search(cmd)):
+        return None  # a write can reach the omp tree by a symlink or the real path without naming ~/.omp, so any write-ish command goes on
+    cmd = cmd.replace(">|", ">")  # >| is a redirect too (the segment split would cut it at the |)
     for var, val in ASSIGN_PATH.findall(cmd):  # F=<path>; ... "$F": judged with the path in place
         cmd = re.sub(r"\$\{%s\}|\$%s\b" % (re.escape(var), re.escape(var)), lambda _m, v=val: v, cmd)
     for seg in re.split(r"[;&|\n]+", cmd):
@@ -655,6 +986,18 @@ def tripwire_bash(cmd, cwd=""):
             return ("transcript-write", TRIPWIRE_WHY)
         if any(w.search(seg) for w in FORMS_OFF + FORMS_GATE):
             return ("gate-switch", SWITCH_WHY)
+    hit = omp_bash(cmd, cwd)
+    if hit:
+        return hit
+    for seg in re.split(r"[;&|\n]+", cmd):  # the plain regex forms, for spellings the word walk does not see
+        first = seg.split()[:2]
+        first = [os.path.basename(w) for w in first]
+        # a segment that starts with a copy (or sudo/command/... and a copy) was judged by omp_bash, which finds the
+        # destination; the end-anchored regex is only for wrapped copies (bash -c '...', then cp ..., sudo -u x cp ...)
+        judged = bool(first) and (first[0] in COPY_VERBS or (len(first) > 1 and first[0] in ("sudo", "command", "env", "nohup", "time", "exec") and first[1] in COPY_VERBS))
+        if any(w.search(seg) for w in FORMS_OMP) or (not judged and FORM_OMP_COPY.search(seg)):
+            m = re.search(OMPPATH, seg, IGN)
+            return ("omp-gate-files", omp_why(m.group(0) if m else "a path under ~/.omp/agent/extensions"))
     if PROJECTS_CD.search(cmd) or in_projects(cwd):  # in the projects folder: a write to a bare *.jsonl
         for seg in re.split(r"[;&|\n]+", cmd):
             if any(w.search(seg) for w in FORMS_LOOSE):
@@ -725,7 +1068,8 @@ def main():
     try:
         hit = judge(cmd, os.environ.get("CWD", ""), tool, fpath)
     except Exception as ex:
-        if MERGE_TEXT.search(cmd) or ".jsonl" in cmd.lower() or ".jsonl" in fpath.lower():
+        if MERGE_TEXT.search(cmd) or ".jsonl" in cmd.lower() or ".jsonl" in fpath.lower() \
+                or ".omp" in cmd or ".omp" in fpath:
             print(f"fault\tmerge-gate could not judge this command: {type(ex).__name__}.")
         return
     if hit:

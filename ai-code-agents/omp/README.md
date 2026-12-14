@@ -2,7 +2,8 @@
 
 Config for the `omp` coding agent. omp reads its user config from `~/.omp/agent/`
 and never reads `~/.claude`, `~/.codex` or `~/.config/opencode`, so setup links the
-same rules, skills, commands and MCP servers into its own folder.
+shared rules, skills and commands into its own folder and seeds its MCP config
+separately.
 
 ## Install and set up
 
@@ -24,7 +25,7 @@ The target is not part of `all`. Existing customized `AGENTS.md`, `RULES.md` and
 | `AGENTS.md` | `omp/AGENTS.md` | Imports `~/.claude/CLAUDE.md` with an `@` import, plus a short Claude-to-omp adapter. |
 | `RULES.md` | `omp/RULES.md` | Hard rules. omp drops every `AGENTS.md` for subagents but keeps `RULES.md`, so shared rules live here. |
 | `APPEND_SYSTEM.md` | `omp/APPEND_SYSTEM.md` | Makes the main session the orchestrator (see Orchestrator mode); omp loads it for the main session only. |
-| `mcp.json` | `omp/mcp.json` | Copied once (below). MCP servers mirrored from OpenCode. URLs and secrets are `${VAR}` references, never literals. |
+| `mcp.json` | `omp/mcp.json` | Copied once (below). Maintained separately from OpenCode. Private URLs and credentials are not stored in the seed. |
 | `skills` | `claude/skills` | The same skill folders Claude Code uses (no copies). |
 | `commands` | `claude/commands` | Same markdown format. Commands in a subfolder (`ce/`) are not loaded; omp's native scan is not recursive. |
 | `agents`, `extensions` | `omp/agents`, `omp/extensions` | Linked only when the source folder exists. `extensions` (the delegate gate and hook bridge) is linked first, so a refused `skills`, `commands` or `agents` folder of your own still leaves the gates installed; the refusal still fails the run. |
@@ -63,7 +64,7 @@ cannot be parsed as a list of strings, or `python3` is missing, it writes nothin
 prints the command. Without `omp` on PATH it prints the commands for you to run. A
 second run changes nothing.
 
-## Environment variables for MCP
+## MCP connector setup
 
 omp expands `${VAR}` in MCP `url`, `args` and `env` when it discovers `mcp.json`; an
 unset variable stays as literal text. Set these in your shell or secrets file:
@@ -72,8 +73,15 @@ unset variable stays as literal text. Set these in your shell or secrets file:
 The `stripe` server sources `$HOME/.secrets`. Remote servers that use OAuth are
 authorized with `/mcp reauth <name>` inside omp.
 
-Not mirrored: OpenCode's `github` and `brain-local` servers (they run wrapper
-scripts that are not in this repo), the disabled `supabase-oauth` entry, and the
+- `bizxdata` requires `BIZXDATA_MCP_URL` in omp's environment. Set it to your
+  BizXData MCP endpoint before starting omp.
+- `railway` requires the Railway CLI on `PATH`. omp starts it with `railway mcp`.
+- `shopify-dev-mcp` requires `npx` (provided by npm) on `PATH`. omp starts it with
+  `npx -y @shopify/dev-mcp@latest`.
+
+The omp seed shares some connectors with OpenCode but does not copy its config.
+It does not include OpenCode's `github` or `brain-local` servers (which depend on
+wrapper scripts outside this repo), its disabled `supabase-oauth` entry, or its
 Playwright profile and output directories.
 
 ## Verify without a model call

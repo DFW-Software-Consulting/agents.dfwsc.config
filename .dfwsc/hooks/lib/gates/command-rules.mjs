@@ -1,8 +1,11 @@
+import { isHarmlessCommand } from '../harmless-command.mjs'
 import { commandLines } from '../text.mjs'
 import { ghPrPattern, parseShell } from '../shell.mjs'
 
 // Segment-level checks run on the parsed command (wrappers, env prefixes, -C,
-// multi-line text). The old line regexes stay as a backstop: deny if either hits.
+// multi-line text). The line regexes stay as a backstop: deny if either hits. They read the raw text, so they
+// also match a command that only names a guarded one; isHarmlessCommand is the only thing that skips them, and
+// only for a whole command line it fully recognises. The segment checks always run.
 const bypassEnv = /^(?:HUSKY|SKIP)$/i
 const commitRunners = new Set(['npm', 'npx', 'yarn', 'pnpm', 'bun', 'make', 'lefthook', 'pre-commit', 'cz', 'git-cz'])
 const valueOpts = new Set(['-m', '-F', '-C', '-c', '-t', '--message', '--file', '--author', '--date'])
@@ -64,6 +67,10 @@ function skipsHooks(args, sub) {
 const httpClients = new Set(['curl', 'wget', 'http', 'https', 'httpie', 'xh'])
 const automationRoute = /experimental\/automation/i
 const gitConfigEnv = /^GIT_CONFIG_(?:COUNT|PARAMETERS|KEY_\d+)$/i
+
+// The rule's own regexes on a parsed `git <sub> <args>`, so quoting cannot hide it (`zsh -c "git clean -fd"`).
+const sameRule = (id, ...subs) => (seg) => subs.includes(seg.git?.sub)
+  && rules.find((rule) => rule.id === id).patterns.some((pattern) => pattern.test(['git', seg.git.sub, ...seg.git.args].join(' ')))
 
 const segmentChecks = {
   'hook-bypass': (seg) => {
@@ -145,6 +152,10 @@ const segmentChecks = {
     const force = flags.includes('--force') || /f/.test(shorts) || /D/.test(shorts)
     return del && force
   },
+  'hard-reset': sameRule('hard-reset', 'reset'),
+  'git-clean': sameRule('git-clean', 'clean'),
+  'forced-checkout': sameRule('forced-checkout', 'checkout', 'switch'),
+  'forced-worktree-removal': sameRule('forced-worktree-removal', 'worktree'),
   'automation-route': (seg) => {
     const client = httpClients.has(seg.prog) || (seg.prog === 'opencode' && seg.argv[1] === 'api')
     return client && seg.argv.slice(1).some((arg) => automationRoute.test(arg))
@@ -219,6 +230,7 @@ const rules = [
   },
   {
     id: 'agent-attribution',
+    readsMessages: true, // message text is what it looks for
     message: 'Commit and pull-request text must not credit a coding agent.',
     patterns: [
       /\bgit\b[\s\S]*\bcommit\b[\s\S]*(?:co-?authored-by:[^\n]*(?:claude|anthropic)|generated\s+(?:with|by|using)[^\n]*(?:claude|anthropic)|claude[\s-]*code)/i,
@@ -235,9 +247,10 @@ const rules = [
 export function inspectCommand(command, ctx = {}) {
   if (typeof command !== 'string' || command.trim() === '') return null
   const lines = commandLines(command)
+  const harmless = isHarmlessCommand(command)
   const { segments } = parseShell(command, { cwd: ctx?.cwd ?? null })
   for (const rule of rules) {
-    if (lines.some((line) => rule.patterns.some((pattern) => pattern.test(line)))) {
+    if ((rule.readsMessages || !harmless) && lines.some((line) => rule.patterns.some((pattern) => pattern.test(line)))) {
       return { id: rule.id, message: rule.message }
     }
     const check = segmentChecks[rule.id]

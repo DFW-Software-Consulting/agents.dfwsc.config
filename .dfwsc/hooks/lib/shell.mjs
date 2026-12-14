@@ -421,6 +421,17 @@ class State {
 }
 
 const rawOf = (node, cx) => [cx.src.slice(node.start, node.end), ...node.heredocs.map((h) => h.raw)].filter(Boolean).join('\n')
+// `$(...)` and backtick substitutions in the body of an unquoted heredoc: the shell runs them.
+function heredocSubs({ quoted, body }) {
+  const subs = []
+  for (let i = 0; !quoted && i < body.length; i += 1) {
+    const c = body[i]
+    if (c === '\\') i += 1
+    else if (c === '$' && body[i + 1] === '(') { const end = readBalanced(body, i + 2); subs.push(body.slice(i + 2, end)); i = end }
+    else if (c === '`') { const end = readBacktick(body, i + 1); subs.push(body.slice(i + 1, end)); i = end }
+  }
+  return subs
+}
 const withoutSubs = (text) => text.replace(/\$\([\s\S]*?\)|`[^`]*`/g, '')
 
 function globMatches(pattern, name) {
@@ -463,6 +474,7 @@ function runPipeline({ cmds }, st, stdin, cx) {
 }
 
 function runCommand(cmd, st, stdin, cx) {
+  for (const sub of cmd.heredocs.flatMap(heredocSubs)) parse(sub, st.clone(), cx.depth + 1, cx.out)
   if (cmd.kind === 'subshell') runSeq(cmd.list, st.clone(), stdin, cx)
   else if (cmd.kind === 'group') runSeq(cmd.list, st, stdin, cx)
   else processSimple(cmd, st, stdin, cx)

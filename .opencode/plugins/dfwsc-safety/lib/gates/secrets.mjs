@@ -18,17 +18,84 @@ const contentPatterns = [
   [/\bAKIA[0-9A-Z]{16}\b/, 'an AWS access key'],
   [/-----BEGIN [A-Z ]*PRIVATE KEY-----/, 'a private key header'],
   [/\b[sr]k_live_[0-9A-Za-z]{10,}/, 'a live payment key'],
-  [/\b(?:ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})/, 'a GitHub token'],
   [/\bxox[bap]-[A-Za-z0-9-]{10,}/, 'a Slack token'],
 ]
 
+// GitHub tokens are judged one by one so a fixture whose body is a run of consecutive characters
+// (abc...xyz0123456789) can be told apart from a real, random one.
+const githubToken = /\b(?:ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})/g
+function sequentialBody(token) {
+  const body = token.replace(/^(?:ghp_|github_pat_)/, '').replaceAll('_', '')
+  let steps = 0
+  for (let i = 1; i < body.length; i += 1) if (body.charCodeAt(i) === body.charCodeAt(i - 1) + 1) steps += 1
+  // A random token has about one consecutive pair in sixty; a counting fixture has nearly all of them.
+  return body.length > 1 && steps / (body.length - 1) >= 0.75
+}
+const hasGithubToken = (text) => [...text.matchAll(githubToken)].some((m) => !sequentialBody(m[0]))
+
 // Generic key/secret/token/password assignment. The quoted value is judged on its own: a value
-// that is wholly a placeholder is skipped (never a substring match); anything else is a hit.
-const genericCredential = /(?:api[_-]?key|secret|token|password)\s*[:=]\s*['"]([^'"]*)/gi
-const placeholderValue = /^(?:x+|\*+|\$[A-Za-z_][A-Za-z0-9_]*|example|dummy|changeme|placeholder|redacted|fake|test|secret|password)$/i
+// that is wholly a placeholder, a reference or a command substitution is skipped (never a substring
+// match); anything else is a hit.
+const genericCredential = /(?:api[_-]?key|secret|token|password)\s*[:=]\s*(['"])/gi
+const placeholderValue = /^(?:x+|\*+|example|dummy|changeme|placeholder|redacted|fake|test|secret|password)$/i
+// A variable reference that is wholly a name: upper-case or lower-case, never mixed (`$Xhunter2` is not
+// "$X followed by a secret" and is not accepted), and each `_` part is a word, so `$XDEADBEEF1234` is not either.
+const variableName = (name) => (/^[A-Z_][A-Z0-9_]*$/.test(name) || /^[a-z_][a-z0-9_]*$/.test(name))
+  && name.split('_').every((part) => /^[A-Za-z]*\d{0,2}$/.test(part))
+// Words that make a value an unmistakable placeholder: `your_token_here`, `replace-with-your-secret`, `some-default`.
+const placeholderWords = new Set(['your', 'my', 'the', 'a', 'an', 'some', 'insert', 'replace', 'put', 'add', 'enter', 'set', 'with', 'real', 'actual', 'value', 'here', 'goes', 'token', 'key', 'secret', 'password', 'pass', 'api', 'access', 'auth', 'id', 'name', 'user', 'username', 'url', 'host', 'default', 'example', 'dummy', 'fake', 'sample', 'placeholder', 'changeme', 'redacted', 'todo', 'tbd', 'none', 'null', 'test', 'foo', 'bar', 'xxx', 'github', 'private', 'client', 'app', 'bearer', 'string'])
+const placeholderMarkers = new Set(['your', 'my', 'here', 'goes', 'insert', 'replace', 'enter', 'placeholder', 'example', 'dummy', 'fake', 'sample', 'changeme', 'redacted', 'todo', 'tbd', 'default', 'xxx'])
+function placeholderPhrase(value) {
+  const words = value.toLowerCase().split(/[-_ ]+/).filter(Boolean)
+  return words.length > 0 && words.every((w) => placeholderWords.has(w)) && words.some((w) => placeholderMarkers.has(w))
+}
 // Case-sensitive: an upper-case env var reference, or a lower-case hint such as <your-token-here>
 // (it must contain a space, "-" or "_" so a bare <realvalue1234> is not a placeholder).
-const placeholderRef = /^(?:\$\{[A-Z_][A-Z0-9_]*(?::?-[^}]*)?\}|<(?=[a-z0-9 _-]*[ _-])[a-z0-9 _-]+>)$/
+const bracketHint = /^<(?=[a-z0-9 _-]*[ _-])[a-z0-9 _-]+>$/
+const envReference = /^\{env:[A-Za-z_][A-Za-z0-9_]*\}$/
+const bracedReference = /^\$\{([A-Z_][A-Z0-9_]*)(?::?-([^}]*))?\}$/
+// Substitutions are exempt only when they are exactly `gh auth token`. Any other lookup takes an argument
+// (a name, a path, a reference) in which a literal secret could ride, in a form the base gate denied.
+function plainLookup(inner) {
+  return inner === 'gh auth token'
+}
+
+/** Is the whole value a reference, lookup or placeholder rather than a literal credential? */
+function benignValue(value) {
+  if (placeholderValue.test(value) || bracketHint.test(value) || envReference.test(value) || placeholderPhrase(value)) return true
+  const bare = value.match(/^\$([A-Za-z_][A-Za-z0-9_]*)$/)
+  if (bare) return variableName(bare[1])
+  const braced = value.match(bracedReference)
+  if (braced) return braced[2] === undefined || braced[2] === '' || benignValue(braced[2])
+  const sub = value.match(/^\$\(([\s\S]*)\)$/) ?? value.match(/^`([^`]*)`$/)
+  return Boolean(sub) && plainLookup(sub[1])
+}
+
+/** The quoted values assigned to key/secret/token/password names in `text`. */
+function credentialValues(text) {
+  const values = []
+  for (const match of text.matchAll(genericCredential)) {
+    const start = match.index + match[0].length
+    let end = start
+    if (text.startsWith('$(', start) || text[start] === '`') {
+      // A whole command substitution may contain quotes of its own: find its end first.
+      const close = text[start] === '`' ? text.indexOf('`', start + 1) : closingParen(text, start + 2)
+      const stop = close < 0 ? -1 : close + 1
+      if (stop > 0 && text[stop] === match[1]) { values.push(text.slice(start, stop)); continue }
+    }
+    while (end < text.length && text[end] !== '"' && text[end] !== "'") end += 1
+    values.push(text.slice(start, end))
+  }
+  return values
+}
+function closingParen(text, from) {
+  let depth = 1
+  for (let i = from; i < text.length; i += 1) {
+    if (text[i] === '(') depth += 1
+    else if (text[i] === ')') { depth -= 1; if (depth === 0) return i }
+  }
+  return -1
+}
 
 const conflictLine = /^(?:<{7}|>{7})(?: |$)/
 const prose = /\.(?:md|markdown|txt|rst|adoc)$/i
@@ -41,8 +108,9 @@ function secretName(path) {
 function secretText(text) {
   const known = contentPatterns.find(([pattern]) => pattern.test(text))?.[1]
   if (known) return known
-  for (const match of text.matchAll(genericCredential)) {
-    if (match[1].length >= 12 && !placeholderValue.test(match[1]) && !placeholderRef.test(match[1])) return 'a hard-coded credential'
+  if (hasGithubToken(text)) return 'a GitHub token'
+  for (const value of credentialValues(text)) {
+    if (value.length >= 12 && !benignValue(value)) return 'a hard-coded credential'
   }
   return null
 }

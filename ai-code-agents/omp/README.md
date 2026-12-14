@@ -221,7 +221,8 @@ The main agent's `bash` is read-only and deny-by-default (`delegate-gate/bash-al
 judged in process, no spawn). Everything not listed is refused, and the reason names the
 refused word or key:
 
-- Input: only `command` (non-empty string, at most 1000 characters) and `timeout` (1 to 60). Any other key
+- Input: only `command` (non-empty string, at most 1000 characters) and an optional `timeout` (1 to 60; 0 and larger
+  values are refused). Without `timeout` omp's own default applies, so no command is promised a 60 s cap. Any other key
   (`pty`, `name`, `ready`, `notify`, `cwd`, `env`, ...) is refused.
 - Grammar: literal words, quotes holding literal text, and the separators `|`, `&&`, `||`, `;`. Refused:
   `$`, backtick, redirects, parentheses, braces, backslash, `!`, newline and other control characters,
@@ -231,18 +232,27 @@ refused word or key:
   `ls-files`, `describe`, `branch` (list forms), bare `remote` (no `-v`: URLs can hold tokens), `worktree list`, `stash list`, `tag -l`,
   `blame`, with `--no-pager` as the only global option (no `-C`, `-c`, `--git-dir`,
   `--work-tree`, `--exec-path`, `--config-env`). `gh`: `pr view|list|status|checks|diff`, `issue view|list`,
-  `run list|view`, `repo view`, `auth status` (no `api`, `alias`, `extension`, `--web`, `--watch`, `-t`, no `pr merge`).
+  `run list|view`, `repo view`, `auth status` (no flags at all; `--hostname` would take any host) (no `api`, `alias`, `extension`, `--web`, `--watch`, `-t`, no `pr merge`).
   Plain readers: `ls pwd stat which date whoami uname`. `head`, `tail` and `wc` only as a later stage of a pipe, with no
   file arguments (a device path such as `//dev/zero` would never end; use the `read` tool for files); `head` and `tail`
   take a count of at most 200 (`-n5`, `-n 5`, `-5`) and no follow flags. `git diff` refuses absolute paths and `..` path
-  segments (a plain file compare outside the repo); `gh --repo` takes OWNER/REPO only and gh refuses URL arguments.
+  segments (a plain file compare outside the repo); `gh --repo` and `gh repo view` take OWNER/REPO only (no host, no `.` or
+  `..` as owner or repo) and gh refuses URL arguments. `git log` and `git show` refuse `--format`/`--pretty` values with a
+  signature placeholder (`%G`, also `%+G`, `%-G`, `% G`), which make git run gpg; `git branch` and `git tag` take `--sort`
+  keys `refname`, `version:refname`, `v:refname`, `committerdate`, `authordate`, `creatordate`, `taggerdate` and
+  `objectsize` only, each with an optional leading `-`.
   Not on the list: `git config`, `cat`, `sort`, `uniq`, `tee`, `find`, `rg`, `xargs`,
   `echo`, `env`, `jq`, `cd`, anything that writes, tests or builds.
-- Output is bounded: `git log` and `git rev-list` need a count of at most 100; `git log -p`, `git show` (always), a `git diff`
-  with patches, `git blame` (always), `git ls-files`, `gh pr diff`, `gh repo view` without `--json` and
+- Output is bounded: `git log` and `git rev-list` need a count of at most 100; `git log -p` and `git log` with a per-file
+  listing (`--stat`, `--numstat`, `--name-only`, `--name-status`, `--summary`, `--compact-summary`, `--raw`; not
+  `--shortstat` or `--no-patch`), `git show` (always), a `git diff`
+  with patches, `git blame` (always), `git ls-files`, `gh pr diff`, `gh pr view` and `gh issue view` without `--json`
+  (they print bodies and comments), `gh repo view` without `--json` and
   `gh run view --log|--log-failed` need `| head -n N` (N at most 200) at the end of the command, directly after them;
   `git diff` may use a summary flag instead (`--stat`, `--name-only`, `--name-status`, `--shortstat`,
-  `--numstat`).
+  `--numstat`). `gh ... --json` takes only an allow-list of small fields per command (no `body`, `comments`, `reviews`,
+  `latestReviews`, `commits`, `files` or user lists; a refused field is named, and the text view with `| head -n N` reads
+  bodies and comments); piped JSON is one line, so head would not bound it, and `--json` with `--comments` is refused.
 - Second layer: the bridge runs `delegate-gate.sh` first in the main agent's bash chain (its write and test-run
   denial, shared with Claude Code). It is skipped for subagents and while the delegate gate is off, because it reads a
   payload without `agent_id` as the main session. The rest of the bash chain runs as for any agent.

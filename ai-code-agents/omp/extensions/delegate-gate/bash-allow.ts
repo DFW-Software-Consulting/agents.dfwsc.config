@@ -11,8 +11,10 @@
 //    --ext-diff, --outp for --output), so a refuse-list would leak. `git -C`, `-c`, `--git-dir`,
 //    `--work-tree`, `--exec-path`, `--config-env` are not on the list.
 // 4. Output is bounded: log and rev-list need a count of at most 100; patch output (git log -p,
-//    git show, git diff, gh pr diff, gh run view --log) needs a final `| head -n N` with N at most 200,
-//    or a summary flag where the command has one.
+//    git show, git diff, gh pr diff, gh run view --log, a git log with a per-file listing, a gh pr/issue view
+//    without --json, gh repo view without --json) needs a final `| head -n N` with N at most 200, or a summary
+//    flag where the command has one. `gh ... --json` takes an allow-list of small fields and needs no head.
+//    `timeout` is optional: without it omp's own default applies.
 //
 // Not covered, accepted: a repo config planted in the session's own folder (core.fsmonitor,
 // diff.external, a textconv driver) can still make git run a helper, as in Claude Code.
@@ -133,8 +135,21 @@ function scan(text: string): Seg[] | string {
 type Check = (value: string) => string | undefined // an error description, or undefined when the value is fine
 const num = (max: number): Check => (v) => (!/^[0-9]{1,6}$/.test(v) ? "needs a plain number" : Number(v) > max ? `is above the limit of ${max}` : undefined)
 const free: Check = () => undefined
-const fields: Check = (v) => (/^[A-Za-z0-9,]+$/.test(v) ? undefined : "needs a comma-separated field list")
-const repo: Check = (v) => (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(v) ? undefined : "needs OWNER/REPO (no host)")
+// `--json` takes only small fields: piped JSON is one line, so `| head` does not bound it. Bodies, comments, reviews,
+// commits, files and user lists are read through the text view, which `| head -n N` can cut.
+const jsonFields = (allowed: string[]): Check => {
+  const set = new Set(allowed)
+  return (v) => {
+    for (const f of v.split(",")) {
+      if (!set.has(f)) return `has the field ${q(f)}, which is not on the allow-list (${allowed.join(",")}); use the text view with \`| head -n N\` for bodies and comments`
+    }
+    return undefined
+  }
+}
+const repo: Check = (v) => {
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(v)) return "needs OWNER/REPO (no host)"
+  return v.split("/").some((part) => part === "." || part === "..") ? 'has "." or ".." as owner or repo' : undefined
+}
 
 type ValueFlag = { check: Check; attachedOnly?: boolean; optional?: boolean; counts?: boolean }
 type Parsed = { flags: Set<string>; values: Map<string, string>; positional: string[]; counted: boolean }
@@ -249,6 +264,7 @@ function parseArgs(spec: Spec, args: string[], shown: string): Parsed | string {
 // ---------------------------------------------------------------------------------------------
 // git
 
+const LISTING = ["--stat", "--numstat", "--name-only", "--name-status", "--summary", "--compact-summary", "--raw"] // one line per changed file
 const SUMMARY = ["--stat", "--shortstat", "--numstat", "--name-only", "--name-status", "--no-patch", "-s", "--compact-summary"]
 const PATCH = ["-p", "--patch", "-U", "--unified"]
 const hasAny = (p: Parsed, names: string[]) => names.some((n) => p.flags.has(n) || p.values.has(n))
@@ -259,8 +275,13 @@ const DIFF_VALUES: Record<string, ValueFlag> = { "-U": { check: num(1000) }, "--
 
 // A diff or show with no summary flag prints patches: it needs the final `| head -n N`.
 const patchNeed = (p: Parsed): Need => (hasAny(p, SUMMARY) && !hasAny(p, PATCH) ? undefined : "head")
-const countNeed = () => (p: Parsed, shown: string): Need => (p.counted ? (hasAny(p, PATCH) ? "head" : undefined) : { refuse: `${shown} is unbounded: give -n N, --max-count=N or -N with N at most ${MAX_COUNT}` })
+const countNeed = () => (p: Parsed, shown: string): Need => (p.counted ? (hasAny(p, PATCH) || hasAny(p, LISTING) ? "head" : undefined) : { refuse: `${shown} is unbounded: give -n N, --max-count=N or -N with N at most ${MAX_COUNT}` })
 const noPositionalUnless = (flags: string[]) => (word: string, p: Parsed) => (flags.some((f) => p.flags.has(f)) ? undefined : `${q(word)} would create or change something here; names are allowed only after ${flags.join(" or ")}`)
+
+// A signature placeholder (%G?, %GG, %GS, ... also %+G, %-G, % G) makes git run gpg; a literal %%G is refused too.
+const format: Check = (v) => (/%[-+ ]?G/.test(v) ? "has a signature placeholder (%G...), which makes git run gpg" : undefined)
+const SORT_KEYS = /^-?(refname|version:refname|v:refname|committerdate|authordate|creatordate|taggerdate|objectsize)$/ // `signature` runs gpg
+const sort: Check = (v) => (SORT_KEYS.test(v) ? undefined : "is not on the allow-list (refname, version:refname, v:refname, committerdate, authordate, creatordate, taggerdate, objectsize, each with an optional leading -)")
 
 // `git diff /elsewhere/a /elsewhere/b` is a plain file compare outside the repo: refuse absolute paths and any `..`
 // path segment. Revision ranges (main..HEAD, a...b) have no `..` segment and stay allowed.
@@ -269,11 +290,11 @@ const INSIDE = (w: string): string | undefined => (w.startsWith("/") || w.split(
 const GIT: Record<string, Spec> = {
   status: { bare: ["-s", "--short", "-b", "--branch", "--porcelain", "--porcelain=v1", "--porcelain=v2", "--long", "--no-ahead-behind", "--ahead-behind", "--show-stash", "--untracked-files=no", "--untracked-files=normal", "--untracked-files=all", "-uno", "-unormal", "-uall"], short: "sb", dashdash: true },
   diff: { bare: [...DIFF_BARE, "--cached", "--staged", "--merge-base", "-w", "-b", "-M", "-s"], short: "pwbMs", values: DIFF_VALUES, dashdash: true, positional: INSIDE, need: patchNeed },
-  show: { bare: [...DIFF_BARE, "--oneline", "--abbrev-commit", "-w", "-b", "-M", "-s"], short: "pwbMs", values: { ...DIFF_VALUES, "--format": { check: free }, "--pretty": { check: free } }, dashdash: true, need: () => "head" }, // always: `git show --stat HEAD:bigfile` prints the blob
+  show: { bare: [...DIFF_BARE, "--oneline", "--abbrev-commit", "-w", "-b", "-M", "-s"], short: "pwbMs", values: { ...DIFF_VALUES, "--format": { check: format }, "--pretty": { check: format } }, dashdash: true, need: () => "head" }, // always: `git show --stat HEAD:bigfile` prints the blob
   log: {
     bare: [...DIFF_BARE, "--oneline", "--graph", "--decorate", "--no-decorate", "--abbrev-commit", "--no-merges", "--merges", "--first-parent", "--reverse", "--all", "--branches", "--tags", "--remotes", "--follow", "--date-order", "--topo-order", "--author-date-order", "--full-history", "--simplify-by-decoration", "--left-right", "--cherry-pick", "--cherry-mark", "--all-match", "--ancestry-path", "-i", "--regexp-ignore-case", "-s"],
     short: "pis",
-    values: { ...COUNT, ...DIFF_VALUES, "--skip": { check: num(1000000) }, "--format": { check: free }, "--pretty": { check: free }, "--author": { check: free }, "--committer": { check: free }, "--grep": { check: free }, "--since": { check: free }, "--until": { check: free }, "--after": { check: free }, "--before": { check: free }, "--date": { check: free }, "-S": { check: free }, "-G": { check: free } },
+    values: { ...COUNT, ...DIFF_VALUES, "--skip": { check: num(1000000) }, "--format": { check: format }, "--pretty": { check: format }, "--author": { check: free }, "--committer": { check: free }, "--grep": { check: free }, "--since": { check: free }, "--until": { check: free }, "--after": { check: free }, "--before": { check: free }, "--date": { check: free }, "-S": { check: free }, "-G": { check: free } },
     digits: num(MAX_COUNT),
     dashdash: true,
     need: countNeed(),
@@ -290,7 +311,7 @@ const GIT: Record<string, Spec> = {
   branch: {
     bare: ["-a", "-r", "-v", "-vv", "--all", "--remotes", "--verbose", "--list", "--show-current", "--no-color", "--color=never"],
     short: "arv",
-    values: { "--contains": { check: free, optional: true }, "--merged": { check: free, optional: true }, "--no-merged": { check: free, optional: true }, "--points-at": { check: free }, "--sort": { check: free } },
+    values: { "--contains": { check: free, optional: true }, "--merged": { check: free, optional: true }, "--no-merged": { check: free, optional: true }, "--points-at": { check: free }, "--sort": { check: sort } },
     positional: noPositionalUnless(["--list"]),
   },
   remote: { positional: false }, // bare `git remote` only: -v prints URLs, which can hold tokens
@@ -299,7 +320,7 @@ const GIT: Record<string, Spec> = {
   tag: {
     bare: ["-l", "--list", "--no-color", "--color=never"],
     short: "l",
-    values: { "--contains": { check: free, optional: true }, "--merged": { check: free, optional: true }, "--no-merged": { check: free, optional: true }, "--points-at": { check: free }, "--sort": { check: free } },
+    values: { "--contains": { check: free, optional: true }, "--merged": { check: free, optional: true }, "--no-merged": { check: free, optional: true }, "--points-at": { check: free }, "--sort": { check: sort } },
     positional: noPositionalUnless(["-l", "--list"]),
   },
   blame: { bare: ["-w", "-s", "-e", "--porcelain", "--line-porcelain"], short: "wse", values: { "-L": { check: free } }, dashdash: true, need: () => "head" },
@@ -309,21 +330,36 @@ const GIT: Record<string, Spec> = {
 // ---------------------------------------------------------------------------------------------
 // gh
 
-const REPO: Record<string, ValueFlag> = { "--repo": { check: repo }, "-R": { check: repo }, "--json": { check: fields } }
+const REPO: Record<string, ValueFlag> = { "--repo": { check: repo }, "-R": { check: repo } }
+const json = (allowed: string[]): Record<string, ValueFlag> => ({ "--json": { check: jsonFields(allowed) } })
 const LIST: Record<string, ValueFlag> = { ...REPO, "--limit": { check: num(MAX_COUNT) }, "-L": { check: num(MAX_COUNT) }, "--state": { check: free }, "-s": { check: free }, "--author": { check: free }, "-A": { check: free }, "--assignee": { check: free }, "-a": { check: free }, "--label": { check: free }, "-l": { check: free }, "--search": { check: free }, "-S": { check: free } }
 
+// Small fields only (names read from `gh <command> --json`; a newer gh lists a few more, an older one fewer).
+const PR_FIELDS = ["number", "title", "state", "url", "id", "author", "baseRefName", "headRefName", "headRefOid", "isDraft", "mergeable", "mergeStateStatus", "mergeCommit", "mergedAt", "mergedBy", "reviewDecision", "createdAt", "updatedAt", "closedAt", "additions", "deletions", "changedFiles", "labels", "assignees", "milestone"]
+const CHECK_FIELDS = ["bucket", "completedAt", "description", "event", "link", "name", "startedAt", "state", "workflow"]
+const ISSUE_FIELDS = ["number", "title", "state", "stateReason", "url", "id", "author", "createdAt", "updatedAt", "closedAt", "labels", "assignees", "milestone"]
+const RUN_FIELDS = ["attempt", "conclusion", "createdAt", "databaseId", "displayTitle", "event", "headBranch", "headSha", "name", "number", "startedAt", "status", "updatedAt", "url", "workflowDatabaseId", "workflowName"]
+const REPO_FIELDS = ["name", "nameWithOwner", "owner", "description", "defaultBranchRef", "visibility", "isPrivate", "isArchived", "isFork", "url", "createdAt", "updatedAt", "pushedAt"]
+
+// A text view prints the body (and with --comments the thread): it needs the final head. --json is small fields only,
+// so it needs none, and it cannot be combined with --comments.
+const viewNeed = (p: Parsed): Need => {
+  if (!p.values.has("--json")) return "head"
+  return p.flags.has("--comments") || p.flags.has("-c") ? { refuse: "--json cannot be combined with --comments; use the text view with `| head -n N`" } : undefined
+}
+
 const GH: Record<string, Spec> = {
-  "pr view": { bare: ["--comments", "-c"], short: "c", values: REPO },
-  "pr list": { values: { ...LIST, "--base": { check: free }, "-B": { check: free }, "--head": { check: free }, "-H": { check: free } } },
-  "pr status": { bare: ["--conflict-status", "-c"], short: "c", values: REPO },
-  "pr checks": { bare: ["--required"], values: REPO },
+  "pr view": { bare: ["--comments", "-c"], short: "c", values: { ...REPO, ...json([...PR_FIELDS, "statusCheckRollup"]) }, need: viewNeed },
+  "pr list": { values: { ...LIST, ...json(PR_FIELDS), "--base": { check: free }, "-B": { check: free }, "--head": { check: free }, "-H": { check: free } } },
+  "pr status": { bare: ["--conflict-status", "-c"], short: "c", values: { ...REPO, ...json(PR_FIELDS) } },
+  "pr checks": { bare: ["--required"], values: { ...REPO, ...json(CHECK_FIELDS) } },
   "pr diff": { bare: ["--name-only"], values: { ...REPO, "--color": { check: free } }, need: (p) => (p.flags.has("--name-only") ? undefined : "head") },
-  "issue view": { bare: ["--comments", "-c"], short: "c", values: REPO },
-  "issue list": { values: LIST },
-  "run list": { values: { ...REPO, "--limit": { check: num(MAX_COUNT) }, "-L": { check: num(MAX_COUNT) }, "--branch": { check: free }, "-b": { check: free }, "--workflow": { check: free }, "-w": { check: free }, "--status": { check: free }, "-s": { check: free }, "--user": { check: free }, "-u": { check: free }, "--event": { check: free }, "-e": { check: free }, "--commit": { check: free }, "-c": { check: free } } },
-  "run view": { bare: ["--verbose", "-v", "--exit-status", "--log", "--log-failed"], short: "v", values: { ...REPO, "--job": { check: free }, "-j": { check: free }, "--attempt": { check: num(1000) }, "-a": { check: num(1000) } }, need: (p) => (p.flags.has("--log") || p.flags.has("--log-failed") ? "head" : undefined) },
-  "repo view": { values: { ...REPO, "--branch": { check: free }, "-b": { check: free } }, need: (p) => (p.values.has("--json") ? undefined : "head") },
-  "auth status": { values: { "--hostname": { check: free } }, positional: false },
+  "issue view": { bare: ["--comments", "-c"], short: "c", values: { ...REPO, ...json(ISSUE_FIELDS) }, need: viewNeed },
+  "issue list": { values: { ...LIST, ...json(ISSUE_FIELDS) } },
+  "run list": { values: { ...REPO, ...json(RUN_FIELDS), "--limit": { check: num(MAX_COUNT) }, "-L": { check: num(MAX_COUNT) }, "--branch": { check: free }, "-b": { check: free }, "--workflow": { check: free }, "-w": { check: free }, "--status": { check: free }, "-s": { check: free }, "--user": { check: free }, "-u": { check: free }, "--event": { check: free }, "-e": { check: free }, "--commit": { check: free }, "-c": { check: free } } },
+  "run view": { bare: ["--verbose", "-v", "--exit-status", "--log", "--log-failed"], short: "v", values: { ...REPO, ...json([...RUN_FIELDS, "jobs"]), "--job": { check: free }, "-j": { check: free }, "--attempt": { check: num(1000) }, "-a": { check: num(1000) } }, need: (p) => (p.flags.has("--log") || p.flags.has("--log-failed") ? "head" : undefined) },
+  "repo view": { values: { ...REPO, ...json(REPO_FIELDS), "--branch": { check: free }, "-b": { check: free } }, need: (p) => (p.values.has("--json") ? undefined : "head") },
+  "auth status": { positional: false }, // no flags: --hostname would take any host
 }
 // A URL positional (`gh pr view https://host/o/r/pull/1`) can name another host, and `gh repo view` takes OWNER/REPO only.
 const noUrl = (w: string): string | undefined => (/:\/\/|@/.test(w) ? `${q(w)} names a host or a user; only a number, a branch or OWNER/REPO is allowed` : undefined)

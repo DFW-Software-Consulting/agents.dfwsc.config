@@ -296,7 +296,7 @@ optional Codex cloud operations, so it can spend model tokens but does not touch
 and the other tools that write to omp's own stores, not to git, GitHub or the shell. Any other tool (grep, glob, todo, ...)
 passes with no script run. The scripts are unchanged; the delegate gate has its own omp port (`delegate-gate/`) and is not bridged.
 
-`merge-gate.sh` also refuses a write to anything in the live `~/.omp/agent/extensions/` tree, including a new extension folder next to `claude-hook-bridge/` and `delegate-gate/` (by the `~/.omp` path, a symlink alias or the primary checkout's real path, for the file tools and the shell; a `.md` or `.txt` file straight under it is allowed), so a session cannot edit its own gates in place; make the change in a worktree, and it goes live when merged and pulled in the primary checkout.
+`merge-gate.sh` also refuses a write to anything in the live `~/.omp/agent/extensions/` tree, including a new extension folder next to `claude-hook-bridge/` and `delegate-gate/` (by the `~/.omp` path, a symlink alias, a `..` after a symlink or the primary checkout's real path, for the file tools and the shell, including glued redirects and `bash -c`, `eval` and `sudo` wrappers; a `.md` or `.txt` file straight under it is allowed). Not covered: `curl -o`, `wget -O`, `patch`, `git apply`, `tar -x`, `find -exec`, interpreters, so a session cannot edit its own gates in place; make the change in a worktree, and it goes live when merged and pulled in the primary checkout.
 
 How omp's arguments map (from `omp://tools/*.md` and the omp source; v19.6.0):
 

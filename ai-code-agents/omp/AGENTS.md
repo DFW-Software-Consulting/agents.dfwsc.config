@@ -16,12 +16,16 @@ The imported rules were written for Claude Code. In omp:
 - In omp the main session is always the orchestrator and has no shell, so even
   the quick read-only checks the imported rules allow the main session go to a
   subagent.
-- Enforced in omp by extensions: the delegation gate, and, for shell commands
-  only, seven bridged gates (git guard, commit, PR, checks, public text, worktree,
-  no agent mention). Everything else the rules call "enforced by hook" is not
-  enforced here: file tools, MCP tools, `eval`, end-of-turn checks (reply cap,
-  completion line, hand-back checks), and the read-size, shared-database, merge and
-  per-call model gates. Follow those by hand.
+- Enforced in omp by extensions: the delegation gate, and the Claude hook scripts
+  through the hook bridge: the git-safety gates on shell commands, the worktree and
+  merge gates on file edits, the read-size, shared-database, mail and
+  acceptance-criteria gates, and the advisory ones (end-of-turn reply cap and
+  completion line, prompt reminders, context docs at session and subagent start,
+  hand-back check on a subagent's final report, Brain schema hints). Not enforced
+  here: tools such as `manage_skill` and `memory_edit` that can write, the per-call
+  model gate and the display condenser (`message-display-cap`). Follow those by hand.
+  `eval`, `debug`, `ssh` and the write operations of `github` and `gitlab` are
+  blocked; use `bash` with `git` and `gh`.
 - Skills are the same files Claude Code uses (`~/.omp/agent/skills`). Load one
   with `/skill:<name>` or by reading `skill://<name>`.
 - Slash commands come from the same folder as Claude Code's. Commands in a

@@ -893,12 +893,16 @@ for label, exc, why in (("budget", cd.Budget(), "too many commands"), ("other er
         failed += 1; print(f"FAIL - checks-gate analyze(): walker {label}: {push} {pr} {quiet}")
 
 # Repository lookup added after the original branch must stay inside error handling.
+# The directory must exist: pr_repo_flag() returns early for a missing one, so a
+# made-up path never reaches the forced resolve() failure.
+_real_dir = tempfile.mkdtemp(dir=os.environ.get("TMPDIR") or None)
 _resolver = cgc.ghr.resolve
 cgc.ghr.resolve = _boom(RuntimeError("forced repository lookup failure"))
 try:
-    unresolved = cgc.analyze("gh pr create --repo example/other --title x", H)
+    unresolved = cgc.analyze("gh pr create --repo example/other --title x", _real_dir)
 finally:
     cgc.ghr.resolve = _resolver
+    shutil.rmtree(_real_dir, ignore_errors=True)
 if len(unresolved) == 1 and unresolved[0][:2] == ("pr", None) and isinstance(unresolved[0][3], cgc.CannotAnalyse):
     passed += 1; print("ok   - checks-gate: repository lookup exception is unknown, not exempt")
 else:

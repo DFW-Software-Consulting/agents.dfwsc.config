@@ -183,8 +183,8 @@ data (months, quarters, or whatever groupings produce balanced batches). If one
 time period dominates (e.g., the most recent month has 3x the files), split that
 period into multiple batches.
 
-Launch all extraction agents in parallel using the Agent tool with
-`run_in_background: true` and `model: "haiku"`.
+Launch all extraction agents in parallel using the Agent tool (omp: `task`) with
+`run_in_background: true` and `model: "haiku"` where the host supports them; otherwise batch them in one message.
 
 ### Output Files
 

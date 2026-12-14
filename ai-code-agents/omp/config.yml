@@ -12,3 +12,136 @@ disabledProviders:
   - huggingface
 models:
   noJudge: true
+# Model roles. The agent files name only these roles; the sub-* roles go to ChatGPT and the
+# claude-* roles to Claude (those agents are Claude-pinned). Providers are the ids
+# `omp models` lists after /login. The setup-local `tiny` role is not seeded: it names a
+# local model a new machine would not have.
+modelRoles:
+  default: anthropic/claude-sonnet-5-5
+  smol: anthropic/claude-haiku-5-5
+  slow: anthropic/claude-opus-5-5
+  sub-small: openai-codex/gpt-6-luna
+  sub-work: openai-codex/gpt-6.2-sol
+  claude-small: anthropic/claude-haiku-5-5
+  claude-work: anthropic/claude-sonnet-5-5
+  claude-deep: anthropic/claude-opus-5-5:high
+# Rate-limit fallback to the other subscription, keyed by provider/model without a thinking
+# level: omp matches a role like `anthropic/claude-opus-5-5:high` to the key without a suffix. With
+# omp --offline the walk stays on the same provider.
+retry:
+  modelFallback: true
+  rateLimitWalksChain: true
+  usageAwareFallback: true
+  usageReservePolicy: auto
+  fallbackChains:
+    anthropic/claude-fable-5-2: [openai-codex/gpt-6.3-astra:high]
+    anthropic/claude-opus-5-5: [openai-codex/gpt-6.3-astra:high]
+    anthropic/claude-sonnet-5-5: [openai-codex/gpt-6.2-sol]
+    anthropic/claude-haiku-5-5: [openai-codex/gpt-6-luna]
+    openai-codex/gpt-6.3-astra: [anthropic/claude-opus-5-5:high]
+    openai-codex/gpt-6.2-sol: [anthropic/claude-sonnet-5-5]
+    openai-codex/gpt-6.1-terra: [anthropic/claude-sonnet-5-5]
+    openai-codex/gpt-6-luna: [anthropic/claude-haiku-5-5]
+# Named sets of model roles. Start omp with one via `omp --preset <name>`; with no
+# preset, none of this is used. A preset replaces the whole role set, so each one repeats
+# the five tier roles. See README.md, "Model presets".
+modelPresets:
+  claude-opus:
+    defaultThinkingLevel: auto
+    modelRoles:
+      default: anthropic/claude-opus-5-5
+      plan: anthropic/claude-opus-5-5:xhigh
+      slow: anthropic/claude-opus-5-5:high
+      advisor: openai-codex/gpt-6.2-sol:xhigh
+      smol: anthropic/claude-sonnet-5-5:medium
+      task: anthropic/claude-sonnet-5-5:high
+      memory: anthropic/claude-haiku-5-5:low
+      tiny: anthropic/claude-haiku-5-5:low
+      commit: anthropic/claude-haiku-5-5:low
+      widget: anthropic/claude-haiku-5-5:low
+      vision: anthropic/claude-sonnet-5-5:high
+      sub-small: anthropic/claude-haiku-5-5
+      sub-work: anthropic/claude-sonnet-5-5
+      claude-small: anthropic/claude-haiku-5-5
+      claude-work: anthropic/claude-sonnet-5-5
+      claude-deep: anthropic/claude-opus-5-5:high
+
+  claude-fable-max:
+    defaultThinkingLevel: max
+    modelRoles:
+      default: anthropic/claude-fable-5-2
+      plan: anthropic/claude-fable-5-2:max
+      slow: anthropic/claude-fable-5-2:max
+      advisor: openai-codex/gpt-6.2-sol:max
+      smol: anthropic/claude-sonnet-5-5:medium
+      task: anthropic/claude-sonnet-5-5:max
+      memory: anthropic/claude-haiku-5-5:low
+      tiny: anthropic/claude-haiku-5-5:low
+      commit: anthropic/claude-haiku-5-5:low
+      widget: anthropic/claude-haiku-5-5:low
+      vision: anthropic/claude-sonnet-5-5:max
+      sub-small: anthropic/claude-haiku-5-5
+      sub-work: anthropic/claude-sonnet-5-5
+      claude-small: anthropic/claude-haiku-5-5
+      claude-work: anthropic/claude-sonnet-5-5
+      claude-deep: anthropic/claude-opus-5-5:high
+
+  claude-fable-codex-workers:
+    defaultThinkingLevel: auto
+    modelRoles:
+      default: anthropic/claude-fable-5-2
+      plan: anthropic/claude-fable-5-2:xhigh
+      slow: anthropic/claude-fable-5-2:high
+      advisor: openai-codex/gpt-6.2-sol:xhigh
+      smol: openai-codex/gpt-6-luna:low
+      task: openai-codex/gpt-6.2-sol:high
+      memory: openai-codex/gpt-6-luna:low
+      tiny: openai-codex/gpt-6-luna:low
+      commit: openai-codex/gpt-6-luna:low
+      widget: openai-codex/gpt-6-luna:low
+      vision: anthropic/claude-sonnet-5-5:high
+      sub-small: openai-codex/gpt-6-luna
+      sub-work: openai-codex/gpt-6.2-sol
+      claude-small: anthropic/claude-haiku-5-5
+      claude-work: anthropic/claude-sonnet-5-5
+      claude-deep: anthropic/claude-opus-5-5:high
+
+  codex-sol:
+    defaultThinkingLevel: auto
+    modelRoles:
+      default: openai-codex/gpt-6.2-sol
+      plan: openai-codex/gpt-6.2-sol:xhigh
+      slow: openai-codex/gpt-6.2-sol:high
+      advisor: anthropic/claude-opus-5-5:xhigh
+      smol: openai-codex/gpt-6.1-terra:medium
+      task: openai-codex/gpt-6.2-sol:high
+      memory: openai-codex/gpt-6-luna:low
+      tiny: openai-codex/gpt-6-luna:low
+      commit: openai-codex/gpt-6-luna:low
+      widget: openai-codex/gpt-6-luna:low
+      vision: anthropic/claude-sonnet-5-5:high
+      sub-small: openai-codex/gpt-6-luna
+      sub-work: openai-codex/gpt-6.2-sol
+      claude-small: anthropic/claude-haiku-5-5
+      claude-work: anthropic/claude-sonnet-5-5
+      claude-deep: anthropic/claude-opus-5-5:high
+
+  codex-astra-claude-workers:
+    defaultThinkingLevel: auto
+    modelRoles:
+      default: openai-codex/gpt-6.3-astra
+      plan: openai-codex/gpt-6.3-astra:xhigh
+      slow: openai-codex/gpt-6.3-astra:high
+      advisor: anthropic/claude-opus-5-5:xhigh
+      smol: anthropic/claude-sonnet-5-5:medium
+      task: anthropic/claude-sonnet-5-5:high
+      memory: anthropic/claude-haiku-5-5:low
+      tiny: anthropic/claude-haiku-5-5:low
+      commit: anthropic/claude-haiku-5-5:low
+      widget: anthropic/claude-haiku-5-5:low
+      vision: anthropic/claude-sonnet-5-5:high
+      sub-small: anthropic/claude-haiku-5-5
+      sub-work: anthropic/claude-sonnet-5-5
+      claude-small: anthropic/claude-haiku-5-5
+      claude-work: anthropic/claude-sonnet-5-5
+      claude-deep: anthropic/claude-opus-5-5:high

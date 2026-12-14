@@ -1,25 +1,58 @@
-// omp wiring for the Claude hook bridge: on every bash tool_call, run the bridged Claude hook scripts
-// (see manifest.ts) and honour the first block. Logic lives in payload.ts, result.ts and run.ts.
+// omp wiring for the Claude hook bridge: on every gated tool_call, run the bridged Claude hook scripts
+// registered for that tool (see manifest.ts) and honour the first block. bash runs the git-safety
+// chain; write, edit and ast_edit, read, task and the SQL and mail MCP tools run their own gates
+// (plan.ts maps their arguments); eval, debug, ssh and the write operations of github and gitlab are
+// refused outright, as no hook can judge them. A tool no gate covers passes with no script run.
 // The scripts keep their own ~/.claude config and off-files, so one switch serves both tools.
+//
+// The lifecycle scripts (end of turn, prompt, session start, subagent start and hand-back, Brain failures)
+// are advisory and live in events.ts: their failures only warn, they never trap the session.
 //
 // A script's own failure (crash, odd exit, garbage, timeout) allows the call with a warning, as Claude
 // Code does. A failure in the bridge's own code blocks the call: shell work happens in subagents, so
 // failing open would silently switch every git gate off. Recovery switch the agent cannot reach:
 // start omp with OMP_HOOK_BRIDGE=off in its environment (read once, at load).
-import { runBridge, type BridgeOptions } from "./run.ts"
+import { HANDBACK_TYPE, makeLifecycle, tell } from "./events.ts"
+import { gatedKinds, planShellPatch, planToolCall } from "./plan.ts"
+import { runBridge, runChain, type BridgeOptions, type BridgeResult, type ChainOptions } from "./run.ts"
 
-type Pi = { on: (event: string, handler: (event: any, ctx: any) => unknown) => void }
+type Pi = { on: (event: string, handler: (event: any, ctx: any) => unknown) => void; sendMessage?: (message: Record<string, unknown>, options?: Record<string, unknown>) => unknown }
 
 export const OFF_ENV = "OMP_HOOK_BRIDGE"
-const OFF_NOTICE = `[claude-hook-bridge] switched off by ${OFF_ENV}=off in omp's environment: bash commands are NOT being checked by the Claude git-safety hooks.`
+const OFF_NOTICE = `[claude-hook-bridge] switched off by ${OFF_ENV}=off in omp's environment: bash commands and the gated file, read, task and MCP calls are NOT being checked by the Claude hooks.`
 
-export function makeExtension(deps: { run?: (o: BridgeOptions) => ReturnType<typeof runBridge>; env?: Record<string, string | undefined> } = {}) {
+export type BridgeDeps = {
+  run?: (o: BridgeOptions) => ReturnType<typeof runBridge>
+  runTool?: (o: ChainOptions) => ReturnType<typeof runChain>
+  // The lifecycle events' runner (tests: a spy around runChain).
+  runEvent?: (o: ChainOptions) => ReturnType<typeof runChain>
+  // Environment for the off switch (default: omp's own).
+  env?: Record<string, string | undefined>
+  // Environment and claude folder for the scripts themselves (tests: a temp HOME).
+  scriptEnv?: Record<string, string | undefined>
+  claudeDir?: string
+}
+
+export function makeExtension(deps: BridgeDeps = {}) {
   const run = deps.run ?? runBridge
+  const runTool = deps.runTool ?? runChain
   const off = (deps.env ?? process.env)[OFF_ENV] === "off"
+  const lifecycle = makeLifecycle({ off, runEvent: deps.runEvent ?? runChain, scriptEnv: deps.scriptEnv, claudeDir: deps.claudeDir })
   return (pi: Pi) => {
     let noticeGiven = false
+    // The tool_call handler is registered last on purpose: tests (and any host that keeps only one handler) look it up as the last one.
+    pi.on("session_stop", lifecycle.onStop)
+    pi.on("before_agent_start", lifecycle.onBeforeAgentStart)
+    pi.on("session_clear", lifecycle.onClear)
+    // A subagent's plain final message is sent back through a hidden follow-up turn (omp gives it no `yield` by default).
+    pi.on("turn_end", (event: any, ctx: any) =>
+      lifecycle.onTurnEnd(event, ctx, typeof pi.sendMessage === "function" ? (content) => pi.sendMessage({ customType: HANDBACK_TYPE, content, display: false, attribution: "agent" }, { deliverAs: "followUp", triggerTurn: true }) : undefined),
+    )
+    pi.on("tool_result", lifecycle.onToolResult)
     pi.on("tool_call", async (event: { toolName: string; input: any }, ctx: any) => {
-      if (event?.toolName !== "bash") return undefined
+      const toolName = event?.toolName
+      if (toolName === "yield") return await lifecycle.onYield(event, ctx)
+      if (gatedKinds(toolName).length === 0) return undefined
       if (off) {
         if (noticeGiven) return undefined
         noticeGiven = true
@@ -27,20 +60,38 @@ export function makeExtension(deps: { run?: (o: BridgeOptions) => ReturnType<typ
         // Subagents have no UI, so the notice also goes to the model's context, once.
         return { additionalContext: OFF_NOTICE }
       }
+      const isBash = toolName === "bash"
+      const noun = isBash ? "command" : "tool call"
       // The bash tool's argument is a string `command` (omp://tools/bash.md). Anything else cannot be
       // judged, so it is refused rather than passed through unchecked.
       const command = event.input?.command
-      if (typeof command !== "string" || !command.trim()) {
+      if (isBash && (typeof command !== "string" || !command.trim())) {
         return { block: true, reason: "[claude-hook-bridge] this bash call has no string `command` argument, so the git-safety hooks cannot check it. Retry with the command as a non-empty string." }
       }
       try {
         // bash has no cwd argument (a leading `cd` is read by the scripts); the session cwd is the base.
         const cwd = ctx?.cwd
         if (typeof cwd !== "string" || !cwd) {
-          return { block: true, reason: "[claude-hook-bridge] the session working directory is empty or not a string, so the git-safety hooks cannot judge this command. Fix the session directory and retry." }
+          return { block: true, reason: `[claude-hook-bridge] the session working directory is empty or not a string, so the git-safety hooks cannot judge this ${noun}. Fix the session directory and retry.` }
         }
         const sessionId = String(ctx?.sessionManager?.getSessionId?.() ?? "omp-session")
-        const result = await run({ command, cwd, sessionId, agent: ctx?.agent })
+        let result: BridgeResult
+        if (isBash) {
+          result = await run({ command, cwd, sessionId, agent: ctx?.agent, ...(deps.scriptEnv ? { env: deps.scriptEnv } : {}), ...(deps.claudeDir ? { claudeDir: deps.claudeDir } : {}) })
+          // `apply_patch` as a shell command edits files with no tool_call of its own: judge the patched paths too.
+          const shellPatch = result.block ? undefined : planShellPatch(command, { cwd, home: (deps.scriptEnv ?? process.env).HOME, sessionId, agent: ctx?.agent })
+          if (shellPatch?.kind === "block") return { block: true, reason: shellPatch.reason }
+          if (shellPatch?.kind === "run") {
+            const more = await runTool({ steps: shellPatch.steps, cwd, env: deps.scriptEnv, claudeDir: deps.claudeDir, noun: "tool call" })
+            result = { ...more, warnings: [...result.warnings, ...more.warnings], notices: [...result.notices, ...more.notices], additionalContext: [result.additionalContext, more.additionalContext].filter(Boolean).join("\n") || undefined }
+          }
+        } else {
+          const env = deps.scriptEnv ?? process.env
+          const plan = planToolCall({ toolName, input: event.input, cwd, home: env.HOME, sessionId, agent: ctx?.agent })
+          if (plan.kind === "skip") return undefined
+          if (plan.kind === "block") return { block: true, reason: plan.reason }
+          result = await runTool({ steps: plan.steps, cwd, env: deps.scriptEnv, claudeDir: deps.claudeDir, noun: "tool call" })
+        }
         for (const w of result.warnings) tell(ctx, `claude-hook-bridge warning: ${w}`, "warning")
         for (const n of result.notices) tell(ctx, n, "info")
         if (result.block) return { block: true, reason: result.reason }
@@ -49,17 +100,11 @@ export function makeExtension(deps: { run?: (o: BridgeOptions) => ReturnType<typ
       } catch (error) {
         return {
           block: true,
-          reason: `[claude-hook-bridge] the bridge failed (${error instanceof Error ? error.message : String(error)}), so this command was not checked and is blocked. The user can restart omp with ${OFF_ENV}=off to disable the bridge.`,
+          reason: `[claude-hook-bridge] the bridge failed (${error instanceof Error ? error.message : String(error)}), so this ${noun} was not checked and is blocked. The user can restart omp with ${OFF_ENV}=off to disable the bridge.`,
         }
       }
     })
   }
-}
-
-function tell(ctx: any, message: string, level: string) {
-  try {
-    if (ctx?.hasUI && ctx.ui?.notify) ctx.ui.notify(message, level)
-  } catch {}
 }
 
 export default makeExtension()

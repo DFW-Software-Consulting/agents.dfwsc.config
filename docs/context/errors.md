@@ -2,6 +2,14 @@
 
 Newest first. Before proposing a fix, search here for the failure's signature; an entry whose Status is not fixed, or with a `Tried and failed` line, changes the theory before another attempt. Entry fields: Signature (optional, the stable searchable part of the message or symptom), Cause, Fix, Tried and failed (optional, what was attempted that did not work and why), Guard (optional, the test, check or hook that now prevents a repeat), Status (optional: open, fixed or worked around; none means fixed), Date.
 
+## checkback add --at HH:MM already passed was due at the wrong hour under GNU date (bin/checkback)
+- Signature: `checkback add --at 09:15` after 09:15 printed `due=2026-11-25T08:15:00Z` (zone UTC) instead of tomorrow 09:15; suite cases "add --at earlier than now: tomorrow", "exactly now counts as passed: tomorrow" and the local-zone "already passed" case failed under GNU coreutils date and passed under uutils date.
+- Cause: the code ran `date -d "$day $at:00 + 1 day"`. GNU date reads a signed number after a clock time as a UTC offset, so `+ 1` shifted the time by an hour instead of adding a day; uutils date accepts the relative item, which hid it.
+- Fix: resolve in two steps: tomorrow's calendar date in UTC (`date -u -d "$day + 1 day" +%Y-%m-%d`), then `date -d "$tomorrow $at:00"`. Never put a signed relative item after a clock time (`"$day 12:00 + 1 day"` returns the wrong day in Pacific/Auckland, Pacific/Kiritimati and Etc/GMT+12), and never add the day in local time (GNU date rejects `"$day + 1 day"` when 00:00 does not exist that day: Africa/Cairo 2026-04-24, America/Havana 2026-03-08). When tomorrow's date resolves but the clock time does not (a clock change skips it, e.g. America/Chicago 02:30 on 2026-03-08), the error names the time and date. uutils date moves such a time one hour later instead of rejecting it; that is left as is. Checked with GNU 9.7 and uutils 0.10.
+- Guard: `local-hooks/tests/run-checkback-tests.sh` runs the three cases above plus an east-of-UTC case, the two daylight-saving cases, a Cairo transition-day case, an Auckland case and a skipped-time case (Chicago 02:30; the test probes `date` once to expect either the rejection message with nothing written, or 03:30 local); run it under GNU date as well as on a host with uutils date.
+- Status: fixed
+- Date: 2026-12-13
+
 ## Explicit grep path is not protected by read-tool secret denies (OpenCode)
 - Signature: `LIMITATION-PROBE build: reviewer grep on explicit .env path returned the secret line: true`.
 - Cause: the existing secret policy denies `read` and shell reads, but the runtime's explicit-path `grep` does not consult the `read` action.
@@ -9,12 +17,34 @@ Newest first. Before proposing a fix, search here for the failure's signature; a
 - Guard: `ai-code-agents/opencode/test/workflow-integration.test.mjs` reports the limitation separately from passing reviewer routing and write-denial assertions.
 - Date: 2026-12-10
 
+## `run-handback-tests.sh` and `run-reply-cap-tests.sh` failed on a machine without the developer's scratch directory
+- Signature: `FAIL - ... without shared file`, `bash: /enforce-response-cap.sh: No such file or directory` (9 and 19 failures, only off the developer machine).
+- Cause: both suites defaulted `SCRATCH` to a session scratchpad folder that exists only on one machine; `mkdir -p` failed silently and `TMPDIR` pointed at a missing folder, so every `mktemp -d` printed nothing.
+- Fix: the default is `$HOME/scratchpad` (inside the suite's own temporary HOME, removed on exit); `SCRATCH` still overrides.
+- Guard: run the suite as a non-root user with an empty HOME (what `tests/ci/run-suite.sh` does).
+- Date: 2026-12-13
+
+## Two suites failed on a clean machine; a python test file ran zero tests (run-cmd-dirs-tests.sh, run-repo-hygiene-tests.sh, tests/opencode_wiring_test.py)
+- Signature: `FAIL - checks-gate: repository lookup exception: [...]` in `run-cmd-dirs-tests.sh`; `table rows with a wrong column count` for `docs/context/hooks-overview.md:12` in `run-repo-hygiene-tests.sh`; `python3 tests/opencode_wiring_test.py` prints nothing and exits 0.
+- Cause: (1) the case passed `/home/u`, a directory that does not exist, so `pr_repo_flag()` in `_checks-gate-check.py` returned at its `os.path.isdir` guard and the forced `ghr.resolve` error was never reached. (2) Three unescaped `|` inside table cells (`go test|build`, `dbt run|build|test`). (3) The wiring file has no `unittest.main()`, so running it as a script runs no test.
+- Fix: the case uses a real temporary directory (assertion unchanged; with the error left uncaught in `analyze()` the case now crashes, so it has teeth); the pipes are escaped as `\|`; run python tests with `python3 -m unittest -v <file>` (4 tests). `tests/ci/run-suite.sh` fails a node or python suite that ran zero tests. No hook changed.
+- Guard: `tests/run-ci-scripts-tests.sh` (zero-test python and node cases); CI runs every discovered suite.
+- Date: 2026-12-13
+
 ## Main worktree removed: every hook link dangles, gates silently off or Bash denied (live worktree)
 - Signature: `~/.claude/{agents,commands,hooks,local-hooks,skills}` and `~/.claude-personal/{agents,commands,skills}` point at a missing path; hooks exit 127 (`bash <missing file>`), or exit 2 for the one registered as `python3 <missing file>`, and every Bash call is denied.
 - Cause: a cleanup removed the long-lived main worktree. Exit 127 is a non-blocking error, so each `bash` gate stopped enforcing without any message; exit 2 blocks.
 - Fix: recreate the worktree at the same path as a detached HEAD at `origin/main` (the primary checkout holds `main`), lock it, restore the `synced` skills folder and the helper link. No relinking is needed. Steps in hooks-shipping.md.
 - Guard: the worktree is locked, so a plain `git worktree remove` refuses it. Cleanups must skip it and never unlock it.
 - Date: 2026-12-10
+
+## omp hand-back check never ran, then rejected good reports (claude-hook-bridge, handback-gate)
+- Signature: `handback-gate.sh: Handback sent back (attempt 1 of 2). Your report has no 'Acceptance check' section` for a report that has one; or no `handback-gate.sh` line at all in a subagent run.
+- Cause: (1) with omp's default `task.structured: false` a subagent has no `yield` and ends with a plain message, so the `yield` hook was never reached. (2) omp 19.6.0 with Anthropic sends `yield` `data` as a JSON-encoded string; its newlines are escapes on one line, so the script's line-anchored section check found nothing.
+- Fix: `turn_end` of a subagent sends its finished final message to the script and a refusal goes back as a hidden follow-up message with `triggerTurn` (the executor waits for it); a string `data` that parses to an object or array is unwrapped first (`events.ts`).
+- Tried and failed: `task.structured: true` in a `--config` overlay, and `structured: true` in the agent file, did not give the subagent a `yield`; only a task item with `outputSchema` did.
+- Guard: `node --test ai-code-agents/omp/test/claude-hook-bridge-events.test.mjs` (the turn_end and JSON-string tests failed on 3f001cb).
+- Date: 2026-12-13
 
 ## Pull request merged before its fix commit; looked like head sync lag (gh, GitHub)
 - Signature: a review-fix commit pushed to a PR branch does not appear in the PR head, and waiting does not help.

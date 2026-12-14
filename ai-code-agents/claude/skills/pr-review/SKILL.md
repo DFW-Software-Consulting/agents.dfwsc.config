@@ -21,6 +21,8 @@ Trigger: `--local [base-ref]` (base defaults to `origin/main`), or another skill
 - **HARD RULE:** never post, edit or amend anything on GitHub in local mode: no `gh pr comment`, no `gh api` writes, even if a PR already exists for the branch. Skip the PR-comment section below entirely, and skip `gh auth status`.
 - **Output:** return the report to the caller as the final response. Do not write `pr_review_*.md` unless the caller asks for a file.
 - Never commit, push, or modify the working tree.
+- **Reviewed commit:** when the reviewed range ends at HEAD, the report ends with the reviewed-head marker from Report format (blank line, then the marker line, last in the report), set to `git rev-parse HEAD`. A review of uncommitted changes has none.
+- **Recording:** a passing review only counts for the push gate once the caller records it after the final commit: save the report to a file outside the repository and run `~/.claude/local-hooks/record-review.sh --dir <worktree> --report <file> --reviewer <name>`. The script refuses a dirty tree and a marker for another commit. The reviewer never runs it.
 
 ## Inputs and authorization
 
@@ -137,7 +139,7 @@ gh pr comment <PR_NUMBER> -R <OWNER/REPO> --body-file ./pr_review_<PR_NUMBER>.md
 - Unavailable head: if `headRefOid` cannot be fetched or is not 40 lowercase hex characters, omit the marker and its blank line, never a placeholder or a partial value, and say so in the final response.
 - Reader result: a comment with no marker, a malformed marker, or a marker that differs from the current head means "not reviewed at this head".
 - Re-review: the amended body is built fresh from the new file and carries the marker for the head reviewed in that amendment, replacing the old one, so the body ends with exactly one marker line. The skill never adds a second.
-- Local mode posts no comment, so it never gets a marker.
+- Local mode posts no comment, so there is no comment marker to read or amend; its report carries its own marker (see Local mode).
 
 Verify either way using `gh pr view` comments or, if necessary, `gh api`. For a new post, reliably identify it by comparing pre-post IDs and confirming author, body, and creation time. For an amend, confirm the same comment ID now carries the new body (an updated `updatedAt`/edited body on that id, not a new id in the list).
 

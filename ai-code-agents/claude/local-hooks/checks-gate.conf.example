@@ -3,3 +3,7 @@
 MODE=warn
 # From this local date on the mode is deny regardless of MODE.
 # DENY_AFTER=2026-12-01
+# REVIEW_MODE: off (default when the line is absent), warn or deny. When on, a push or PR create
+# also needs a recorded, passing code review of HEAD (record-review.sh), even in a repo with no
+# checks. Independent of MODE and DENY_AFTER; an unrecognised value acts as warn.
+# REVIEW_MODE=off

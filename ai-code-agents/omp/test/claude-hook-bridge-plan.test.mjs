@@ -29,7 +29,7 @@ test("gatedKinds maps omp tool names to the gate kinds", () => {
   assert.deepEqual(k("mcp__supabase__apply_migration"), ["mcp-sql"])
   assert.deepEqual(k("mcp__gmail_send_email"), ["mcp-mail"])
   assert.deepEqual(k("mcp__gmail_create_draft"), ["mcp-mail"])
-  for (const t of ["grep", "glob", "eval", "todo", "mcp__supabase_list_tables", "mcp__gmail_search_threads", "", undefined]) assert.deepEqual(k(t), [], String(t))
+  for (const t of ["grep", "glob", "todo", "mcp__supabase_list_tables", "mcp__gmail_search_threads", "", undefined]) assert.deepEqual(k(t), [], String(t))
 })
 
 test("manifest: scripts per kind, in the bridge's order", () => {

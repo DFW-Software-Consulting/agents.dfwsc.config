@@ -19,6 +19,19 @@ const FILE_TOOLS = new Set(["write", "edit", "ast_edit", "apply_patch"])
 // with a hash, so a long name is searched for the tool words instead of matched at its end.
 const SQL_NAME = /^mcp__(?:(.+?)_{1,2})?(execute_sql|apply_migration)$/
 const SQL_CAPPED = /(execute_sql|apply_migration)/
+// Tools that run arbitrary commands, or push and open PRs, from omp's own code: no tool_call path reaches the
+// bash hooks for them (git-guard, commit-gate, checks-gate, pr-gate, merge-gate, public-text gate), so they are
+// refused and the work goes through bash. `eval` (Python/JS cells), `debug` (launches any program) and `ssh`.
+const SHELL_TOOLS = new Set(["eval", "debug", "ssh"])
+// vibe mode (vibe.ts) starts and steers separate worker sessions. Whether a worker loads this extension could not be
+// confirmed, so spawning or messaging one is refused; vibe_wait, vibe_kill and vibe_list start nothing.
+const WORKER_TOOLS = new Set(["vibe_spawn", "vibe_send"])
+// github and gitlab: only these read operations pass (names from omp 19.6.0, tools/gh.ts and tools/gl.ts). Any
+// other operation, including one a later omp adds, is refused.
+const READ_OPS: Record<string, Set<string>> = {
+  github: new Set(["repo_view", "file_read", "search_issues", "search_prs", "search_code", "search_commits", "search_repos", "run_watch"]),
+  gitlab: new Set(["repo_view", "file_read", "issue_view", "mr_discussions", "search_mrs", "search_issues", "search_code", "search_commits", "search_projects", "pipeline_list", "pipeline_view", "pipeline_watch", "job_log"]),
+}
 const MAIL_WORDS = /send|reply|forward|draft/i
 
 // The synthetic Claude name the SQL script matches (`mcp__*__execute_sql`), or undefined.
@@ -38,6 +51,7 @@ export function gatedKinds(toolName: unknown): GateKind[] {
   // The lsp tool writes files for rename, rename_file and code actions applied (lsp/tool.ts); planLsp tells which.
   if (toolName === "lsp") return ["file-write"]
   if (toolName === "task") return ["task"]
+  if (SHELL_TOOLS.has(toolName) || WORKER_TOOLS.has(toolName) || Object.hasOwn(READ_OPS, toolName)) return ["blocked"]
   if (!toolName.startsWith("mcp__")) return []
   const kinds: GateKind[] = []
   if (sqlToolName(toolName)) kinds.push("mcp-sql")
@@ -341,6 +355,20 @@ function planTask(a: PlanArgs): { block: string } | { payloads: Record<string, u
   return { payloads }
 }
 
+// eval, debug, ssh and the write operations of github and gitlab: a reason, or undefined for a call that may pass.
+function planBlocked(a: PlanArgs): string | undefined {
+  if (SHELL_TOOLS.has(a.toolName)) {
+    return `[claude-hook-bridge] the ${a.toolName} tool can run arbitrary commands that the Claude git-safety hooks cannot check, so it is blocked for every agent. Run the command with the bash tool, where the hooks run.`
+  }
+  if (WORKER_TOOLS.has(a.toolName)) {
+    return `[claude-hook-bridge] the ${a.toolName} tool starts or steers a separate worker session that the Claude git-safety hooks may not cover, so it is blocked for every agent. Do the work with the task tool or the bash tool, where the hooks run.`
+  }
+  const op = isRecord(a.input) ? a.input.op : undefined
+  if (typeof op === "string" && READ_OPS[a.toolName]?.has(op)) return undefined
+  const shown = typeof op === "string" && op.length <= 40 ? ` operation \`${op}\`` : " call (no readable `op`)"
+  return `[claude-hook-bridge] this ${a.toolName}${shown} is not a known read operation. Push, create, update, checkout and every other write go through git and gh with the bash tool, where git-guard, commit-gate, checks-gate, pr-gate, merge-gate and the public-text gate run. Read operations (${[...READ_OPS[a.toolName]].join(", ")}) stay available.`
+}
+
 // The scripts for these kinds, in chain order, each with its payloads.
 function stepsFor(byKind: Map<GateKind, Record<string, unknown>[]>): ChainStep[] {
   const steps: ChainStep[] = []
@@ -356,7 +384,10 @@ export function planToolCall(a: PlanArgs): ToolPlan {
   if (kinds.length === 0) return { kind: "skip" }
   const byKind = new Map<GateKind, Record<string, unknown>[]>()
   for (const kind of kinds) {
-    if (kind === "file-write") {
+    if (kind === "blocked") {
+      const why = planBlocked(a)
+      if (why) return { kind: "block", reason: why }
+    } else if (kind === "file-write") {
       const p = planFiles(a)
       if ("block" in p) return blockPlan(a.toolName, p.block)
       if ("payloads" in p) byKind.set(kind, p.payloads)

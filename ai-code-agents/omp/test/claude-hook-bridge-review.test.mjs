@@ -153,10 +153,11 @@ test("lsp: read-only actions and previews run no script", async () => {
   assert.equal(t.calls.length, before)
 })
 
-// --- 3c. github and gitlab have no merge operation: nothing to block ---
-test("github and gitlab calls are not gated (their schemas have no merge operation)", async () => {
+// --- 3c. github and gitlab have no merge operation, but their write operations skip the bash gates: blocked ---
+test("github and gitlab write operations are blocked without a script run; reads pass", async () => {
   const t = setup({}, { cwd: primary })
-  for (const [tool, input] of [["github", { op: "pr_update", pr: "1", state: "closed" }], ["gitlab", { op: "mr_update", mr: "1", squash: true }]]) assert.equal(await t.call(tool, input), undefined)
+  for (const [tool, input] of [["github", { op: "pr_update", pr: "1", state: "closed" }], ["gitlab", { op: "mr_update", mr: "1", squash: true }]]) assert.equal((await t.call(tool, input))?.block, true)
+  for (const [tool, input] of [["github", { op: "search_prs", query: "x" }], ["gitlab", { op: "pipeline_view", pipeline: "1" }]]) assert.equal(await t.call(tool, input), undefined)
   assert.equal(t.calls.length, 0)
 })
 

@@ -591,11 +591,14 @@ PROTECTED = ("merge-gate.sh", "_merge-gate-check.py", "_gate-common.sh", "_cmd_d
 _PROT = "|".join(re.escape(n) for n in PROTECTED)
 GATEFILE = r"[^\s'\"]*\.claude[^/\s'\"]*/local-hooks/(?:" + _PROT + ")"
 IGN = re.I
-# The live omp gate files: ~/.omp/agent/extensions links to the primary checkout's omp/extensions, and its
-# claude-hook-bridge/ and delegate-gate/ folders hold the bridge and the omp delegate gate. Folders, not a file
-# list, so a file added later is covered. Matches the link, either folder, or anything below them.
+# The live omp gate files: ~/.omp/agent/extensions links to the primary checkout's omp/extensions, and omp loads
+# every extension from that tree (claude-hook-bridge/ and delegate-gate/ are the bridge and the omp delegate gate,
+# but a new folder next to them would be loaded the same way). So the whole tree is protected: the link, every folder
+# and file below it, and a code file straight under it. Only a plain doc file straight under it (OMP_DOC_EXT) is left
+# alone. OMP_DIRS names the known folders; it is used only to expand globs that match nothing on disk.
 OMP_DIRS = ("claude-hook-bridge", "delegate-gate")
-OMPPATH = (r"[^\s'\"]*\.omp/agent/extensions(?:/(?:" + "|".join(OMP_DIRS) + r")(?=[/\s'\")]|$)[^\s'\"]*|/?(?=[\s'\")]|$))")
+OMP_DOC_EXT = (".md", ".txt")
+OMPPATH = (r"[^\s'\"]*\.omp/agent/extensions(?:/(?![^/\s'\"]*\.(?:md|txt)(?=[\s'\")]|$))[^\s'\"]*|(?=[\s'\")]|$))")
 
 
 def write_forms(P):
@@ -617,8 +620,8 @@ FORMS_OFF, FORMS_GATE = write_forms(OFFFILE), write_forms(GATEFILE)
 # copying out of the folder with -t was denied).
 FORMS_OMP = [f for k, f in enumerate(write_forms(OMPPATH)) if k != 5]
 FORM_OMP_COPY = write_forms(OMPPATH)[5]  # the cp/ln/install/rsync form, for wrapped copies only (see tripwire_bash)
+OMP_WRITEISH = re.compile(r">|\b(?:tee|touch|sed|perl|awk|cp|ln|install|rsync|mv|rm|truncate|dd)\b")
 COPY_VERBS = ("cp", "ln", "install", "rsync")
-OMP_FILE = re.compile(r"/\.omp/agent/extensions(?:/(?:" + "|".join(OMP_DIRS) + r")(?:/.*)?)?/?$")
 PROJECTS_CD = re.compile(r"\b(?:cd|pushd)\s+[\"']?\S*\.claude[^/\s'\"]*/projects\b", IGN)
 ASSIGN_PATH = re.compile(r"\b(\w+)=[\"']?([^\s;&|\"']*(?:" + PATH + r"|" + OFFFILE + r"|" + GATEFILE + r"|" + OMPPATH + r"))", IGN)
 TRANSCRIPT_FILE = re.compile(r"/\.claude[^/]*/projects/.+\.jsonl$", IGN)
@@ -628,6 +631,22 @@ TRIPWIRE_WHY = ("this writes to a Claude Code transcript file (*.jsonl under a p
                 "The merge approval is read from the transcript, so the gate never lets a tool call edit one.")
 SWITCH_WHY = ("this changes the merge gate's off-file or its own script. The gate is switched off by the person "
               "(with ! at the prompt, or by hand), never by a tool call.")
+
+
+def _omp_tree(path, home):
+    """True when `path` (any spelling) is the live omp extensions tree or lies in it, by the ~/.omp link or by the real
+    folder behind it. Either the path as written or what it resolves to counts, so a symlink alias is caught."""
+    ext = os.path.join(home, ".omp", "agent", "extensions")
+    bases = {ext, os.path.realpath(ext)}
+    for cand in {os.path.normpath(path), os.path.realpath(path)}:
+        for base in bases:
+            if cand == base:
+                return True
+            if cand.startswith(base + os.sep):
+                rel = cand[len(base) + 1:].split(os.sep)
+                if len(rel) > 1 or not rel[0].lower().endswith(OMP_DOC_EXT):
+                    return True
+    return False
 
 
 def omp_why(path):
@@ -654,16 +673,9 @@ def tripwire_file(path, cwd=""):
             return ("transcript-write", TRIPWIRE_WHY)
         if os.path.basename(cand) == "merge-gate.off" or GATE_FILE.search(cand):
             return ("gate-switch", SWITCH_WHY)
-        if OMP_FILE.search(cand):
-            return ("omp-gate-files", omp_why(cand))
     real = cands[1]
-    ext = os.path.join(home, ".omp", "agent", "extensions")
-    if real == os.path.realpath(ext):  # the real folder behind the link (the folders below it, as by the ~/.omp path)
+    if _omp_tree(p, home):
         return ("omp-gate-files", omp_why(real))
-    for d in OMP_DIRS:
-        target = os.path.realpath(os.path.join(ext, d))
-        if real == target or real.startswith(target + os.sep):
-            return ("omp-gate-files", omp_why(real))
     for base in (".claude", ".claude-personal"):
         for n in GATE_NAMES:
             if os.path.realpath(os.path.join(home, base, "local-hooks", n)) == real:
@@ -692,6 +704,7 @@ def _omp_home(word, home):
 def _omp_path_hit(word, cwd, home, destroy):
     """The normalised path when `word` is, or lies under, an omp gate folder (or, with `destroy`, a parent of them)."""
     import fnmatch
+    import glob
     ext = os.path.join(home, ".omp", "agent", "extensions")
     dirs = [os.path.join(ext, d) for d in OMP_DIRS]
     parents = [os.path.join(home, ".omp"), os.path.join(home, ".omp", "agent")] if destroy else []
@@ -703,7 +716,9 @@ def _omp_path_hit(word, cwd, home, destroy):
         if any(c in p for c in "*?["):
             if any(fnmatch.fnmatchcase(t, p) for t in [ext] + dirs + parents):
                 return p
-        elif p == ext or p in parents or any(p == d or p.startswith(d + "/") for d in dirs):
+            if any(_omp_tree(m, home) for m in glob.glob(p)):  # what the glob matches on disk, new folders included
+                return p
+        elif p in parents or _omp_tree(p, home):  # resolved like the file tools do (symlink aliases, the real path)
             return p
     return None
 
@@ -714,6 +729,7 @@ def omp_bash(cmd, cwd=""):
     cd/pushd), and the destination is picked by verb."""
     home = os.environ.get("GATE_HOME") or os.path.expanduser("~")
     cur = cwd or "/"
+    cmd = cmd.replace(">|", ">")  # the noclobber override is a redirect; the segment split below would cut it at the |
     for seg in re.split(r"[;&|\n]+", cmd):
         seg = seg.strip().lstrip("({ ")
         try:
@@ -803,8 +819,10 @@ def omp_bash(cmd, cwd=""):
 
 def tripwire_bash(cmd, cwd=""):
     low = cmd.lower()
-    if not any(k in low for k in (".jsonl", "merge-gate.off", "local-hooks", ".omp") + tuple(n.lower() for n in PROTECTED)) and ".omp" not in (cwd or "").lower():
-        return None
+    if (not any(k in low for k in (".jsonl", "merge-gate.off", "local-hooks", ".omp") + tuple(n.lower() for n in PROTECTED))
+            and ".omp" not in (cwd or "").lower() and not OMP_WRITEISH.search(cmd)):
+        return None  # a write can reach the omp tree by a symlink or the real path without naming ~/.omp, so any write-ish command goes on
+    cmd = cmd.replace(">|", ">")  # >| is a redirect too (the segment split would cut it at the |)
     for var, val in ASSIGN_PATH.findall(cmd):  # F=<path>; ... "$F": judged with the path in place
         cmd = re.sub(r"\$\{%s\}|\$%s\b" % (re.escape(var), re.escape(var)), lambda _m, v=val: v, cmd)
     for seg in re.split(r"[;&|\n]+", cmd):

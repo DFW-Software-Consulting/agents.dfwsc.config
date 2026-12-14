@@ -29,8 +29,8 @@
 # jsonl, gh, a shell or script word.
 # A guard against honest mistakes and casual self-approval, not a barrier: see
 # docs/context/hooks-overview.md for what it cannot see.
-# Writes to the live omp gate files (any file under ~/.omp/agent/extensions/claude-hook-bridge
-# and delegate-gate, the two folders and the extensions link) are denied with their own
+# Writes to the live omp gate files (anything in the ~/.omp/agent/extensions tree, new folders included,
+# and the extensions link) are denied with their own
 # message: the edit belongs in a worktree and goes live by merge and pull.
 # The gate cannot be switched off by a tool call: writes to merge-gate.off and to
 # this script and its checker under ~/.claude*/local-hooks are denied. Escape hatch: CLAUDE_MERGE_GATE=off, or touch
@@ -70,14 +70,16 @@ case "$tool" in
   Bash) command_str="$(jq -r '.tool_input.command // empty' <<<"$payload" 2>/dev/null)"
         [ -n "$command_str" ] || exit 0
         # Shell-side early exit: none of these words, nothing to judge, no python started.
-        printf '%s' "$command_str" | grep -qiE 'merge|enqueue|alias|graphql|jsonl|local-hooks|\.omp|_gate-common|_cmd_dirs|_git-cmd-scan|_bash-write-check|\bgh\b|\b(bash|sh|zsh|dash|ksh|source|eval)\b|\.(sh|bash|zsh|py|mjs|js|rb|pl)\b|\./|(^|[;&|])[[:space:]]*\.[[:space:]]' \
+        printf '%s' "$command_str" | grep -qiE 'merge|enqueue|alias|graphql|jsonl|local-hooks|\.omp|_gate-common|_cmd_dirs|_git-cmd-scan|_bash-write-check|\bgh\b|\b(bash|sh|zsh|dash|ksh|source|eval)\b|\.(sh|bash|zsh|py|mjs|js|rb|pl)\b|\./|(^|[;&|])[[:space:]]*\.[[:space:]]|>|\b(tee|touch|sed|perl|awk|cp|ln|install|rsync|mv|rm|truncate|dd)\b' \
           || jq -r '.cwd // empty' <<<"$payload" 2>/dev/null | grep -qiE '\.omp|omp/extensions' || exit 0  # cwd inside the omp gate files
         file_path="" ;;
   Edit|Write|NotebookEdit)
         command_str=""
         file_path="$(jq -r '.tool_input.file_path // .tool_input.notebook_path // empty' <<<"$payload" 2>/dev/null)"
         [ -n "$file_path" ] || exit 0
-        printf '%s' "$file_path" | grep -qiE 'jsonl|merge-gate|local-hooks|\.omp|omp/extensions' \
+        fp_all="$file_path
+$(realpath -m -- "$file_path" 2>/dev/null)"  # the path as written and where it resolves (a symlink alias)
+        printf '%s' "$fp_all" | grep -qiE 'jsonl|merge-gate|local-hooks|\.omp|omp/extensions' \
           || jq -r '.cwd // empty' <<<"$payload" 2>/dev/null | grep -qiE '\.omp|omp/extensions' || exit 0 ;;  # a relative path resolves against cwd
   *) exit 0 ;;
 esac

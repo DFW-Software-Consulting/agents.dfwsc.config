@@ -17,28 +17,26 @@ const NOW = Date.UTC(2026, 11, 12, 12, 0, 0)
 const HOUR = 3600 * 1000
 const OFF = "/home/someone/.omp/agent/delegate-gate.off"
 const gate = (over) =>
-  decideGate({ tool: "bash", input: { command: "ls" }, agentKind: "main", offFile: { exists: false }, env: {}, now: NOW, ...over })
+  decideGate({ tool: "bash", input: { command: "echo hi > f" }, agentKind: "main", offFile: { exists: false }, env: {}, now: NOW, ...over })
 
 const ALLOWED = ["read", "glob", "grep", "task", "wait", "todo", "ask", "recall", "reflect", "retain", "context_notes", "new_context"]
 
-test("the main agent allow-list is exactly the coordination tools plus write and edit", () => {
-  assert.deepEqual([...MAIN_TOOLS].sort(), [...ALLOWED, "write", "edit"].sort())
+test("the main agent allow-list is exactly the coordination tools plus bash (read-only, see delegate-gate-bash.test.mjs), write and edit", () => {
+  assert.deepEqual([...MAIN_TOOLS].sort(), [...ALLOWED, "bash", "write", "edit"].sort())
 })
 
 test("main is allowed on each allow-listed tool", () => {
   for (const tool of ALLOWED) assert.equal(gate({ tool, input: tool === "read" ? { path: "src/a.ts" } : {} }).block, false, tool)
 })
 
-test("main is blocked on bash, including the shell bypass inputs", () => {
+test("main is blocked on bash commands that write, including the shell bypass inputs", () => {
   for (const command of [
-    "ls",
     "echo hi > /repo/a",
     'touch ~/.omp/agent/delegate-gate.of""f',
     'N=delegate-gate; touch ~/.omp/agent/$N.off',
     "touch ~/.omp/agent/delegate-gate.o*",
     "python3 -c \"open('/home/x/.omp/agent/delegate-gate.off','w')\"",
     "cp /tmp/x ~/.omp/agent/config.yml",
-    "git status",
   ]) {
     const r = gate({ tool: "bash", input: { command } })
     assert.equal(r.block, true, command)
@@ -206,15 +204,15 @@ test("wiring: tool_call blocks main, passes a subagent, honours the off file, an
   const { pi, handlers } = fakePi()
   makeExtension({ env: {}, offFile: off })(pi)
   const run = handlers.tool_call
-  const blocked = await run(call("bash", { command: "ls" }), agent("main"))
+  const blocked = await run(call("bash", { command: "echo hi > f" }), agent("main"))
   assert.equal(blocked.block, true)
   assert.match(blocked.reason, /delegate-gate/)
   assert.equal(await run(call("bash", { command: "ls" }), agent("sub")), undefined)
   assert.equal(await run(call("read", { path: "/x" }), agent("main")), undefined)
-  assert.equal((await run(call("bash", { command: "ls" }), {})).block, true)
-  assert.equal((await run(call("bash", { command: "ls" }), undefined)).block, true)
+  assert.equal((await run(call("bash", { command: "echo hi > f" }), {})).block, true)
+  assert.equal((await run(call("bash", { command: "echo hi > f" }), undefined)).block, true)
   writeFileSync(off, "")
-  assert.equal(await run(call("bash", { command: "ls" }), agent("main")), undefined)
+  assert.equal(await run(call("bash", { command: "echo hi > f" }), agent("main")), undefined)
   unlinkSync(off)
   const hostile = { get path() { throw new Error("bad getter") } }
   assert.equal((await run(call("write", hostile), agent("main"))).block, true)

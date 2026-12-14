@@ -19,6 +19,7 @@
 - Run the narrowest verification command that proves the change; broaden verification when the risk or blast radius is larger.
 - If a command needs network access, writes outside the workspace, or a privileged action, explain why and request approval.
 - Do not revert unrelated user changes in a dirty worktree.
+- Create git worktrees inside the project's own repo, at `<primary checkout>/worktrees/<slug>`, branched from the remote default branch. Never nest a worktree inside another worktree, and never create new ones in `~/worktrees`. `worktrees/` is ignored through the global git ignore, so do not add it to a repo's .gitignore. Leave existing worktrees where they are.
 
 ## Skills
 

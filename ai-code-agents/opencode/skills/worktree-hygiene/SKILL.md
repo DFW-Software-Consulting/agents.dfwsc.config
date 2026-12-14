@@ -108,8 +108,9 @@ wt-new.sh 123 --offline       # Skip git fetch
 
 **Configuration:**
 ```bash
-# Set default worktree location (per-repo)
-git config worktree.baseDir ~/worktrees
+# Default location is <primary checkout>/worktrees/<slug> (git-ignored globally; never nested).
+# Override per repo:
+git config worktree.baseDir /path/to/custom-base
 ```
 
 **Guarantees:**
@@ -225,7 +226,7 @@ wt-install.sh --symlink    # Create symlinks
 wt-new.sh 123
 
 # 2. Enter the worktree
-cd ../worktrees/issue-123  # or your custom location
+cd worktrees/issue-123  # from the primary checkout, or your custom location
 
 # 3. Verify it's clean (optional but recommended)
 wt-check.sh

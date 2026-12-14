@@ -19,6 +19,7 @@ NC='\033[0m' # No Color
 # Parse arguments
 OFFLINE=false
 WORKTREE_BASE=""
+DEFAULT_BASE=false
 POSITIONAL_ARGS=()
 
 while [[ $# -gt 0 ]]; do
@@ -42,7 +43,7 @@ while [[ $# -gt 0 ]]; do
             echo ""
             echo "Options:"
             echo "  --offline, -o           Skip git fetch"
-            echo "  --worktree-dir, -w DIR  Base directory for worktrees"
+            echo "  --worktree-dir, -w DIR  Base directory for worktrees (default: <repo>/worktrees)"
             echo "  --help, -h              Show this help"
             echo ""
             echo "Examples:"
@@ -116,7 +117,16 @@ if [[ -z "$WORKTREE_BASE" ]]; then
     # Check for configured location
     WORKTREE_BASE=$(git config --get worktree.baseDir 2>/dev/null || echo "")
     if [[ -z "$WORKTREE_BASE" ]]; then
-        WORKTREE_BASE="${REPO_ROOT}/../worktrees"
+        # Default: <primary checkout>/worktrees. The primary root comes from the git common dir, so
+        # running this from inside a linked worktree never nests worktrees/a/worktrees/b.
+        COMMON_DIR=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || echo "")
+        if [[ "$(basename "$COMMON_DIR")" == ".git" ]]; then
+            PRIMARY_ROOT="$(dirname "$COMMON_DIR")"
+        else
+            PRIMARY_ROOT="$REPO_ROOT"
+        fi
+        WORKTREE_BASE="${PRIMARY_ROOT}/worktrees"
+        DEFAULT_BASE=true
     fi
 fi
 WORKTREE_DIR="${WORKTREE_BASE}/${BRANCH_NAME##*/}"
@@ -180,6 +190,14 @@ echo ""
 mkdir -p "$(dirname "$WORKTREE_DIR")"
 
 git worktree add -b "${BRANCH_NAME}" "${WORKTREE_DIR}" "${REMOTE}/${BASE_BRANCH}"
+
+# The default location sits inside the repo, so worktrees/ must be git-ignored or it shows up as
+# untracked. Warn only; never edit the repo's .gitignore.
+if [[ "$DEFAULT_BASE" == true ]] && ! git -C "$PRIMARY_ROOT" check-ignore -q "$WORKTREE_DIR" 2>/dev/null; then
+    echo -e "${YELLOW}WARNING: worktrees/ is not git-ignored in ${PRIMARY_ROOT}${NC}"
+    echo "  Add 'worktrees/' to your global ignore file (git config core.excludesFile, default"
+    echo "  ~/.config/git/ignore) or to .git/info/exclude, or it will show as untracked."
+fi
 
 # Create metadata file with timestamp (ISO-8601 for portability)
 TIMESTAMP=$(date -Iseconds 2>/dev/null || date "+%Y-%m-%dT%H:%M:%S%z")

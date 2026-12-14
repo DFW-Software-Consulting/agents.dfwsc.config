@@ -85,7 +85,7 @@ deny_message() {  # $1 = repo root, $2 = what was blocked
   local root="$1" branch
   branch="$(git -C "$root" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null)"
   branch="${branch#origin/}"; [ -n "$branch" ] || branch=main
-  deny "Worktree gate: $2 is in the primary checkout of $root. All work in a git repo happens in a linked worktree; do not edit, commit, switch branches or stash in the primary checkout. Create one with: git fetch origin && git worktree add -b <branch> ~/worktrees/<repo>-<slug> origin/$branch, then work there. Escape hatch: touch ~/.claude/worktree-gate.off (expires after 12 hours) or launch with CLAUDE_WORKTREE_GATE=off."
+  deny "Worktree gate: $2 is in the primary checkout of $root. All work in a git repo happens in a linked worktree; do not edit, commit, switch branches or stash in the primary checkout. Create one with: git fetch origin && git worktree add -b <branch> $root/worktrees/<slug> origin/$branch (worktrees/ is git-ignored; check with git check-ignore worktrees), then work there. Escape hatch: touch ~/.claude/worktree-gate.off (expires after 12 hours) or launch with CLAUDE_WORKTREE_GATE=off."
 }
 
 tool_name="$(jq -r '.tool_name // empty' <<<"$payload")"

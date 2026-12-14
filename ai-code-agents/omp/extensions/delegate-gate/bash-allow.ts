@@ -14,7 +14,10 @@
 //    git show, git diff, gh pr diff, gh run view --log, a git log with a per-file listing, a gh pr/issue view
 //    without --json, gh repo view without --json) needs a final `| head -n N` with N at most 200, or a summary
 //    flag where the command has one. `gh ... --json` takes an allow-list of small fields and needs no head.
-//    `timeout` is optional: without it omp's own default applies.
+//    `timeout` is optional: without it omp's own default applies. Other allowed commands (ls, git status, git branch,
+//    git tag, gh list views, ...) have no limit, accepted. The head limits lines, not bytes.
+//
+// Nothing here writes a working file or history; git status and git diff may refresh git's own .git/index stat cache.
 //
 // Not covered, accepted: a repo config planted in the session's own folder (core.fsmonitor,
 // diff.external, a textconv driver) can still make git run a helper, as in Claude Code.
@@ -119,6 +122,7 @@ function scan(text: string): Seg[] | string {
     if (c === "!") return `"!" (history expansion or negation)`
     if (c === "*" || c === "?" || c === "[" || c === "]") return `${q(c)} (an unquoted glob; quote it)`
     if (c === "~" && !inWord) return `a leading "~" (home expansion)`
+    if (c === "~" && (text[i - 1] === "=" || text[i - 1] === ":")) return `a "~" right after an unquoted "${text[i - 1]}" (home expansion)` // HEAD~1 and a quoted '=~' stay allowed
     if (c === "#" && !inWord) return `"#" (comment)`
     word += c
     inWord = true

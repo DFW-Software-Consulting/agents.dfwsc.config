@@ -251,7 +251,8 @@ refused word or key:
   `gh run view --log|--log-failed` need `| head -n N` (N at most 200) at the end of the command, directly after them;
   `git diff` may use a summary flag instead (`--stat`, `--name-only`, `--name-status`, `--shortstat`,
   `--numstat`). `gh ... --json` takes only an allow-list of small fields per command (no `body`, `comments`, `reviews`,
-  `latestReviews`, `commits`, `files` or user lists; a refused field is named, and the text view with `| head -n N` reads
+  `latestReviews`, `commits`, `files` or the repo user lists `assignableUsers` and `mentionableUsers`; the short
+  `author`, `assignees` and `mergedBy` fields are allowed; a refused field is named, and the text view with `| head -n N` reads
   bodies and comments); piped JSON is one line, so head would not bound it, and `--json` with `--comments` is refused.
 - Second layer: the bridge runs `delegate-gate.sh` first in the main agent's bash chain (its write and test-run
   denial, shared with Claude Code). It is skipped for subagents and while the delegate gate is off, because it reads a
@@ -259,6 +260,15 @@ refused word or key:
 - Residual, accepted (same as in Claude Code): a repo config planted in the session's own folder (`core.fsmonitor`,
   `diff.external`, a textconv driver) can still make `git status` or `git diff` run a helper. `git -C` is refused for
   that reason, so a repo elsewhere cannot be pointed at.
+- Residual, accepted: these allowed commands have no output limit, and a large repo or directory can print a lot: `ls`,
+  `git status`, `git branch` and `git tag` list forms, `git remote`, `git worktree list`, `git stash list`, `git diff`
+  with a summary flag, `gh pr diff --name-only`, `gh pr list|status|checks`, `gh issue list`, `gh run list` and
+  `gh run view` without `--log`, `gh --json` with `statusCheckRollup` or `jobs`, and `git log -n N --format` with `%b` or
+  `%B` (the count bounds commits, not lines). They are not given a `head` requirement, which would break everyday
+  `git status` and `ls`.
+- Residual, accepted: the final `head -n N` limits lines, not bytes, so a file with very long lines can still print a
+  lot. `git status` and `git diff` may refresh git's own `.git/index` stat cache (and take its lock); no working file or
+  history changes. A `~` right after an unquoted `=` or `:` in a word is refused, like a leading `~`; `HEAD~1` stays allowed.
 - The off-file name check still runs first, with the gate on and off. With the gate off the main agent has its
   original, unrestricted `bash` back.
 

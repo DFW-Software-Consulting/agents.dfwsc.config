@@ -22,8 +22,10 @@ The imported rules were written for Claude Code. In omp:
   acceptance-criteria gates, and the advisory ones (end-of-turn reply cap and
   completion line, prompt reminders, context docs at session and subagent start,
   hand-back check on a subagent's final report, Brain schema hints). Not enforced
-  here: `eval` and other tools that can write, the per-call model gate and the
-  display condenser (`message-display-cap`). Follow those by hand.
+  here: tools such as `manage_skill` and `memory_edit` that can write, the per-call
+  model gate and the display condenser (`message-display-cap`). Follow those by hand.
+  `eval`, `debug`, `ssh` and the write operations of `github` and `gitlab` are
+  blocked; use `bash` with `git` and `gh`.
 - Skills are the same files Claude Code uses (`~/.omp/agent/skills`). Load one
   with `/skill:<name>` or by reading `skill://<name>`.
 - Slash commands come from the same folder as Claude Code's. Commands in a

@@ -280,7 +280,7 @@ for (const [tool, input] of unjudgeable) {
 test("an ungated tool passes and starts no script", async () => {
   let chains = 0
   const h = handler({ runTool: async () => (chains++, { block: true, reason: "must not run", notices: [], warnings: [] }), run: async () => (chains++, { block: true, reason: "must not run", notices: [], warnings: [] }) })
-  for (const toolName of ["grep", "glob", "todo", "ask", "wait", "eval", "github", "mcp__supabase_list_tables", "mcp__gmail_search_threads"]) {
+  for (const toolName of ["grep", "glob", "todo", "ask", "wait", "mcp__supabase_list_tables", "mcp__gmail_search_threads"]) {
     assert.equal(await h({ toolName, input: { x: 1 } }, ctxOf(primary)), undefined, toolName)
   }
   assert.equal(chains, 0)

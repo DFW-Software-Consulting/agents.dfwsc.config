@@ -12,93 +12,98 @@ disabledProviders:
   - huggingface
 models:
   noJudge: true
+# Model roles. The agent files name only these roles; the sub-* roles go to ChatGPT and the
+# claude-* roles to Claude (those agents are Claude-pinned). Providers are the ids
+# `omp models` lists after /login. The setup-local `tiny` role is not seeded: it names a
+# local model a new machine would not have.
+modelRoles:
+  default: anthropic/claude-sonnet-5-5
+  smol: anthropic/claude-haiku-5-5
+  slow: anthropic/claude-opus-5-5
+  sub-small: openai-codex/gpt-6-luna
+  sub-work: openai-codex/gpt-6.2-sol
+  claude-small: anthropic/claude-haiku-5-5
+  claude-work: anthropic/claude-sonnet-5-5
+  claude-deep: anthropic/claude-opus-5-5:high
+# Rate-limit fallback to the other subscription, keyed by exact provider/model. With
+# omp --offline the walk stays on the same provider.
+retry:
+  modelFallback: true
+  rateLimitWalksChain: true
+  usageAwareFallback: true
+  usageReservePolicy: auto
+  fallbackChains:
+    anthropic/claude-fable-5-2: [openai-codex/gpt-6.3-astra:high]
+    anthropic/claude-opus-5-5: [openai-codex/gpt-6.3-astra:high]
+    anthropic/claude-sonnet-5-5: [openai-codex/gpt-6.2-sol]
+    anthropic/claude-haiku-5-5: [openai-codex/gpt-6-luna]
+    openai-codex/gpt-6.3-astra: [anthropic/claude-opus-5-5:high]
+    openai-codex/gpt-6.2-sol: [anthropic/claude-sonnet-5-5]
+    openai-codex/gpt-6.1-terra: [anthropic/claude-sonnet-5-5]
+    openai-codex/gpt-6-luna: [anthropic/claude-haiku-5-5]
 # Named sets of model roles. Start omp with one via `omp --preset <name>`; with no
-# preset, none of this is used. See README.md, "Model presets".
+# preset, none of this is used. A preset replaces the whole role set, so each one repeats
+# the five tier roles. See README.md, "Model presets".
 modelPresets:
-  claude-fable-ds-workers:
-    defaultThinkingLevel: auto
-    modelRoles:
-      default: claude-bridge/claude-fable-5-2
-      plan: claude-bridge/claude-fable-5-2:xhigh
-      slow: claude-bridge/claude-fable-5-2:high
-      advisor: openai-codex/gpt-6.2-sol:xhigh
-      smol: deepseek/deepseek-flash:low
-      task: deepseek/deepseek-flash:high
-      judge: dayvault/H2O-Lightning-4B
-      memory: deepseek/deepseek-flash:low
-      tiny: deepseek/deepseek-flash:low
-      commit: deepseek/deepseek-flash:low
-      widget: deepseek/deepseek-flash:low
-      vision: dayvault/local-pool:high
-      image: dayvault-image/qwen-image-2.1
-      web: web/searxng
-      dictation: gpu-media-speech/istupakov/parakeet-tdt-0.6b-v3-onnx
-      speech: gpu-media-speech/speaches-ai/Kokoro-82M-v1.0-ONNX
-      uncensored: dayvault/local-pool:high
-
   claude-opus:
     defaultThinkingLevel: auto
     modelRoles:
-      default: claude-bridge/claude-opus-5-5
-      plan: claude-bridge/claude-opus-5-5:xhigh
-      slow: claude-bridge/claude-opus-5-5:high
+      default: anthropic/claude-opus-5-5
+      plan: anthropic/claude-opus-5-5:xhigh
+      slow: anthropic/claude-opus-5-5:high
       advisor: openai-codex/gpt-6.2-sol:xhigh
-      smol: claude-bridge/claude-sonnet-5-5:medium
-      task: claude-bridge/claude-sonnet-5-5:high
-      judge: dayvault/H2O-Lightning-4B
-      memory: claude-bridge/claude-haiku-5-5:low
-      tiny: claude-bridge/claude-haiku-5-5:low
-      commit: claude-bridge/claude-haiku-5-5:low
-      widget: claude-bridge/claude-haiku-5-5:low
-      vision: claude-bridge/claude-sonnet-5-5:high
-      image: dayvault-image/qwen-image-2.1
-      web: web/searxng
-      dictation: gpu-media-speech/istupakov/parakeet-tdt-0.6b-v3-onnx
-      speech: gpu-media-speech/speaches-ai/Kokoro-82M-v1.0-ONNX
-      uncensored: dayvault/local-pool:high
+      smol: anthropic/claude-sonnet-5-5:medium
+      task: anthropic/claude-sonnet-5-5:high
+      memory: anthropic/claude-haiku-5-5:low
+      tiny: anthropic/claude-haiku-5-5:low
+      commit: anthropic/claude-haiku-5-5:low
+      widget: anthropic/claude-haiku-5-5:low
+      vision: anthropic/claude-sonnet-5-5:high
+      sub-small: anthropic/claude-haiku-5-5
+      sub-work: anthropic/claude-sonnet-5-5
+      claude-small: anthropic/claude-haiku-5-5
+      claude-work: anthropic/claude-sonnet-5-5
+      claude-deep: anthropic/claude-opus-5-5:high
 
   claude-fable-max:
     defaultThinkingLevel: max
-    advisorEnabled: true
     modelRoles:
-      default: claude-bridge/claude-fable-5-2
-      plan: claude-bridge/claude-fable-5-2:max
-      slow: claude-bridge/claude-fable-5-2:max
+      default: anthropic/claude-fable-5-2
+      plan: anthropic/claude-fable-5-2:max
+      slow: anthropic/claude-fable-5-2:max
       advisor: openai-codex/gpt-6.2-sol:max
-      smol: claude-bridge/claude-sonnet-5-5:medium
-      task: claude-bridge/claude-sonnet-5-5:max
-      judge: dayvault/H2O-Lightning-4B
-      memory: claude-bridge/claude-haiku-5-5:low
-      tiny: claude-bridge/claude-haiku-5-5:low
-      commit: claude-bridge/claude-haiku-5-5:low
-      widget: claude-bridge/claude-haiku-5-5:low
-      vision: claude-bridge/claude-sonnet-5-5:max
-      image: dayvault-image/qwen-image-2.1
-      web: web/searxng
-      dictation: gpu-media-speech/istupakov/parakeet-tdt-0.6b-v3-onnx
-      speech: gpu-media-speech/speaches-ai/Kokoro-82M-v1.0-ONNX
-      uncensored: dayvault/local-pool:high
+      smol: anthropic/claude-sonnet-5-5:medium
+      task: anthropic/claude-sonnet-5-5:max
+      memory: anthropic/claude-haiku-5-5:low
+      tiny: anthropic/claude-haiku-5-5:low
+      commit: anthropic/claude-haiku-5-5:low
+      widget: anthropic/claude-haiku-5-5:low
+      vision: anthropic/claude-sonnet-5-5:max
+      sub-small: anthropic/claude-haiku-5-5
+      sub-work: anthropic/claude-sonnet-5-5
+      claude-small: anthropic/claude-haiku-5-5
+      claude-work: anthropic/claude-sonnet-5-5
+      claude-deep: anthropic/claude-opus-5-5:high
 
-  codex-astra-ds-workers:
+  claude-fable-codex-workers:
     defaultThinkingLevel: auto
     modelRoles:
-      default: openai-codex/gpt-6.3-astra
-      plan: openai-codex/gpt-6.3-astra:xhigh
-      slow: openai-codex/gpt-6.3-astra:high
-      advisor: claude-bridge/claude-opus-5-5:xhigh
-      smol: deepseek/deepseek-flash:low
-      task: deepseek/deepseek-flash:high
-      judge: dayvault/H2O-Lightning-4B
-      memory: deepseek/deepseek-flash:low
-      tiny: deepseek/deepseek-flash:low
-      commit: deepseek/deepseek-flash:low
-      widget: deepseek/deepseek-flash:low
-      vision: dayvault/local-pool:high
-      image: dayvault-image/qwen-image-2.1
-      web: web/searxng
-      dictation: gpu-media-speech/istupakov/parakeet-tdt-0.6b-v3-onnx
-      speech: gpu-media-speech/speaches-ai/Kokoro-82M-v1.0-ONNX
-      uncensored: dayvault/local-pool:high
+      default: anthropic/claude-fable-5-2
+      plan: anthropic/claude-fable-5-2:xhigh
+      slow: anthropic/claude-fable-5-2:high
+      advisor: openai-codex/gpt-6.2-sol:xhigh
+      smol: openai-codex/gpt-6-luna:low
+      task: openai-codex/gpt-6.2-sol:high
+      memory: openai-codex/gpt-6-luna:low
+      tiny: openai-codex/gpt-6-luna:low
+      commit: openai-codex/gpt-6-luna:low
+      widget: openai-codex/gpt-6-luna:low
+      vision: anthropic/claude-sonnet-5-5:high
+      sub-small: openai-codex/gpt-6-luna
+      sub-work: openai-codex/gpt-6.2-sol
+      claude-small: anthropic/claude-haiku-5-5
+      claude-work: anthropic/claude-sonnet-5-5
+      claude-deep: anthropic/claude-opus-5-5:high
 
   codex-sol:
     defaultThinkingLevel: auto
@@ -106,17 +111,36 @@ modelPresets:
       default: openai-codex/gpt-6.2-sol
       plan: openai-codex/gpt-6.2-sol:xhigh
       slow: openai-codex/gpt-6.2-sol:high
-      advisor: claude-bridge/claude-opus-5-5:xhigh
+      advisor: anthropic/claude-opus-5-5:xhigh
       smol: openai-codex/gpt-6.1-terra:medium
       task: openai-codex/gpt-6.2-sol:high
-      judge: dayvault/H2O-Lightning-4B
       memory: openai-codex/gpt-6-luna:low
       tiny: openai-codex/gpt-6-luna:low
       commit: openai-codex/gpt-6-luna:low
       widget: openai-codex/gpt-6-luna:low
-      vision: dayvault/local-pool:high
-      image: dayvault-image/qwen-image-2.1
-      web: web/searxng
-      dictation: gpu-media-speech/istupakov/parakeet-tdt-0.6b-v3-onnx
-      speech: gpu-media-speech/speaches-ai/Kokoro-82M-v1.0-ONNX
-      uncensored: dayvault/local-pool:high
+      vision: anthropic/claude-sonnet-5-5:high
+      sub-small: openai-codex/gpt-6-luna
+      sub-work: openai-codex/gpt-6.2-sol
+      claude-small: anthropic/claude-haiku-5-5
+      claude-work: anthropic/claude-sonnet-5-5
+      claude-deep: anthropic/claude-opus-5-5:high
+
+  codex-astra-claude-workers:
+    defaultThinkingLevel: auto
+    modelRoles:
+      default: openai-codex/gpt-6.3-astra
+      plan: openai-codex/gpt-6.3-astra:xhigh
+      slow: openai-codex/gpt-6.3-astra:high
+      advisor: anthropic/claude-opus-5-5:xhigh
+      smol: anthropic/claude-sonnet-5-5:medium
+      task: anthropic/claude-sonnet-5-5:high
+      memory: anthropic/claude-haiku-5-5:low
+      tiny: anthropic/claude-haiku-5-5:low
+      commit: anthropic/claude-haiku-5-5:low
+      widget: anthropic/claude-haiku-5-5:low
+      vision: anthropic/claude-sonnet-5-5:high
+      sub-small: anthropic/claude-haiku-5-5
+      sub-work: anthropic/claude-sonnet-5-5
+      claude-small: anthropic/claude-haiku-5-5
+      claude-work: anthropic/claude-sonnet-5-5
+      claude-deep: anthropic/claude-opus-5-5:high

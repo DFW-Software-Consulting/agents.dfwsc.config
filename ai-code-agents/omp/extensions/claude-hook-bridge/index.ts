@@ -1,7 +1,8 @@
 // omp wiring for the Claude hook bridge: on every gated tool_call, run the bridged Claude hook scripts
 // registered for that tool (see manifest.ts) and honour the first block. bash runs the git-safety
 // chain; write, edit and ast_edit, read, task and the SQL and mail MCP tools run their own gates
-// (plan.ts maps their arguments). A tool no gate covers passes with no script run.
+// (plan.ts maps their arguments); eval, debug, ssh and the write operations of github and gitlab are
+// refused outright, as no hook can judge them. A tool no gate covers passes with no script run.
 // The scripts keep their own ~/.claude config and off-files, so one switch serves both tools.
 //
 // The lifecycle scripts (end of turn, prompt, session start, subagent start and hand-back, Brain failures)

@@ -38,7 +38,7 @@ omp rewrites `~/.omp/agent/config.yml` whenever a setting changes (the settings 
 behind your back. Setup copies each file only when it does not exist and leaves an
 existing one alone, printing a note when it differs from the repo. To pick up later
 repo changes to `mcp.json`, diff `~/.omp/agent/mcp.json` against `ai-code-agents/omp/mcp.json`
-and merge by hand (or add the server with `/mcp add`). The seed carries three settings.
+and merge by hand (or add the server with `/mcp add`). The seed carries three settings, plus the model roles, fallback chains and presets (see "Model roles" and "Model presets").
 
 - `skills.enableAgentsUser: false`: `~/.agents/skills` holds the Codex copy of the same
   skill names, and without this omp lists the overlap as extra, namespaced skills
@@ -128,70 +128,70 @@ omp tries in turn (ChatGPT first, then Claude):
 
 `orchestrator` is pinned to Claude together with `Plan` and `antipattern-sniffer`.
 
-Before pointing any role at `anthropic/`, decide the billing question: Anthropic's
-public pages do not state how usage through a third-party tool on a Claude
-subscription login is billed, or whether it is permitted for an individual. Roles are
-aliases, so the `claude-*` roles and `default` can point at `openai-codex/` models
-with no change to the agent files.
+The seed `config.yml` defines these roles, so a new machine starts with working tiers
+after `/login` for both providers:
 
-Until you define the roles, an unset role falls through to the session model, so
-every agent runs on whatever model you started omp with. Nothing fails.
+| Role | Model |
+|------|-------|
+| `sub-small` / `sub-work` | `openai-codex/gpt-6-luna` / `openai-codex/gpt-6.2-sol` |
+| `claude-small` / `claude-work` / `claude-deep` | `anthropic/claude-haiku-5-5` / `claude-sonnet-5-5` / `claude-opus-5-5:high` |
+| `default` / `smol` / `slow` | sonnet / haiku / opus (all `anthropic/`) |
 
-After `/login` for both providers, list the ids your account really has
-(`omp models openai-codex`, `omp models anthropic`) and put the ones you choose
-into `~/.omp/agent/config.yml` (the ids below are placeholders for you to fill in):
+`tiny` is not seeded: on this machine it points at a local model (`local/qwen3-1.7b`)
+that another machine would not have. Set it with `omp config set modelRoles.tiny <selector>`.
 
-```yaml
-modelRoles:
-  default: anthropic/<coordinator-model>
-  sub-small: openai-codex/<small-model>
-  sub-work: openai-codex/<work-model>
-  claude-small: anthropic/<small-model>
-  claude-work: anthropic/<work-model>
-  claude-deep: anthropic/<deep-model>:high
-retry:
-  fallbackChains:
-    sub-small: [<same selector as claude-small>]
-    sub-work: [<same selector as claude-work>]
-```
+Billing: JC decided on 2026-12-13 to use the Claude login (`anthropic/` models) in omp.
+Anthropic's public pages do not state how third-party tool use on a subscription login
+is billed, so this is the owner's call, not something the docs settle. Roles are aliases,
+so the `claude-*` roles and `default` can point at `openai-codex/` models with no change
+to the agent files.
+
+An unset role falls through to the session model, so nothing fails, but then every agent
+runs on whatever model you started omp with. List the ids your account has with
+`omp models anthropic` and `omp models openai-codex`.
 
 The main session's model is `modelRoles.default` (or `omp --model <selector>` per run);
 the `orchestrator` agent's own `model` line does not set it.
 
-`omp config set modelRoles.<role> <selector>` is the command form; setup's own
-`config.yml` carries model ids only inside the `modelPresets` below, never in `modelRoles`. Moving to the next model in the list when
-ChatGPT is not logged in or unavailable at spawn is automatic. For a rate limit in
-the middle of a run, omp needs the `retry.fallbackChains` entries above, keyed by
-role, plus `retry.modelFallback` (default `true`) and `retry.rateLimitWalksChain: true`
-(default `false`; without it the failing model keeps retrying).
+Falling to the next model in an agent's list when ChatGPT is not logged in or
+unavailable at spawn is automatic. For a rate limit in the middle of a run, the seed's
+`retry` block applies: `modelFallback` and `rateLimitWalksChain` are on, and
+`fallbackChains` maps every model used in a role or preset, keyed by
+`provider/model` without a thinking level (omp matches a role such as `:high` to the bare key), to the other subscription (Claude to ChatGPT and back). With
+`omp --offline` the walk is limited to the same provider.
 
 ## Model presets
 
-`config.yml` defines five presets under `modelPresets`: `claude-fable-ds-workers`,
-`claude-opus`, `claude-fable-max`, `codex-astra-ds-workers` and `codex-sol`. A preset
-is a named set of `modelRoles` plus a `defaultThinkingLevel`. Start one with
-`omp --preset <name>`; with no flag nothing from `modelPresets` is used.
+`config.yml` defines five presets under `modelPresets`, using only `anthropic/` and
+`openai-codex/` models:
 
-- Applying a preset replaces the whole role set: roles the preset does not name are
-  cleared, including any `sub-work`, `claude-work` and similar roles you set. The agent
-  files' `@sub-work, @claude-work` lines then find no role, so subagents fall back to the
-  session model (see "Model roles"). This includes the agents pinned to Claude
-  (`orchestrator`, `Plan` and `antipattern-sniffer`): under `codex-sol` and
-  `codex-astra-ds-workers` they run on the OpenAI session model.
-- Every preset defines the same 17 roles.
-- omp applies only `modelRoles` and `defaultThinkingLevel` from a preset. The
-  `advisorEnabled: true` key in `claude-fable-max` is kept but ignored; turn the advisor
-  on with `advisor.enabled`.
+| Preset | Main (`default`) | `sub-small` / `sub-work` | `smol` / `task` |
+|--------|------------------|--------------------------|-----------------|
+| `claude-opus` | opus-5-5 | haiku / sonnet | sonnet / sonnet |
+| `claude-fable-max` | fable-5-2 (thinking max) | haiku / sonnet | sonnet / sonnet |
+| `claude-fable-codex-workers` | fable-5-2 | gpt-6-luna / gpt-6.2-sol | luna / sol |
+| `codex-sol` | gpt-6.2-sol | gpt-6-luna / gpt-6.2-sol | terra / sol |
+| `codex-astra-claude-workers` | gpt-6.3-astra | haiku / sonnet | sonnet / sonnet |
 
-Prerequisites: these presets use providers that `omp models` does not list on this
-machine: `claude-bridge`, `deepseek`, `dayvault`, `dayvault-image`, `web` and
-`gpu-media-speech`. Configure them first; the ids were not remapped. The two
-`*-ds-workers` presets send most roles to `deepseek/`; if deepseek is configured as a
-metered API, each run needs the owner's approval.
+A preset is a named set of `modelRoles` plus a `defaultThinkingLevel`. Switch with
+`omp --preset <name>` at start, or inside a session with `/model`, `ctrl+p` (cycle
+models) or `/modelpreset`. With no flag nothing from `modelPresets` is used.
+
+- Applying a preset replaces the whole role set: roles it does not name are cleared
+  (for example `smol`, `slow`, `tiny`). Every preset therefore repeats the five tier roles
+  (`sub-small`, `sub-work`, `claude-small`, `claude-work`, `claude-deep`) so agents keep
+  the smallest fitting tier. The `claude-*` roles stay on Claude in every preset because
+  those agents are Claude-pinned; `orchestrator`, `Plan` and `antipattern-sniffer` keep
+  running on Claude even under `codex-sol`.
+- omp applies only `modelRoles` and `defaultThinkingLevel` from a preset; the seed no
+  longer carries the ignored `advisorEnabled`. The roles `image`, `web`, `dictation`,
+  `speech`, `uncensored` and `judge` were dropped because no provider here serves them.
+- `test/config-presets.test.mjs` checks the tier roles, the provider list and the
+  fallback chains.
 
 `setup-agent-configs.sh` seeds `config.yml` only when `~/.omp/agent/config.yml` is
-absent. On a machine that already has one, copy the `modelPresets` block into it by
-hand.
+absent. On a machine that already has one, copy the `modelPresets` block and any missing
+`retry.fallbackChains` entries into it by hand.
 
 ## Orchestrator mode
 
@@ -221,7 +221,7 @@ The extension sets the active tool list at session start and at every turn start
 and also blocks in a `tool_call` handler as a backstop. If the gate fails internally
 the main agent's call is blocked.
 
-Subagents keep all their tools. As a guard against drift, a subagent `bash`, `eval` or
+Subagents keep their tools (the bridge blocks `eval`, `debug`, `ssh` and the write operations of `github` and `gitlab`, see Hook bridge). As a guard against drift, a subagent `bash`, `eval` or
 `tts` call whose input contains `delegate-gate.off` is blocked. For `write`, `edit` and
 `ast_edit` only the target paths count (`path`, `paths`, `edits[].rename`, the paths in
 patch-style edit text including moves, and a glob that would match the name), so
@@ -266,20 +266,35 @@ and `claude/hooks`; needs `bash`, `python3`, `jq` and `git` on PATH.
 | `task` | `require-acceptance-criteria.sh` | one `Task` payload per subagent, `prompt` and `subagent_type` |
 | MCP `*execute_sql`, `*apply_migration` | `shared-db-write-gate.sh` | the tool's own arguments, under the Claude name `mcp__<server>__<tool>` |
 | MCP tools with `send`, `reply`, `forward` or `draft` in the name | `no-google-url-redirect.sh` | the tool's own arguments |
+| `eval`, `debug`, `ssh`; `github` and `gitlab` with any operation not on the read list | none: blocked for every agent | the reason tells the agent to use `bash` (`git`, `gh`), where the gates run |
 
 `ast_edit` takes a list in one string as well (`paths: ["a.ts;b.ts"]`): the same splits, plus brace
 alternatives (`{a,b}`), are expanded and every part is judged. `write` and `edit` take one literal path.
 
-Any other tool (grep, glob, todo, eval, github, gitlab, ...) passes with no script run. `github` and
-`gitlab` have no merge operation (`GITHUB_OPS` in `tools/gh.ts` and `GITLAB_OPS` in `tools/gl.ts`; their
-`state` is `open`/`closed` and `mr_update` only sets `squash` and `removeSourceBranch` for a later
-merge), so there is nothing to block like `gh pr merge`; their operations are `repo_view`, `file_read`,
-`pr_create`, `pr_update`, `pr_checkout`, `pr_push`, `search_*`, `run_watch` (github) and `repo_view`,
-`file_read`, `issue_view`, `mr_create`, `mr_update`, `mr_checkout`, `mr_push`, `mr_discussions`,
-`mr_note`, `mr_discussion_resolve`, `search_*`, `pipeline_*`, `job_log`, `job_retry`, `ci_lint` (gitlab).
-`pr_push` and `mr_push` push a branch without the git-guard, pr and checks gates (they are tools, not shell
-commands) and are not gated. The scripts are
-unchanged; the delegate gate has its own omp port (`delegate-gate/`) and is not bridged.
+Blocked outright, for the main agent and every subagent (`SHELL_TOOLS` and `READ_OPS` in `plan.ts`), because
+their calls never reach the bash gates (git-guard, commit-gate, checks-gate, pr-gate, merge-gate, public-text gate):
+`eval` (Python/JS cells; `general-purpose` and omp's bundled `task` worker get it), `debug` (`launch` starts any
+program) and `ssh` (remote commands; only present when hosts are configured), `vibe_spawn` and `vibe_send` (vibe mode only; they start and steer separate worker sessions, and whether a worker loads this extension is unconfirmed), and the `github` and `gitlab` tools
+unless the `op` is a read operation. `github` reads allowed: `repo_view`, `file_read`, `search_issues`, `search_prs`,
+`search_code`, `search_commits`, `search_repos`, `run_watch`. `gitlab` reads allowed: `repo_view`, `file_read`,
+`issue_view`, `mr_discussions`, `pipeline_list`, `pipeline_view`, `pipeline_watch`, `job_log`, `search_mrs`,
+`search_issues`, `search_code`, `search_commits`, `search_projects`. Everything else is blocked, so `pr_create`,
+`pr_update`, `pr_checkout`, `pr_push`, `mr_create`, `mr_update`, `mr_checkout`, `mr_push`, `mr_note`,
+`mr_discussion_resolve`, `job_retry`, `ci_lint`, an operation a later omp adds and a call with no readable `op` are
+refused with a reason that points to `git`/`gh` through `bash`. Neither tool has a merge operation in omp 19.6.0
+(`GITHUB_OPS` in `tools/gh.ts` and `GITLAB_OPS` in `tools/gl.ts`), and `gh pr merge` from `bash` still meets the merge
+gate. The recovery switch `OMP_HOOK_BRIDGE=off` lifts these blocks too. The tool names and operations are read from the
+omp 19.6.0 binary; a new omp may add tools (check `omp --help`, "Built-in Tools"). Mounted commands: with `tools.commands` on (omp's default) and `bash` active, discoverable tools (`github`, `gitlab`,
+`security_scan`, MCP tools) are typed into bash as commands instead of being top-level tools. Checked live in omp 19.6.0
+(isolated agent dir, fake model, fake MCP server): omp still fires a `tool_call` for the inner tool, named after it
+(`github` with `{op: "pr_push"}`, `mcp__<server>_execute_sql` with `{query}`), so the blocks above and the SQL and mail
+gates apply to mounted commands too, and a block comes back as the command's output. The bash call itself is judged as
+bash as well. Not blocked: `security_scan` (off unless `security.enabled`; it runs omp's own model-driven scans and
+optional Codex cloud operations, so it can spend model tokens but does not touch git or the shell), `vibe_wait`,
+`vibe_kill`, `vibe_list`, `browser` and
+`computer` (helpers inside `eval`, so reachable only through it), `tts`, `generate_image`, `manage_skill`, `memory_edit`
+and the other tools that write to omp's own stores, not to git, GitHub or the shell. Any other tool (grep, glob, todo, ...)
+passes with no script run. The scripts are unchanged; the delegate gate has its own omp port (`delegate-gate/`) and is not bridged.
 
 How omp's arguments map (from `omp://tools/*.md` and the omp source; v19.6.0):
 
@@ -359,23 +374,16 @@ The scripts keep reading their config and off-files under `~/.claude`, so one
 off-file (for example `~/.claude/git-guard.off`) switches that gate off for both
 Claude Code and omp. The bridge's own recovery switch is the environment variable above.
 
-Not covered in omp: the `eval` tool (deliberately not gated or blocked) and other tools that can write
-(`manage_skill`, `memory_edit`, `github` and `gitlab` push operations), the display condenser and the per-call model requirement (above); the
+Not covered in omp: tools that write to omp's own stores (`manage_skill`, `memory_edit`), the display condenser and the per-call model requirement (above); the
 lifecycle scripts have their own section below. Follow those rules by hand. The merge gate can never find an approval in omp (it reads a Claude session
 transcript), so a `gh pr merge` from the bash tool is always blocked; the person runs it with the
 `!` prefix.
 
-Who can call `eval` here (read from the omp source, not run live). A subagent's `tools:` line is an
-allowlist: its tool list is `agent.tools` (`task/executor.ts`) and `createTools` builds only the requested
-names (`tools/registry.ts`, `requestedTools`; `eval` needs `requestedTools` to be unset or to include it).
-(1) The main session: no, while the delegate gate is on (its list in `delegate-gate/decide.ts` has no `eval`;
-off, it gets everything). (2) Our 18 agents: 17 list their tools and none lists `eval`, so they cannot
-(`orchestrator`, `Explore`, `Plan`, `check`, `codebase-*`, `git-workflow`, `executor`, ... all
-`read, glob, grep` plus `write, edit, bash` or `task`); `general-purpose` has no `tools:` line, so it gets every
-tool, `eval` included (`eval` is on by default and the JS backend needs no preflight). (3) omp's bundled
-agents: `task` (the default worker, no list, full access) can; `scout`, `reviewer` and `security-reviewer`
-list their tools without `eval` and cannot. `eval` is not covered by the bridge or the delegate gate; whether to
-restrict it for `general-purpose` and `task` is the owner's decision.
+Who could call `eval` (read from the omp source, not run live). A subagent's `tools:` line is an
+allowlist (`tools/registry.ts`, `requestedTools`): `general-purpose` has no `tools:` line and omp's bundled `task`
+worker has no list, so both get every tool, `eval`, `debug`, `ssh`, `github` and `gitlab` included; the other
+agents list their tools and have none of these. The bridge now blocks those tools for every agent whatever the list says
+(above), so an agent with a full tool set cannot skip the bash gates through them.
 
 Timing: the bash chain is now nine scripts. Measured on this machine with a temp repo, a bash call
 takes about 80 ms for `ls` and about 230 ms for `git status` (the original seven: about 60 and 220

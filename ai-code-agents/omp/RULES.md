@@ -9,7 +9,8 @@
   user approved that specific run in the conversation.
 - In omp an extension runs the Claude hook scripts on shell commands, file edits,
   reads, task calls, SQL and mail MCP tools, the end of a turn, prompts, subagent
-  start and hand-back. The rules those scripts do not cover (the `eval` tool, the
-  per-call model rule) are not enforced. Follow them anyway.
+  start and hand-back. The rules those scripts do not cover (the per-call model
+  rule) are not enforced. Follow them anyway. `eval`, `debug`, `ssh` and the write
+  operations of `github` and `gitlab` are blocked: use `bash` with `git` and `gh`.
 - Report a hand-back as evidence: what you ran and what it returned. Do not claim
   success you did not check.

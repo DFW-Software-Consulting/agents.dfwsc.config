@@ -9,6 +9,7 @@
 //   task       task (Claude: Agent|Task)
 //   mcp-sql    MCP tools named *execute_sql / *apply_migration
 //   mcp-mail   MCP tools with send, reply, forward or draft in the name
+//   blocked    no script: tools the hooks cannot judge (plan.ts planBlocked): eval, debug, ssh, write operations of github and gitlab
 // and, for the lifecycle events (events.ts; advisory, never a gate):
 //   stop            end of the main session's turn (Claude: Stop)
 //   prompt          a prompt of the main session (Claude: UserPromptSubmit)
@@ -16,7 +17,7 @@
 //   subagent-start  the first prompt of a subagent (Claude: SubagentStart)
 //   handback        a subagent's final yield (Claude: the SubagentHandback pre-tool matcher)
 //   brain-failure   a failed Brain MCP call (Claude: PostToolUseFailure, mcp__brain__.*)
-export type GateKind = "bash" | "file-write" | "read" | "task" | "mcp-sql" | "mcp-mail" | "stop" | "prompt" | "session-start" | "subagent-start" | "handback" | "brain-failure"
+export type GateKind = "bash" | "file-write" | "read" | "task" | "mcp-sql" | "mcp-mail" | "blocked" | "stop" | "prompt" | "session-start" | "subagent-start" | "handback" | "brain-failure"
 export type BridgedScript = { file: string; dir: "local-hooks" | "hooks"; interpreter: "bash" | "python3"; kinds?: GateKind[] }
 
 export const SCRIPTS: BridgedScript[] = [

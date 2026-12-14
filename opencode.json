@@ -20,5 +20,9 @@
       }
     }
   },
-  "plugins": []
+  "plugins": [],
+  "automations": false,
+  "tools": {
+    "execute": false
+  }
 }

@@ -1,0 +1,38 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|apply_patch|Agent|mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh -c 'R=\"$(git rev-parse --show-toplevel 2>/dev/null || echo .)\"; S=\"$R/.dfwsc/hooks/dfwsc-hook.mjs\"; [ -f \"$S\" ] || { M=\"$(dirname \"$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)\")\"; [ -f \"$M/.dfwsc/hooks/dfwsc-hook.mjs\" ] && S=\"$M/.dfwsc/hooks/dfwsc-hook.mjs\"; }; if command -v node >/dev/null 2>&1 && [ -f \"$S\" ]; then i=$(cat); printf %s \"$i\" | node \"$S\" codex PreToolUse; c=$?; if [ \"$c\" -eq 0 ] || [ \"$c\" -eq 2 ]; then exit \"$c\"; fi; if [ -z \"$i\" ] || printf %s \"$i\" | grep -Eiq \"(^|[^[:alnum:]_])(git|gh)([^[:alnum:]_]|$)\"; then echo \"dfwsc-hook: hook script failed (status $c); git and gh commands are blocked until it is fixed\" >&2; exit 2; fi; exit 0; fi; i=$(cat); if printf %s \"$i\" | grep -Eiq \"(^|[^[:alnum:]_])(git|gh)([^[:alnum:]_]|$)\"; then echo \"dfwsc-hook: hook script missing or node unavailable; git and gh commands are blocked until dfwsc-stack is reinstalled\" >&2; exit 2; fi; exit 0'",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh -c 'R=\"$(git rev-parse --show-toplevel 2>/dev/null || echo .)\"; S=\"$R/.dfwsc/hooks/dfwsc-hook.mjs\"; [ -f \"$S\" ] || { M=\"$(dirname \"$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)\")\"; [ -f \"$M/.dfwsc/hooks/dfwsc-hook.mjs\" ] && S=\"$M/.dfwsc/hooks/dfwsc-hook.mjs\"; }; if command -v node >/dev/null 2>&1 && [ -f \"$S\" ]; then i=$(cat); printf %s \"$i\" | node \"$S\" codex Stop; c=$?; if [ \"$c\" -eq 0 ] || [ \"$c\" -eq 2 ]; then exit \"$c\"; fi; echo \"dfwsc-hook: hook script failed (status $c); ignored\" >&2; exit 0; fi; exit 0'",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh -c 'R=\"$(git rev-parse --show-toplevel 2>/dev/null || echo .)\"; S=\"$R/.dfwsc/hooks/dfwsc-hook.mjs\"; [ -f \"$S\" ] || { M=\"$(dirname \"$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)\")\"; [ -f \"$M/.dfwsc/hooks/dfwsc-hook.mjs\" ] && S=\"$M/.dfwsc/hooks/dfwsc-hook.mjs\"; }; if command -v node >/dev/null 2>&1 && [ -f \"$S\" ]; then i=$(cat); printf %s \"$i\" | node \"$S\" codex SessionStart; c=$?; if [ \"$c\" -eq 0 ] || [ \"$c\" -eq 2 ]; then exit \"$c\"; fi; echo \"dfwsc-hook: hook script failed (status $c); ignored\" >&2; exit 0; fi; exit 0'",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}

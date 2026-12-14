@@ -108,3 +108,9 @@ CI jobs: `discover` (list-suites), `suite` (one matrix job per suite, `fail-fast
 
 ## Changing the commit-message hook
 `../hooks/no-agent-mention.py` is judged against a pinned copy of its previous version with a differential test: same payloads in, outputs compared. Two attempts that changed which lines are judged, or skipped commands by name, were rejected in review. Never change which lines are judged and never add a list of commands to skip; change only how the message source is resolved, and prove it with the differential test. A line holding anything that can redefine a command must behave exactly as before.
+
+## DFWSC Stack checks
+- `.dfwsc/config.json` lists four verification commands: `run-tests.sh`, the OpenCode and omp `node --test` suites, and `tests/opencode_wiring_test.py`. `dfwsc-stack verify-worktree` runs them.
+- The stack's Stop/completion gate (`.dfwsc/hooks/lib/gates/completion.mjs`) blocks a session that changed the working tree or commits unless it has a `dfwsc-stack verify-worktree` receipt (or a stated reason checks are blocked); publication still needs a clean-HEAD `dfwsc-stack verify` stamp.
+- The stack's own push check (`requireVerificationBeforePush`) is off here because the global checks-gate already requires a `run-checks.sh` stamp. Other gates stay on.
+- 36 workflow-integration tests skip unless `DFWSC_STACK_DIR` points at a dfwsc-stack checkout. With it pointing at the installed 0.4.0 stack, all 110 OpenCode tests pass (74 pass and 36 skip without it).

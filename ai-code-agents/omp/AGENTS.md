@@ -13,9 +13,10 @@ The imported rules were written for Claude Code. In omp:
   name (see `~/.omp/agent/agents`); an agent that does not exist there is not
   available. Pass a model only where the imported rules require one and omp's
   role or agent settings do not already pick it.
-- In omp the main session is always the orchestrator and has no shell, so even
-  the quick read-only checks the imported rules allow the main session go to a
-  subagent.
+- In omp the main session is always the orchestrator. Its `bash` is limited to a
+  short list of read-only commands (`git status`, `git diff --stat`, `git log -n 5`,
+  `gh pr view`, `ls`, ...; one short line, no redirects or expansions); everything
+  else, including tests, builds and writes, goes to a subagent.
 - Enforced in omp by extensions: the delegation gate, and the Claude hook scripts
   through the hook bridge: the git-safety gates on shell commands, the worktree and
   merge gates on file edits, the read-size, shared-database, mail and

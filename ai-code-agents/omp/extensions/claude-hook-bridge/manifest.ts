@@ -21,6 +21,10 @@ export type GateKind = "bash" | "file-write" | "read" | "task" | "mcp-sql" | "mc
 export type BridgedScript = { file: string; dir: "local-hooks" | "hooks"; interpreter: "bash" | "python3"; kinds?: GateKind[] }
 
 export const SCRIPTS: BridgedScript[] = [
+  // Second layer for the main agent's read-only bash (the primary judge is delegate-gate/bash-allow.ts): the shared
+  // write and test-run denial. It reads a payload without agent_id as the main session, so index.ts leaves it out
+  // for subagents and while omp's own delegate gate is off.
+  { file: "delegate-gate.sh", dir: "local-hooks", interpreter: "bash", kinds: ["bash"] },
   { file: "git-guard.sh", dir: "local-hooks", interpreter: "bash", kinds: ["bash"] },
   { file: "commit-gate.sh", dir: "local-hooks", interpreter: "bash", kinds: ["bash"] },
   { file: "pr-gate.sh", dir: "local-hooks", interpreter: "bash", kinds: ["bash"] },

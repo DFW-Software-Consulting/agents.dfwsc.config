@@ -88,10 +88,10 @@ test("timeout allows with a warning", () => {
 })
 
 // --- manifest ---
-test("manifest lists the scripts run on bash calls in the fixed order (the original seven first, merge-gate and the redirect gate appended)", () => {
+test("manifest lists the scripts run on bash calls in the fixed order (delegate-gate first, then the original seven, merge-gate and the redirect gate appended)", () => {
   assert.deepEqual(
     SCRIPTS.filter((s) => s.kinds?.includes("bash")).map((s) => s.file),
-    ["git-guard.sh", "commit-gate.sh", "pr-gate.sh", "checks-gate.sh", "public-repo-text-gate.sh", "worktree-gate.sh", "no-agent-mention.py", "merge-gate.sh", "no-google-url-redirect.sh"],
+    ["delegate-gate.sh", "git-guard.sh", "commit-gate.sh", "pr-gate.sh", "checks-gate.sh", "public-repo-text-gate.sh", "worktree-gate.sh", "no-agent-mention.py", "merge-gate.sh", "no-google-url-redirect.sh"],
   )
 })
 

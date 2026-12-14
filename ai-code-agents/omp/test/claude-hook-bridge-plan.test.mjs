@@ -39,8 +39,9 @@ test("manifest: scripts per kind, in the bridge's order", () => {
   assert.deepEqual(names("task"), ["require-acceptance-criteria.sh"])
   assert.deepEqual(names("mcp-sql"), ["shared-db-write-gate.sh"])
   assert.deepEqual(names("mcp-mail"), ["no-google-url-redirect.sh"])
-  assert.deepEqual(names("bash"), ["git-guard.sh", "commit-gate.sh", "pr-gate.sh", "checks-gate.sh", "public-repo-text-gate.sh", "worktree-gate.sh", "no-agent-mention.py", "merge-gate.sh", "no-google-url-redirect.sh"])
-  assert.ok(!SCRIPTS.some((s) => s.file === "require-agent-model.sh" || s.file === "delegate-gate.sh"), "model gate and delegate gate are not bridged")
+  assert.deepEqual(names("bash"), ["delegate-gate.sh", "git-guard.sh", "commit-gate.sh", "pr-gate.sh", "checks-gate.sh", "public-repo-text-gate.sh", "worktree-gate.sh", "no-agent-mention.py", "merge-gate.sh", "no-google-url-redirect.sh"])
+  assert.ok(!SCRIPTS.some((s) => s.file === "require-agent-model.sh"), "the model gate is not bridged")
+  assert.deepEqual(SCRIPTS.filter((s) => s.file === "delegate-gate.sh").map((s) => s.kinds), [["bash"]], "the delegate gate is bridged for bash only (second layer for the main agent)")
 })
 
 test("write: one payload with the Claude Write shape, absolute path, session fields", () => {

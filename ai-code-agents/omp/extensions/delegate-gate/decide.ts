@@ -1,16 +1,18 @@
 // Delegation mode for omp: the main agent is the orchestrator. It reasons and delegates, and
 // runs with a deny-by-default tool allow-list; subagents keep all their tools. This file is the
 // pure decision (no omp types, no I/O); index.ts is the thin omp wiring.
+import { badBashInput } from "./bash-allow.ts"
 import { OFF_FILE, type OffFile, offSwitchState } from "./off-switch.ts"
 
 const ENV_SWITCH = "OMP_DELEGATE_GATE"
 
 // Coordination tools the main agent keeps. `write` and `edit` stay on the list only so plan mode
-// works: decideGate lets them through for local:// plan files and nothing else.
-const COORDINATION_TOOLS = ["read", "glob", "grep", "task", "wait", "todo", "ask", "recall", "reflect", "retain", "context_notes", "new_context"]
+// works: decideGate lets them through for local:// plan files and nothing else. `bash` is on the list
+// for quick read-only commands only: bash-allow.ts judges each call.
+const COORDINATION_TOOLS = ["read", "glob", "grep", "bash", "task", "wait", "todo", "ask", "recall", "reflect", "retain", "context_notes", "new_context"]
 const LOCAL_ONLY_TOOLS = ["write", "edit"]
 export const MAIN_TOOLS: string[] = [...COORDINATION_TOOLS, ...LOCAL_ONLY_TOOLS]
-const MAIN_ALLOWED = new Set(COORDINATION_TOOLS.filter((t) => t !== "read")) // read has its own scheme check
+const MAIN_ALLOWED = new Set(COORDINATION_TOOLS.filter((t) => t !== "read" && t !== "bash")) // read and bash have their own checks
 const LOCAL_ONLY = new Set(LOCAL_ONLY_TOOLS)
 
 // Tools through which a subagent could reach the off file; their input is searched for its name.
@@ -232,15 +234,20 @@ export function decideGate(args: {
     const bad = badReadInput(input)
     if (bad === undefined) return { block: false }
     detail = `Blocked read target: ${bad}. The main agent reads plain file paths and internal schemes only, not the web.`
+  } else if (tool === "bash") {
+    // The off file's name is refused first, as in the gate-off state; the allow-list judges the rest.
+    const bad = namesOffFile(input) ? `the command names ${OFF_FILE}, the owner's switch` : badBashInput(input)
+    if (bad === undefined) return { block: false }
+    detail = `Blocked bash call: ${bad}. The main agent's bash is read-only: quick git status, git diff --stat, git log -n N, gh pr view and similar, one short command line with | && || ; only.`
   } else if (MAIN_ALLOWED.has(tool)) return { block: false }
   else if (LOCAL_ONLY.has(tool)) {
     const bad = badWriteInput(tool, input)
     if (bad === undefined) return { block: false }
     detail = `Blocked write target: ${bad}. The main agent may write only local:// plan files.`
   } else {
-    detail = `Blocked tool: ${tool || "(unnamed)"}. The main agent has read, glob, grep, task, wait, todo, ask, memory and context tools only.`
+    detail = `Blocked tool: ${tool || "(unnamed)"}. The main agent has read, glob, grep, a read-only bash, task, wait, todo, ask, memory and context tools only.`
   }
-  const lines = ["Delegation gate: the main agent is the orchestrator and has no shell or edit tools. Hand this to a subagent (task tool, usually the executor agent).", detail]
+  const lines = ["Delegation gate: the main agent is the orchestrator: its bash is read-only quick checks and it has no edit tools. Hand this to a subagent (task tool, usually the executor agent).", detail]
   if (agentKind !== "main") lines.push("The agent type could not be determined (ctx.agent.kind missing), so it is treated as the main agent.")
   if (state.off === "invalid") lines.push(`The ${OFF_FILE} file is dated in the future (invalid) and is ignored; touch it again to renew.`)
   if (state.off === "expired") lines.push(`The ${OFF_FILE} escape hatch expired (older than 12 hours) and is ignored; touch it again to renew.`)

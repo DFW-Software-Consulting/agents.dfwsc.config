@@ -12,8 +12,11 @@
 // Code does. A failure in the bridge's own code blocks the call: shell work happens in subagents, so
 // failing open would silently switch every git gate off. Recovery switch the agent cannot reach:
 // start omp with OMP_HOOK_BRIDGE=off in its environment (read once, at load).
+import { gateState } from "../delegate-gate/decide.ts"
+import { OFF_FILE, offFilePath, readOffFile } from "../delegate-gate/off-switch.ts"
 import { HANDBACK_TYPE, makeLifecycle, tell } from "./events.ts"
 import { gatedKinds, planShellPatch, planToolCall } from "./plan.ts"
+import { scriptsFor } from "./manifest.ts"
 import { runBridge, runChain, type BridgeOptions, type BridgeResult, type ChainOptions } from "./run.ts"
 
 type Pi = { on: (event: string, handler: (event: any, ctx: any) => unknown) => void; sendMessage?: (message: Record<string, unknown>, options?: Record<string, unknown>) => unknown }
@@ -37,6 +40,13 @@ export function makeExtension(deps: BridgeDeps = {}) {
   const run = deps.run ?? runBridge
   const runTool = deps.runTool ?? runChain
   const off = (deps.env ?? process.env)[OFF_ENV] === "off"
+  // delegate-gate.sh judges the main agent only: it takes a payload without agent_id for the main session, so a
+  // subagent's call (which keeps its tools) skips it, and so does any call while omp's own delegate gate is off.
+  const bashScripts = (kind: string | undefined) => {
+    const env = deps.env ?? process.env
+    const restricted = gateState({ env, offFile: readOffFile(offFilePath(OFF_FILE, env)), now: Date.now() }).restricted
+    return scriptsFor("bash").filter((s) => s.file !== "delegate-gate.sh" || (kind !== "sub" && restricted))
+  }
   const lifecycle = makeLifecycle({ off, runEvent: deps.runEvent ?? runChain, scriptEnv: deps.scriptEnv, claudeDir: deps.claudeDir })
   return (pi: Pi) => {
     let noticeGiven = false
@@ -77,7 +87,7 @@ export function makeExtension(deps: BridgeDeps = {}) {
         const sessionId = String(ctx?.sessionManager?.getSessionId?.() ?? "omp-session")
         let result: BridgeResult
         if (isBash) {
-          result = await run({ command, cwd, sessionId, agent: ctx?.agent, ...(deps.scriptEnv ? { env: deps.scriptEnv } : {}), ...(deps.claudeDir ? { claudeDir: deps.claudeDir } : {}) })
+          result = await run({ command, cwd, sessionId, agent: ctx?.agent, scripts: bashScripts(ctx?.agent?.kind), ...(deps.scriptEnv ? { env: deps.scriptEnv } : {}), ...(deps.claudeDir ? { claudeDir: deps.claudeDir } : {}) })
           // `apply_patch` as a shell command edits files with no tool_call of its own: judge the patched paths too.
           const shellPatch = result.block ? undefined : planShellPatch(command, { cwd, home: (deps.scriptEnv ?? process.env).HOME, sessionId, agent: ctx?.agent })
           if (shellPatch?.kind === "block") return { block: true, reason: shellPatch.reason }

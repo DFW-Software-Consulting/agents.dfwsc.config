@@ -201,7 +201,7 @@ to ignore that file's `tools` and `model` lines. `omp/extensions/delegate-gate/`
 enforces it with a deny-by-default tool list for the main agent (it checks
 `ctx.agent.kind`; a missing value counts as main).
 
-Main agent tools: `read`, `glob`, `grep`, `task`, `wait`, `todo`, `ask`, `recall`,
+Main agent tools: `read`, `glob`, `grep`, a read-only `bash` (below), `task`, `wait`, `todo`, `ask`, `recall`,
 `reflect`, `retain`, `context_notes` and `new_context` (list from `decide.ts`).
 `read` is limited to plain file paths and omp's internal schemes (`skill`, `local`,
 `agent`, `history`, `help`, `omp`, `proc`, `memory`, `rule`, `attachment`); web URLs
@@ -212,10 +212,45 @@ every target in the call must be a `local://` path made of plain name segments
 at most 200 characters). An input shape the gate does not recognise is blocked on
 purpose (fail closed), so a legitimate plan edit carrying an unexpected field would
 be refused; that has not been tried in a live session. Everything else is blocked, including
-`bash`, `eval`, MCP tools and tools the gate does not know. A blocked call returns a
-reason pointing at the `task` tool. Because the main agent has no shell, all shell
-work, including quick read-only checks, goes to a subagent. Skills and slash
-commands that ask the model to run a command now mean delegating that command.
+`eval`, MCP tools and tools the gate does not know. A blocked call returns a
+reason pointing at the `task` tool. Skills and slash commands that ask the model to
+run a command now mean delegating that command, unless it is one of the quick
+read-only commands below.
+
+The main agent's `bash` is read-only and deny-by-default (`delegate-gate/bash-allow.ts`,
+judged in process, no spawn). Everything not listed is refused, and the reason names the
+refused word or key:
+
+- Input: only `command` (non-empty string, at most 1000 characters) and `timeout` (1 to 60). Any other key
+  (`pty`, `name`, `ready`, `notify`, `cwd`, `env`, ...) is refused.
+- Grammar: literal words, quotes holding literal text, and the separators `|`, `&&`, `||`, `;`. Refused:
+  `$`, backtick, redirects, parentheses, braces, backslash, `!`, newline and other control characters,
+  non-ASCII, a leading `~`, unquoted globs, `#` comments, a lone `&`, `NAME=value` words, unbalanced quotes.
+- Commands (first word) and flags, by exact spelling only; an unlisted flag is refused, never matched by prefix, because
+  git accepts abbreviations (`--ext`, `--outp`). `git`: `status`, `diff`, `log`, `show`, `rev-parse`, `rev-list`,
+  `ls-files`, `describe`, `branch` (list forms), bare `remote` (no `-v`: URLs can hold tokens), `worktree list`, `stash list`, `tag -l`,
+  `blame`, with `--no-pager` as the only global option (no `-C`, `-c`, `--git-dir`,
+  `--work-tree`, `--exec-path`, `--config-env`). `gh`: `pr view|list|status|checks|diff`, `issue view|list`,
+  `run list|view`, `repo view`, `auth status` (no `api`, `alias`, `extension`, `--web`, `--watch`, `-t`, no `pr merge`).
+  Plain readers: `ls pwd stat which date whoami uname`. `head`, `tail` and `wc` only as a later stage of a pipe, with no
+  file arguments (a device path such as `//dev/zero` would never end; use the `read` tool for files); `head` and `tail`
+  take a count of at most 200 (`-n5`, `-n 5`, `-5`) and no follow flags. `git diff` refuses absolute paths and `..` path
+  segments (a plain file compare outside the repo); `gh --repo` takes OWNER/REPO only and gh refuses URL arguments.
+  Not on the list: `git config`, `cat`, `sort`, `uniq`, `tee`, `find`, `rg`, `xargs`,
+  `echo`, `env`, `jq`, `cd`, anything that writes, tests or builds.
+- Output is bounded: `git log` and `git rev-list` need a count of at most 100; `git log -p`, `git show` (always), a `git diff`
+  with patches, `git blame` (always), `git ls-files`, `gh pr diff`, `gh repo view` without `--json` and
+  `gh run view --log|--log-failed` need `| head -n N` (N at most 200) at the end of the command, directly after them;
+  `git diff` may use a summary flag instead (`--stat`, `--name-only`, `--name-status`, `--shortstat`,
+  `--numstat`).
+- Second layer: the bridge runs `delegate-gate.sh` first in the main agent's bash chain (its write and test-run
+  denial, shared with Claude Code). It is skipped for subagents and while the delegate gate is off, because it reads a
+  payload without `agent_id` as the main session. The rest of the bash chain runs as for any agent.
+- Residual, accepted (same as in Claude Code): a repo config planted in the session's own folder (`core.fsmonitor`,
+  `diff.external`, a textconv driver) can still make `git status` or `git diff` run a helper. `git -C` is refused for
+  that reason, so a repo elsewhere cannot be pointed at.
+- The off-file name check still runs first, with the gate on and off. With the gate off the main agent has its
+  original, unrestricted `bash` back.
 
 The extension sets the active tool list at session start and at every turn start,
 and also blocks in a `tool_call` handler as a backstop. If the gate fails internally
@@ -249,7 +284,8 @@ been run live.
 
 `omp/extensions/claude-hook-bridge/` runs the Claude hook scripts on omp tool calls (and, in the
 lifecycle section below, on end of turn, prompts, session and subagent start and hand-back). In
-orchestrator mode only subagents have a shell, so the bash gates matter there; the file, read,
+orchestrator mode the main agent's bash is limited to quick read-only commands (see Orchestrator mode), so the bash
+gates matter most for subagents; they run for the main agent's commands too, and the file, read,
 task and MCP gates below also cover the main agent. For each call it sends the script a
 Claude-style PreToolUse payload (the session's working directory, session id, plus the agent id
 and name for a subagent) and runs only the scripts registered for that tool, in this order, the
@@ -258,7 +294,7 @@ and `claude/hooks`; needs `bash`, `python3`, `jq` and `git` on PATH.
 
 | omp tool | Scripts (in order) | What the bridge sends |
 |----------|--------------------|-----------------------|
-| `bash` | `git-guard.sh`, `commit-gate.sh`, `pr-gate.sh`, `checks-gate.sh`, `public-repo-text-gate.sh`, `worktree-gate.sh`, `no-agent-mention.py`, `merge-gate.sh`, `no-google-url-redirect.sh` | `Bash` with `command` |
+| `bash` | `delegate-gate.sh` (main agent only, while the delegate gate is on), `git-guard.sh`, `commit-gate.sh`, `pr-gate.sh`, `checks-gate.sh`, `public-repo-text-gate.sh`, `worktree-gate.sh`, `no-agent-mention.py`, `merge-gate.sh`, `no-google-url-redirect.sh` | `Bash` with `command` |
 | `write`, `edit`, `ast_edit` | `worktree-gate.sh`, `merge-gate.sh` | one `Write`/`Edit` payload per target path, `file_path` only (no content) |
 | `bash` running `apply_patch` (heredoc or quoted patch) | the same two, after the bash chain | one `Edit` payload per patched path (omp sends such a patch to its `apply_patch` tool with no tool_call of its own, `tools/bash.ts`); a patch the bridge cannot parse is blocked |
 | `lsp` renaming (`rename`, `rename_file`) or applying code actions (`code_actions` with `apply: true`) | the same two | `Edit` payloads for the file, a `rename_file` destination and the session directory as the project root (the files the edits reach are not known up front); every other action, and `apply: false`, runs no script |
@@ -385,7 +421,7 @@ worker has no list, so both get every tool, `eval`, `debug`, `ssh`, `github` and
 agents list their tools and have none of these. The bridge now blocks those tools for every agent whatever the list says
 (above), so an agent with a full tool set cannot skip the bash gates through them.
 
-Timing: the bash chain is now nine scripts. Measured on this machine with a temp repo, a bash call
+Timing: the bash chain is nine scripts (ten for the main agent with `delegate-gate.sh`, whose cheap prefilter skips python for a command with no `>`, `tee`, `sed`, `perl`, `awk` or check-like word; timing not re-measured with it). Measured on this machine with a temp repo, a bash call
 takes about 80 ms for `ls` and about 230 ms for `git status` (the original seven: about 60 and 220
 ms), far below the 25-second deadline. A file call runs two scripts per path, a read one script.
 
@@ -512,7 +548,7 @@ Status: unit-tested with the real scripts through the registered handlers, and r
 (`--mode json` and `text`) on an Anthropic login, haiku only, 13 runs. Confirmed live: the extensions load with
 nothing on stderr; the hidden context message arrives once, `display: false`, agent-attributed; git-guard,
 require-acceptance-criteria, read-size-gate (main blocked, ranged read and subagents pass) and worktree-gate block
-with the reason reaching the model; the main session's tool list has no bash, edit-by-shell or eval; `session_stop`
+with the reason reaching the model; the main session's tool list had no bash, edit-by-shell or eval (before the read-only bash was added); `session_stop`
 fires in print mode, an over-cap reply continues once and "go long" does not; the completion gate continues once;
 a subagent's `agent_type` is its agent file name (`executor`, `task` for the default agent) and `agent_id` its task
 label; a warning goes to stderr and stdout stays clean; a plain subagent report with a bare `met` is sent back and the

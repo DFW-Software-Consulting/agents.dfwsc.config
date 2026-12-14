@@ -25,7 +25,8 @@ modelRoles:
   claude-small: anthropic/claude-haiku-5-5
   claude-work: anthropic/claude-sonnet-5-5
   claude-deep: anthropic/claude-opus-5-5:high
-# Rate-limit fallback to the other subscription, keyed by exact provider/model. With
+# Rate-limit fallback to the other subscription, keyed by provider/model without a thinking
+# level: omp matches a role like `anthropic/claude-opus-5-5:high` to the key without a suffix. With
 # omp --offline the walk stays on the same provider.
 retry:
   modelFallback: true

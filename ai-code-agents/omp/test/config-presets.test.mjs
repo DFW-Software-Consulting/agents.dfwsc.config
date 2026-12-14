@@ -36,6 +36,9 @@ const chains = cfg.retry?.fallbackChains ?? {}
 const TIERS = ["sub-small", "sub-work", "claude-small", "claude-work", "claude-deep"]
 const PROVIDERS = ["anthropic", "openai-codex"]
 const other = (p) => (p === "anthropic" ? "openai-codex" : "anthropic")
+// omp's chain lookup (gR/R in the omp binary's bundled coding-agent source) matches a chain key
+// without a thinking level against a model selected with one (match kind "base"), so a role
+// `anthropic/claude-opus-5-5:high` uses the chain keyed `anthropic/claude-opus-5-5`. base() mirrors that.
 const base = (sel) => sel.replace(/:(minimal|low|medium|high|xhigh|max|auto)$/, "")
 const provider = (sel) => sel.split("/")[0]
 
@@ -75,4 +78,11 @@ test("every model named in a role or preset has a chain to the other provider", 
     assert.ok(chain?.length, `no fallbackChains entry for ${m}`)
     assert.ok(chain.every((c) => provider(c) === other(provider(m))), `${m} chain ${chain}`)
   }
+})
+
+test("chain keys carry no thinking level, so omp's base match covers every role level", () => {
+  // The small parser above splits a key at its first colon, so read the key lines raw.
+  const keys = [...readFileSync(file, "utf8").matchAll(/^ {4}([a-z-]+\/[^\s]+): \[/gm)].map((m) => m[1])
+  assert.ok(keys.length > 0)
+  for (const k of keys) assert.equal(k, base(k), `chain key ${k} has a thinking suffix; omp would match only that level`)
 })

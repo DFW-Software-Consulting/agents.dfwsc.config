@@ -156,8 +156,8 @@ the `orchestrator` agent's own `model` line does not set it.
 Falling to the next model in an agent's list when ChatGPT is not logged in or
 unavailable at spawn is automatic. For a rate limit in the middle of a run, the seed's
 `retry` block applies: `modelFallback` and `rateLimitWalksChain` are on, and
-`fallbackChains` maps every model used in a role or preset, keyed by exact
-`provider/model`, to the other subscription (Claude to ChatGPT and back). With
+`fallbackChains` maps every model used in a role or preset, keyed by
+`provider/model` without a thinking level (omp matches a role such as `:high` to the bare key), to the other subscription (Claude to ChatGPT and back). With
 `omp --offline` the walk is limited to the same provider.
 
 ## Model presets

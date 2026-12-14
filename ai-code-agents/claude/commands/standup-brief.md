@@ -9,6 +9,8 @@ Default the target person to **Derek Brenner** if `$ARGUMENTS` doesn't name some
 
 ## Steps
 
+Steps 1-2 need the claude.ai Slack connector, which omp does not have. If `slack_search_users` is not available in this session, say so, skip steps 1-2 (ask the user to paste the DM text if they want a reply draft) and continue from step 3 with the topic the user gives.
+
 1. **Read the DM.** Use `slack_search_users` to find the person, then `slack_read_channel` with their user ID as the channel to pull their most recent messages. Identify what they're asking for or reacting to.
 
 2. **Draft a reply** to their last message if it calls for one — short, matching their tone, no filler.

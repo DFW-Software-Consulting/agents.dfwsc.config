@@ -23,6 +23,7 @@ do not guess or recall a value. If the line lists more than one ref, ask which o
 Brain. Query it via the
 `mcp__claude_ai_Supabase__execute_sql` tool — it's a deferred tool; if it hasn't been
 loaded this session, fetch it first with `ToolSearch("select:mcp__claude_ai_Supabase__execute_sql")`.
+In omp there is no ToolSearch or claude.ai connector; use the `brain` MCP server's `execute_sql` tool instead.
 
 Before writing Brain SQL, check the private schema card at `~/.claude/local-docs/brain-schema-card.md` for exact column names (it lives outside this repository).
 

@@ -64,7 +64,7 @@ fenced code), and a status:
 
 ### 4. Fan out subagents (one per still-open finding, in parallel)
 Send independent findings in a SINGLE message with multiple Agent tool calls so they run
-concurrently. Use the `executor` (or `general-purpose`) agent. Feed each the CodeRabbit prompt
+concurrently (in omp, several `task` calls in one message). Use the `executor` (or `general-purpose`) agent. Feed each the CodeRabbit prompt
 **verbatim**, wrapped so the agent verifies first and may skip:
 
 > Verify each finding against current code. Fix only still-valid issues, skip the rest with a

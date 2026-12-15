@@ -2,6 +2,14 @@
 
 Newest first. Before proposing a fix, search here for the failure's signature; an entry whose Status is not fixed, or with a `Tried and failed` line, changes the theory before another attempt. Entry fields: Signature (optional, the stable searchable part of the message or symptom), Cause, Fix, Tried and failed (optional, what was attempted that did not work and why), Guard (optional, the test, check or hook that now prevents a repeat), Status (optional: open, fixed or worked around; none means fixed), Date.
 
+## OMP task routing could not import the host package at tool-call time
+- Signature: `Cannot find package '@oh-my-pi/pi-coding-agent' imported from` the task-routing adapter in the compiled CLI.
+- Cause: the compiled extension loader resolves host modules within the relative extension import graph, not from a separately lazy-loaded adapter.
+- Tried and failed: deferred host imports, then a dynamically imported local adapter with static host imports; the offline RPC probe reached the handler but could not load the host package.
+- Fix: the extension entrypoint statically imports the runtime adapter; Node tests use the bridge factory with injected routing.
+- Manual verification: a one-time offline OMP RPC probe confirmed that the native adapter observed preset changes. The probe is not a standing test or regression guard.
+- Date: 2026-12-14
+
 ## checkback add --at HH:MM already passed was due at the wrong hour under GNU date (bin/checkback)
 - Signature: `checkback add --at 09:15` after 09:15 printed `due=2026-11-25T08:15:00Z` (zone UTC) instead of tomorrow 09:15; suite cases "add --at earlier than now: tomorrow", "exactly now counts as passed: tomorrow" and the local-zone "already passed" case failed under GNU coreutils date and passed under uutils date.
 - Cause: the code ran `date -d "$day $at:00 + 1 day"`. GNU date reads a signed number after a clock time as a UTC offset, so `+ 1` shifted the time by an hour instead of adding a day; uutils date accepts the relative item, which hid it.

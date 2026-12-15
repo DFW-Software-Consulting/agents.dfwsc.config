@@ -11,7 +11,7 @@ import test from "node:test"
 import { fileURLToPath } from "node:url"
 
 const ompRoot = join(dirname(fileURLToPath(import.meta.url)), "..")
-const { makeExtension } = await import(join(ompRoot, "extensions/claude-hook-bridge/index.ts"))
+const { makeExtension } = await import(join(ompRoot, "extensions/claude-hook-bridge/bridge.ts"))
 
 // Temp HOME with a primary checkout (main branch, one commit) and a linked worktree of it.
 const home = realpathSync(mkdtempSync(join(tmpdir(), "bridge-tools-")))
@@ -33,11 +33,23 @@ writeFileSync(join(home, ".claude", "shared-db-gate.conf"), "PROJECT_REFS=shared
 test.after(() => rmSync(home, { recursive: true, force: true }))
 
 const scriptEnv = { ...gitEnv, PUBLIC_TEXT_GATE_NO_NETWORK: "1" }
-const handler = (deps = {}) => {
-  let h
-  makeExtension({ env: {}, scriptEnv, ...deps })({ on: (e, fn) => e === "tool_call" && (h = fn) })
-  return h
+const agents = [
+  { name: "Explore", model: ["@sub-small", "@claude-small"] },
+  { name: "executor", model: ["@sub-work"] },
+]
+const baseRoles = {
+  "sub-small": "openai-codex/gpt-6-luna",
+  "claude-small": "anthropic/claude-haiku-5-5",
+  "sub-work": "openai-codex/gpt-6.2-sol",
 }
+const handlers = (deps = {}) => {
+  const events = {}
+  makeExtension({ env: {}, scriptEnv, taskRouting: () => ({ agents, modelRoles: baseRoles }), ...deps })({
+    on: (event, fn) => (events[event] = fn),
+  })
+  return events
+}
+const handler = (deps) => handlers(deps).tool_call
 const ctxOf = (cwd, kind = "main") => ({ cwd, agent: { kind, id: kind === "sub" ? "a1" : "m", name: kind === "sub" ? "task" : "main" }, sessionManager: { getSessionId: () => "s1" } })
 const call = (toolName, input, cwd = linked, kind = "main") => handler()({ toolName, input }, ctxOf(cwd, kind))
 const blocked = (r) => r?.block === true
@@ -211,41 +223,113 @@ test("google redirect gate: bash naming a mail sender with a redirect link is bl
 // --- gate 6: require-acceptance-criteria on the task tool ---
 const brief = (done = true) => `Fix the thing in src/a.ts.\n${done ? "\nDone when:\n- the test passes\n" : ""}`
 test("task gate: a brief without a Done when section is blocked", async () => {
-  const r = await call("task", { task: brief(false), solutionSpace: "one fix" })
+  const r = await call("task", { agent: "executor", task: `${brief(false)}\nModel reason: Trace the failure across parallel writers.`, solutionSpace: "one fix" })
   assert.equal(blocked(r), true)
   assert.match(r.reason, /require-acceptance-criteria\.sh/)
   assert.match(r.reason, /Done when/)
 })
 
 test("task gate: a brief with a Done when section passes", async () => {
-  assert.equal(await call("task", { task: brief(true), solutionSpace: "one fix" }), undefined)
+  assert.equal(await call("task", { agent: "executor", task: `${brief(true)}\nModel reason: Trace the failure across parallel writers.`, solutionSpace: "one fix" }), undefined)
 })
 
 test("task gate: in a batch every task is checked; one lacking Done when blocks the call", async () => {
-  const mk = (a, b) => ({ context: "shared background", tasks: [{ name: "One", task: brief(a), solutionSpace: "s" }, { name: "Two", task: brief(b), solutionSpace: "s" }] })
+  const mk = (a, b) => ({
+    context: "Model reason: Trace the failure across parallel writers.",
+    tasks: [{ name: "One", agent: "executor", task: brief(a), solutionSpace: "s" }, { name: "Two", agent: "executor", task: brief(b), solutionSpace: "s" }],
+  })
   assert.equal(await call("task", mk(true, true)), undefined)
   assert.equal(blocked(await call("task", mk(true, false))), true)
   assert.equal(blocked(await call("task", mk(false, true))), true)
 })
 
 test("task gate: Done when in the shared context covers every task of the batch", async () => {
-  const input = { context: "Done when:\n- all green", tasks: [{ task: "a", solutionSpace: "s" }, { task: "b", solutionSpace: "s" }] }
+  const input = {
+    context: "Done when:\n- all green\nModel reason: Trace the failure across parallel writers.",
+    tasks: [{ agent: "executor", task: "a", solutionSpace: "s" }, { agent: "executor", task: "b", solutionSpace: "s" }],
+  }
   assert.equal(await call("task", input), undefined)
 })
 
 test("task gate: a read-only agent type is exempt, and a task given as steps is read", async () => {
   assert.equal(await call("task", { agent: "Explore", task: "look around", solutionSpace: "s" }), undefined)
-  assert.equal(blocked(await call("task", { steps: ["first", "second"], solutionSpace: "s" })), true)
-  assert.equal(await call("task", { steps: ["first", "Done when: ok"], solutionSpace: "s" }), undefined)
+  const first = "Model reason: Trace the failure across parallel writers."
+  assert.match((await call("task", { agent: "executor", steps: [first, "second"], solutionSpace: "s" })).reason, /require-acceptance-criteria/)
+  assert.equal(await call("task", { agent: "executor", steps: [first, "Done when: ok"], solutionSpace: "s" }), undefined)
 })
 
-test("task gate: a task call made by a subagent is not gated (the scripts skip subagents)", async () => {
-  assert.equal(await call("task", { task: "no criteria", solutionSpace: "s" }, linked, "sub"), undefined)
+test("subagents skip acceptance criteria but still name an explicit agent and justify higher routing", async () => {
+  assert.equal(await call("task", { agent: "Explore", task: "no criteria" }, linked, "sub"), undefined)
+  assert.match((await call("task", { task: "no agent" }, linked, "sub")).reason, /explicit.*agent/i)
+  assert.match((await call("task", { agent: "executor", task: "no reason" }, linked, "sub")).reason, /Model reason:/)
 })
 
-// --- gate 7: no per-call model requirement ---
-test("no model gate: a task call with no model argument is not refused for it", async () => {
-  assert.equal(await call("task", { task: brief(true), solutionSpace: "s" }), undefined)
+test("flat tasks need an explicit known agent; trim it as native task does", async () => {
+  assert.match((await call("task", { task: brief() })).reason, /explicit.*agent/i)
+  assert.match((await call("task", { agent: "not-installed", task: brief() })).reason, /unknown agent/i)
+  assert.equal(await call("task", { agent: " Explore ", task: "read the sources" }), undefined)
+})
+
+test("batch agent selection is per item; top-level agent cannot fill a blank item", async () => {
+  const tasks = [{ agent: "Explore", task: "first" }, { task: "second" }]
+  assert.match((await call("task", { context: "shared", agent: "Explore", tasks })).reason, /top-level.*agent/i)
+  assert.match((await call("task", { context: "shared", tasks })).reason, /item 2.*agent/i)
+  tasks[1].agent = "not-installed"
+  assert.match((await call("task", { context: "shared", tasks })).reason, /item 2.*unknown agent/i)
+})
+
+test("an agent inserted by OMP schema defaults does not count as caller supplied", async () => {
+  const h = handlers()
+  const input = { task: "read the sources", solutionSpace: "one lookup" }
+  const toolCallId = "call-default"
+  h.assistant_message?.({ message: { content: [{ type: "toolCall", name: "task", id: toolCallId, arguments: input }] } }, ctxOf(linked))
+  const result = await h.tool_call({ toolName: "task", toolCallId, input: { ...input, agent: "Explore" } }, ctxOf(linked))
+  assert.match(result?.reason ?? "", /explicit.*agent/i)
+})
+
+test("live preset role replacement can remove a fallback mapping or raise a small agent's tier", async () => {
+  let modelRoles = baseRoles
+  const h = handler({ taskRouting: () => ({ agents, modelRoles }) })
+  const callExplore = (task) => h({ toolName: "task", input: { agent: "Explore", task } }, ctxOf(linked))
+  assert.equal(await callExplore("read sources"), undefined)
+  modelRoles = { "sub-small": "anthropic/claude-opus-5-5" }
+  assert.match((await callExplore("read sources")).reason, /@claude-small.*effective.*modelRoles/i)
+  modelRoles = { ...baseRoles, "sub-small": "anthropic/claude-opus-5-5" }
+  assert.match((await callExplore("read sources")).reason, /Model reason:/)
+  assert.equal(await callExplore("read sources\n- **Model reason:** Compare several conflicting architectural constraints."), undefined)
+})
+
+test("an effective agent override is checked instead of taking the frontmatter's small tier on faith", async () => {
+  const h = handler({ taskRouting: () => ({
+    agents, modelRoles: { ...baseRoles, nested: "@sub-work" },
+    agentModelOverrides: { Explore: "@nested" },
+  }) })
+  const result = await h({ toolName: "task", input: { agent: "Explore", task: "read sources" } }, ctxOf(linked))
+  assert.match(result.reason, /Model reason:/)
+})
+
+test("an inherited session model is not known to be small from the default role", async () => {
+  const h = handler({ taskRouting: () => ({
+    agents: [{ name: "inheritor", model: ["@default"] }], modelRoles: { default: "anthropic/claude-haiku-5-5" },
+  }) })
+  const result = await h({ toolName: "task", input: { agent: "inheritor", task: brief() } }, ctxOf(linked))
+  assert.match(result.reason, /Model reason:/)
+})
+
+test("a per-call model cannot make a higher-tier agent look small", async () => {
+  const result = await call("task", { agent: "executor", model: "anthropic/claude-haiku-5-5", task: brief() })
+  assert.match(result.reason, /Omit `model`/)
+})
+
+test("one higher-tier task without a substantive reason blocks the batch", async () => {
+  const good = "Model reason: Trace the failure across parallel writers."
+  for (const text of ["", "Model reason: TODO describe reason here", "Model reason: the suggested default model", "Model reason: <why use this model>", `\`\`\`md\n${good}\n\`\`\``, `~~~md\n${good}\n\`\`\``]) {
+    const result = await call("task", {
+      context: "Done when: results are reported",
+      tasks: [{ agent: "executor", task: good }, { agent: "executor", task: `Fix the race.\n${text}` }],
+    })
+    assert.match(result.reason, /item 2.*Model reason:/, text)
+  }
 })
 
 // --- unjudgeable arguments of a gated tool are blocked ---
@@ -294,7 +378,7 @@ test("a file tool call runs only the worktree and merge gates", async () => {
   assert.deepEqual(seen, ["worktree-gate.sh", "merge-gate.sh"])
   await h({ toolName: "read", input: { path: join(home, "small.txt") } }, ctxOf(linked))
   assert.deepEqual(seen, ["read-size-gate.sh"])
-  await h({ toolName: "task", input: { task: "x", solutionSpace: "s" } }, ctxOf(linked))
+  await h({ toolName: "task", input: { agent: "Explore", task: "x", solutionSpace: "s" } }, ctxOf(linked))
   assert.deepEqual(seen, ["require-acceptance-criteria.sh"])
   await h({ toolName: "mcp__gmail_send_email", input: { body: "x" } }, ctxOf(linked))
   assert.deepEqual(seen, ["no-google-url-redirect.sh"])

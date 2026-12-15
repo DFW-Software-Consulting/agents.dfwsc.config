@@ -10,7 +10,7 @@ const ompRoot = join(dirname(fileURLToPath(import.meta.url)), "..")
 const bridge = join(ompRoot, "extensions/claude-hook-bridge")
 const { runBridge, defaultClaudeDir } = await import(join(bridge, "run.ts"))
 const { parseHookResult } = await import(join(bridge, "result.ts"))
-const { makeExtension } = await import(join(bridge, "index.ts"))
+const { makeExtension } = await import(join(bridge, "bridge.ts"))
 
 const tmp = realpathSync(mkdtempSync(join(tmpdir(), "bridge-hard-")))
 test.after(() => rmSync(tmp, { recursive: true, force: true }))

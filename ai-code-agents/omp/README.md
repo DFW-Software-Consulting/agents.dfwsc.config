@@ -146,9 +146,9 @@ is billed, so this is the owner's call, not something the docs settle. Roles are
 so the `claude-*` roles and `default` can point at `openai-codex/` models with no change
 to the agent files.
 
-An unset role falls through to the session model, so nothing fails, but then every agent
-runs on whatever model you started omp with. List the ids your account has with
-`omp models anthropic` and `omp models openai-codex`.
+The hook bridge blocks a task with an unmapped `@role` rather than leaving it to
+OMP's fallback behavior. List the ids your account has with `omp models anthropic`
+and `omp models openai-codex`.
 
 The main session's model is `modelRoles.default` (or `omp --model <selector>` per run);
 the `orchestrator` agent's own `model` line does not set it.
@@ -177,10 +177,10 @@ A preset is a named set of `modelRoles` plus a `defaultThinkingLevel`. Switch wi
 `omp --preset <name>` at start, or inside a session with `/model`, `ctrl+p` (cycle
 models) or `/modelpreset`. With no flag nothing from `modelPresets` is used.
 
-- Applying a preset replaces the whole role set: roles it does not name are cleared
-  (for example `smol`, `slow`, `tiny`). Every preset therefore repeats the five tier roles
-  (`sub-small`, `sub-work`, `claude-small`, `claude-work`, `claude-deep`) so agents keep
-  the smallest fitting tier. The `claude-*` roles stay on Claude in every preset because
+- In omp 19.6.1 the active preset overlays the configured roles; an explicit `null`
+  masks a role. Every preset names the five managed tiers (`sub-small`, `sub-work`,
+  `claude-small`, `claude-work`, `claude-deep`) so their routes are deliberate.
+  The `claude-*` roles stay on Claude in every preset because
   those agents are Claude-pinned; `orchestrator`, `Plan` and `antipattern-sniffer` keep
   running on Claude even under `codex-sol`.
 - omp applies only `modelRoles` and `defaultThinkingLevel` from a preset; the seed no
@@ -378,24 +378,38 @@ How omp's arguments map (from `omp://tools/*.md` and the omp source; v19.6.0):
   literal that exists is judged whole. Internal and web URLs are not judged. An
   archive member, SQLite selector or JSON query on a large file is judged by the file part only
   when it resolves to a regular file; otherwise the script allows it.
-- `task` takes either one task (`task` or `steps`, `agent`) or a batch (`context`, `tasks[]`). One
-  payload per subagent: its brief is the shared `context` plus the task text, and `agent` is sent as
-  `subagent_type`, so the scripts' exempt agent types apply by exact name. Every task of a batch is
-  checked; one without a "Done when" section blocks the call. A call with no task text is blocked.
+- `task` takes either one task (`agent`, and `task` or `steps`) or a batch (`context`, `tasks[]`).
+  A batch requires non-empty shared `context`; omitted, empty, or whitespace-only `context` is rejected.
+  Each item must name its own agent; a batch-level `agent` or an agent filled by OMP's default
+  does not count. The bridge checks the whole batch before dispatch and sends one acceptance-criteria
+  payload per item (shared `context` plus the item's brief). Existing exemptions still apply by exact agent name.
 - MCP tools. omp names them `mcp__<server>_<tool>` (single underscore; the model may also emit
   Claude's `mcp__<server>__<tool>`, which the bridge reads too). The SQL gate matches on the name
   ending in `execute_sql` or `apply_migration` and sees the name rewritten to Claude's spelling,
   which its script needs. omp shortens names over 64 characters with a hash; names of 60 or more
   characters are searched for the tool words instead. MCP arguments that are not an object are blocked.
-- Subagent calls carry `agent_id`, which several scripts treat as "not the main session" (the read
-  and task gates skip subagents, as in Claude).
+- Subagent calls carry `agent_id`, so the Claude read-size and task acceptance-criteria scripts skip
+  them. The native OMP task-routing guard still applies to any `task` call the bridge receives.
 
-Not bridged on purpose: `require-agent-model.sh`. Claude's gate demands a `model` argument on every
-subagent call. omp's `task` tool does have an optional per-call `model`, but it is accepted only when
-the setting `task.perCallModel` is `on` (it reads `off` in this install) and only for models the
-operator has approved; otherwise the call fails before it starts. Requiring `model` would therefore
-refuse every `task` call. omp agent files choose models by role (see Model roles), and the model-role
-choice is on hold, so no model config was changed. Revisit when per-call models are enabled.
+### Native task-routing guard
+OMP uses the discoverable agent definition or `task.agentModelOverrides`, not a
+per-call `model`. Leave `model` out; this guard does not enable or validate
+`task.perCallModel`. It reads effective `modelRoles` from the current session,
+including active preset values and edits, and blocks any missing or circular
+role in the configured candidate list. It does not read the repository seed as
+runtime configuration.
+
+Only concrete Claude Haiku and GPT-6 Luna candidates are recognized as small.
+If any configured candidate is higher-tier or unclassified, or the agent
+inherits the session model, add an unfenced `Model reason:` line with at least
+four words explaining why a small agent is insufficient. A placeholder or model
+name alone does not count. The line can be in the item's brief or the shared
+batch context. For example: `Model reason: Reconcile competing constraints across three subsystems.`
+
+The guard checks configured routing, not provider availability, final model selection,
+later routing hooks, or retries. OMP still runs native preflight. The bridge can see
+discovered agent definitions and current-branch model tags; host-only agent definitions
+or tags inherited only in memory may not be visible to it.
 
 How a result maps: a `deny` is a block with the script's reason; exit code 2 blocks
 with its stderr; the old top-level `decision: "block"` counts as deny; an `ask`
@@ -432,7 +446,7 @@ The scripts keep reading their config and off-files under `~/.claude`, so one
 off-file (for example `~/.claude/git-guard.off`) switches that gate off for both
 Claude Code and omp. The bridge's own recovery switch is the environment variable above.
 
-Not covered in omp: tools that write to omp's own stores (`manage_skill`, `memory_edit`), the display condenser and the per-call model requirement (above); the
+Not covered in omp: tools that write to omp's own stores (`manage_skill`, `memory_edit`) and the display condenser; the
 lifecycle scripts have their own section below. Follow those rules by hand. The merge gate can never find an approval in omp (it reads a Claude session
 transcript), so a `gh pr merge` from the bash tool is always blocked; the person runs it with the
 `!` prefix.
@@ -557,7 +571,7 @@ Left out on purpose:
 | `auto-ask-work.sh`, `sync-memory.sh` | Claude-session tooling (they live in `~/.claude-personal`, not in this repo). |
 | `craft-stack-update-check.sh` | Checks a Claude plugin that omp does not have. |
 | `message-display-cap.sh` | It rewrites what the person sees while the original stays in the transcript, working on streamed batches (`delta`, `index`, `final`). omp's closest hook, `assistant_message`, replaces a finalized message in history, persistence and the next provider request, and does not retract streamed text, so it would change what the model sees and still show the original while streaming. Not the same behaviour. (The script itself makes no model call.) |
-| `require-agent-model.sh` | See above: per-call models are off. |
+| `require-agent-model.sh` | OMP uses the native task-routing guard above instead of requiring a per-call model. |
 | `delegate-reminder.sh` | Its text tells the model to use the Agent tool, set a model per call (omp's `task` refuses a per-call model while `task.perCallModel` is off) and run pr-wait in Bash; omp's `APPEND_SYSTEM.md` already carries the delegation rule. |
 | `delegate-gate.sh` (Claude) | Replaced by omp's own `delegate-gate` extension. |
 | `hook-router.sh` | See above: no domain hook for the bridged events. |

@@ -9,7 +9,7 @@ import test from "node:test"
 import { fileURLToPath } from "node:url"
 
 const ompRoot = join(dirname(fileURLToPath(import.meta.url)), "..")
-const { makeExtension } = await import(join(ompRoot, "extensions/claude-hook-bridge/index.ts"))
+const { makeExtension } = await import(join(ompRoot, "extensions/claude-hook-bridge/bridge.ts"))
 const { SCRIPTS, scriptsFor } = await import(join(ompRoot, "extensions/claude-hook-bridge/manifest.ts"))
 
 const tmp = realpathSync(mkdtempSync(join(tmpdir(), "bridge-dg-")))

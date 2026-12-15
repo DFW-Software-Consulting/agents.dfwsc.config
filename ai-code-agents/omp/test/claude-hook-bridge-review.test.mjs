@@ -11,7 +11,7 @@ import test from "node:test"
 import { fileURLToPath } from "node:url"
 
 const ompRoot = join(dirname(fileURLToPath(import.meta.url)), "..")
-const { makeExtension } = await import(join(ompRoot, "extensions/claude-hook-bridge/index.ts"))
+const { makeExtension } = await import(join(ompRoot, "extensions/claude-hook-bridge/bridge.ts"))
 const { runChain } = await import(join(ompRoot, "extensions/claude-hook-bridge/run.ts"))
 const { textTargets } = await import(join(ompRoot, "extensions/delegate-gate/decide.ts"))
 

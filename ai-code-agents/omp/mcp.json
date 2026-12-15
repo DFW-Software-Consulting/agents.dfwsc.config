@@ -40,6 +40,9 @@
       "type": "stdio",
       "command": "npx",
       "args": ["-y", "@playwright/mcp@latest"]
-    }
+    },
+    "railway": { "type": "stdio", "command": "railway", "args": ["mcp"] },
+    "bizxdata": { "type": "http", "url": "${BIZXDATA_MCP_URL}" },
+    "shopify-dev-mcp": { "type": "stdio", "command": "npx", "args": ["-y", "@shopify/dev-mcp@latest"] }
   }
 }

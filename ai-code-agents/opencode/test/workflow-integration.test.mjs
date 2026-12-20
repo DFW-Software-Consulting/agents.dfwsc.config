@@ -86,7 +86,10 @@ const gitEnv = {
 }
 
 function git(cwd, ...args) {
-  const result = spawnSync("git", ["-c", "init.defaultBranch=main", "-c", "commit.gpgsign=false", ...args], {
+  // maintenance.auto/gc.auto off: `git commit` otherwise starts a detached background
+  // `git maintenance run --auto` that can write inside .git while a test hashes the tree.
+  // Fixture calls only; the preflight tool under test keeps its own git settings.
+  const result = spawnSync("git", ["-c", "init.defaultBranch=main", "-c", "commit.gpgsign=false", "-c", "maintenance.auto=false", "-c", "gc.auto=0", ...args], {
     cwd,
     env: gitEnv,
     encoding: "utf8",
@@ -138,19 +141,45 @@ function preflight(args, env = {}, { cwd } = {}) {
 
 const codes = (result) => result.json.reasons.map((reason) => reason.code)
 
-function treeDigest(dir) {
-  const hash = createHash("sha256")
+// Per-entry digests of the whole tree (including .git): path -> mode + content hash.
+function treeEntries(dir) {
+  const entries = new Map()
   const walk = (current) => {
     for (const name of readdirSync(current).sort()) {
       const path = join(current, name)
       const stat = lstatSync(path)
-      hash.update(`${path}\0${stat.mode}\0`)
+      const hash = createHash("sha256").update(`${stat.mode}\0`)
       if (stat.isDirectory()) walk(path)
       else if (stat.isFile()) hash.update(readFileSync(path))
+      entries.set(path, hash.digest("hex"))
     }
   }
   walk(dir)
-  return hash.digest("hex")
+  return entries
+}
+
+function treeDigest(dir) {
+  const hash = createHash("sha256")
+  for (const [path, entry] of treeEntries(dir)) hash.update(`${path}\0${entry}\0`)
+  const digest = hash.digest("hex")
+  digests.set(digest, treeEntries(dir))
+  return digest
+}
+
+// Equal digests, or a failure naming the paths added, removed or changed.
+const digests = new Map()
+function assertSameTree(dir, before, message = "tree changed") {
+  const after = treeDigest(dir)
+  if (after === before) return
+  const was = digests.get(before)
+  const now = digests.get(after)
+  const diff = []
+  for (const [path, entry] of now) {
+    if (!was.has(path)) diff.push(`added ${path}`)
+    else if (was.get(path) !== entry) diff.push(`changed ${path}`)
+  }
+  for (const path of was.keys()) if (!now.has(path)) diff.push(`removed ${path}`)
+  assert.fail(`${message}: ${diff.join(", ")}`)
 }
 
 // ---------- [preflight] matrix ----------
@@ -163,7 +192,7 @@ test("[preflight] generic git project: generic, read-only, no stack dependency",
   assert.equal(result.json.state, "generic")
   assert.deepEqual(result.json.reasons, [])
   assert.equal(result.json.cli, undefined, "generic selection must not look for the DFWSC CLI")
-  assert.equal(treeDigest(dir), before)
+  assertSameTree(dir, before)
 })
 
 test("[preflight] non-git directory without DFWSC files: generic", () => {
@@ -210,7 +239,7 @@ test("[preflight] healthy DFWSC install (real installer): delivery and review se
   assert.equal(ship.status, 3)
   assert.equal(ship.json.state, "blocked")
   assert.deepEqual(codes(ship), ["cli-unavailable"])
-  assert.equal(treeDigest(dir), before, "preflight must not modify the project")
+  assertSameTree(dir, before, "preflight must not modify the project")
 })
 
 test("[preflight] explicit preinstalled CLI runs doctor; DFWSC_STACK_CLI is honored; bad path blocks ship", { skip: noStack }, () => {
@@ -230,7 +259,7 @@ test("[preflight] explicit preinstalled CLI runs doctor; DFWSC_STACK_CLI is hono
   const missing = preflight(["--cwd", dir, "--operation", "ship", "--cli", join(dir, "no-such-cli")])
   assert.equal(missing.json.state, "blocked")
   assert.deepEqual(codes(missing), ["cli-unavailable"])
-  assert.equal(treeDigest(dir), before, "preflight and doctor must not modify the project")
+  assertSameTree(dir, before, "preflight and doctor must not modify the project")
 })
 
 test("[preflight] subdirectory cwd resolves the repository root", { skip: noStack }, () => {
@@ -248,7 +277,7 @@ test("[preflight] malformed config is blocked and left untouched", { skip: noSta
   assert.equal(result.status, 3)
   assert.equal(result.json.state, "blocked")
   assert.ok(codes(result).includes("config-malformed"))
-  assert.equal(treeDigest(dir), before)
+  assertSameTree(dir, before)
 })
 
 test("[preflight] partial install (missing reviewer) is blocked for every operation", { skip: noStack }, () => {

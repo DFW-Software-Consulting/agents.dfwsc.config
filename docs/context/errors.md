@@ -10,6 +10,14 @@ Newest first. Before proposing a fix, search here for the failure's signature; a
 - Manual verification: a one-time offline OMP RPC probe confirmed that the native adapter observed preset changes. The probe is not a standing test or regression guard.
 - Date: 2026-12-14
 
+## `[preflight] generic git project` digest mismatch on CI (workflow-integration.test.mjs)
+- Signature: `not ok - [preflight] generic git project: generic, read-only, no stack dependency`, an AssertionError between two sha256 values, once, on PR #126 (job 156273774753, git 2.56.1); the same job passed on other runs and the test did not fail in 400 local runs.
+- Cause: not proven. Best-supported theory: the fixture's `git commit` starts a detached background `git maintenance run --auto`, which can write inside `.git` while the test hashes the tree (confirmed with `GIT_TRACE2_EVENT` that the process starts; no file change was ever observed locally). PR #126 touched only omp files that this test cannot reach.
+- Fix: the test's `git()` helper passes `-c maintenance.auto=false -c gc.auto=0` (fixture calls only; the preflight tool keeps its own git settings), and a digest mismatch now names the paths added, removed or changed. The comparison still covers all of `.git`.
+- Guard: if it fails again, the message names the path; that settles the theory.
+- Status: worked around (cause unproven)
+- Date: 2026-12-20
+
 ## checkback add --at HH:MM already passed was due at the wrong hour under GNU date (bin/checkback)
 - Signature: `checkback add --at 09:15` after 09:15 printed `due=2026-11-25T08:15:00Z` (zone UTC) instead of tomorrow 09:15; suite cases "add --at earlier than now: tomorrow", "exactly now counts as passed: tomorrow" and the local-zone "already passed" case failed under GNU coreutils date and passed under uutils date.
 - Cause: the code ran `date -d "$day $at:00 + 1 day"`. GNU date reads a signed number after a clock time as a UTC offset, so `+ 1` shifted the time by an hour instead of adding a day; uutils date accepts the relative item, which hid it.

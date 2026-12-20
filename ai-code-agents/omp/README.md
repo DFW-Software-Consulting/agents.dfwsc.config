@@ -661,6 +661,53 @@ is omp's Auto-QA tool: a report is pushed to `dev.autoqaPush.endpoint` (`https:/
 `dev.autoqa` is on and `dev.autoqaConsent` is granted (it reads `unset` here). It can send data off this machine,
 so it stays blocked; the block was not exercised live.
 
+## Free-model watch
+
+OpenCode Go changes which models are free. `extensions/free-model-watch/` watches that list so the small workers
+(`sub-small`) can use a free model on terms you accept. A zero price says nothing about data use, so each free chat
+model is classified from the Go docs privacy notes (and the public list's `training` flag): `no-training`, `trains`
+(any "contributor" model, or docs that say prompts train or improve the model), or `unknown` (anything missing,
+unclear or contradictory; never treated as no-training).
+
+- **Runs at session start.** The extension (main session only, never in subagents) shows one line from the saved
+  state when there is unseen news (a new no-training free model, or the current `sub-small` model gone, no longer
+  free or with changed terms), then, if the last successful check is more than 6 hours old, runs the check in the
+  omp process, asynchronously (not a child process: a packaged omp has no separate node, so a child started from
+  `process.execPath` would be another omp). Startup never waits for it; if it finishes during the session and finds news, the
+  line is shown then. Several sessions starting together run one check (lock file, recovered when stale); the check
+  has a 30 second overall timeout; after a failure the next try waits 30 minutes. Failures are silent in the
+  session and recorded in the state file (a failed check in `state.json`, a crashed check or handler in
+  `extension-error.json`); `cli.mjs status` shows both. The line is a UI notification: it appears in an interactive
+  session (checked in tmux) and is not shown in `omp -p` print mode, where the check still runs and the news stays unseen for the next
+  interactive session. It never switches a model. It goes live when this branch is merged (the
+  `extensions` folder is linked into `~/.omp/agent`); there is no timer to install.
+- **Sources, no credential.** `https://opencode.ai/zen/go/v1/models` (prices, type, `go.training`) and
+  `https://opencode.ai/docs/go/` (privacy notes), fetched with a generic User-Agent. The page text is parsed as data.
+- **State** in `~/.local/state/omp-free-models/` (`state.json`, `seen.json`, `backups/`), written atomically. A failed
+  fetch or parse keeps the last good state. The first run is a baseline (no "new" news).
+
+Manual commands (`F=~/.omp/agent/extensions/free-model-watch/cli.mjs`):
+
+```sh
+node $F check              # force a check now and list the free models
+node $F status             # show the saved state
+node $F use <model>        # switch sub-small by hand; refuses trains/unknown unless --allow-trains / --allow-unknown
+```
+
+`use` changes only `sub-small` roles that currently point at an `opencode-go/` model (top level and in presets),
+gives the new model the old one's one-line `retry.fallbackChains` entry, backs the config up to
+`~/.local/state/omp-free-models/backups/`, re-reads the file just before writing, and keeps all other lines and comments.
+It only accepts a model in the saved free list. A `:level` suffix on the old value (`opencode-go/x:high`) is kept
+when the new model's list entry names that level, otherwise it is dropped and `use` says so.
+
+Fetched text is data: a model id must be letters, digits, `.`, `_` or `-` (starting with a letter or digit, at
+most 81 characters). An invalid id is dropped without affecting the others; if none is valid the fetch counts as
+failed. Ids in the saved state are checked again on load and in `use`, and control characters are stripped from
+anything printed. News is marked seen only after the notice was shown. Known limits: a truncated but non-empty
+list would report the missing models as gone or paid, and if the docs page repeats a display name the last entry wins.
+
+Tests: `test/free-model-watch.test.mjs` (fixtures, no network).
+
 ## Tests
 
 From the repo root (Node with TypeScript type stripping, Node 24 here):

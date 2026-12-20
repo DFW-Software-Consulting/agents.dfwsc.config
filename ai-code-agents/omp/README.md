@@ -68,14 +68,11 @@ second run changes nothing.
 
 omp expands `${VAR}` in MCP `url`, `args` and `env` when it discovers `mcp.json`; an
 unset variable stays as literal text. Set these in your shell or secrets file:
-`BRAIN_MCP_URL`, `NEXTCLOUD_URL`, `NEXTCLOUD_USER`, `NEXTCLOUD_PASSWORD`,
+`NEXTCLOUD_URL`, `NEXTCLOUD_USER`, `NEXTCLOUD_PASSWORD`,
 `COOLIFY_URL`, `COOLIFY_TOKEN`, `SUPABASE_MCP_PROJECT_REF`, `SUPABASE_ACCESS_TOKEN`.
 The `stripe` server sources `$HOME/.secrets`. Remote servers that use OAuth are
 authorized with `/mcp reauth <name>` inside omp.
 
-- `bizxdata` requires `BIZXDATA_MCP_URL` in omp's environment. Set it to your
-  BizXData MCP endpoint before starting omp.
-- `railway` requires the Railway CLI on `PATH`. omp starts it with `railway mcp`.
 - `shopify-dev-mcp` requires `npx` (provided by npm) on `PATH`. omp starts it with
   `npx -y @shopify/dev-mcp@latest`.
 

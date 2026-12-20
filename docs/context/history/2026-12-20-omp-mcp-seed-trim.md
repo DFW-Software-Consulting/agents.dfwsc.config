@@ -9,5 +9,5 @@ Five servers in the OMP seed failed on every start: `railway` (CLI not installed
 ## Live config
 The live `~/.omp/agent/mcp.json` was trimmed the same day by the owner's decision (backup `mcp.json.bak-20261220-mcp-triage`). Setup never overwrites an existing live file, so the seed change only affects fresh installs.
 
-## Follow-up
-The OMP `git-workflow` agent still declares `mcp: brain, supabase`; `brain` no longer exists in the seed, so only `supabase` resolves there until that line is revisited.
+## Follow-up (resolved)
+The OMP `git-workflow` agent now declares `mcp: supabase` only. `brain-task-sync` is no longer autoloaded there: it writes to the Brain, and OMP has no Brain server and its `supabase` server is read-only. The agent skips the `brain-task-sync` steps, never runs `brain-task.sh` or writes Brain rows, and reports "Brain sync skipped: not available in omp". The OMP README line is updated to match.

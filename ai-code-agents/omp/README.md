@@ -108,8 +108,8 @@ Tool names map one to one: `Read` to `read`, `Glob` to `glob`, `Grep` to `grep`,
 keeps the tool set its Claude file had. Claude `effort` became `thinking-level`, and
 Claude `skills:` became `autoloadSkills`. `general-purpose` declares no tools.
 
-- MCP: `mcp: none` is set on every agent except `git-workflow` (`brain` and
-  `supabase`, which must match the server names in `mcp.json`) and `general-purpose`
+- MCP: `mcp: none` is set on every agent except `git-workflow` (`supabase`,
+  which must match the server names in `mcp.json`) and `general-purpose`
   (no `mcp` line, so it inherits every server). omp's `tools` list does not govern
   MCP tools, which is why `mcp` is set explicitly.
 - Delegation depth: omp's `task.maxRecursionDepth` defaults to 1, so a subagent

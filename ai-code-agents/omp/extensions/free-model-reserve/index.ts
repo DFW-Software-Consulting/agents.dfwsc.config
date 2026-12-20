@@ -2,8 +2,9 @@
 // authStorage.health.model(provider, { modelId, reserveFraction }), before a subagent starts and before each
 // prompt. There is no per-model setting for it (accountPolicies match OAuth accounts only, and the reserve
 // percentage is global), so this wraps that one method, once per registry, and reports a free OpenCode Go
-// model inside the reserve as healthy. Paid Go models, contributor models, Codex and Claude, a depleted
-// plan, unknown usage and every error pass through to omp unchanged. It runs in the parent and in each
+// model inside the reserve as healthy, and also when the plan is spent but the credential has no block (a
+// refused request, rate limit or 401 leaves a block, which keeps the fallback). Paid Go models, contributor
+// models, Codex and Claude, unknown usage and every error pass through to omp unchanged. It runs in the parent and in each
 // subagent session; the wrap is marked so it is applied once.
 // Off switch: OMP_FREE_MODEL_RESERVE=keep.
 import { exemptResult } from "./decide.ts"
@@ -19,7 +20,16 @@ export function makeExtension(deps: { env?: Record<string, string | undefined> }
         const health = ctx?.modelRegistry?.authStorage?.health
         if (!health || typeof health.model !== "function" || health[MARK]) return
         const original = health.model.bind(health)
-        health.model = async (provider: string, options: any) => exemptResult(provider, options?.modelId, await original(provider, options))
+        const limits = ctx.modelRegistry.authStorage.limits
+        health.model = async (provider: string, options: any) => {
+          const result = await original(provider, options)
+          if (result?.state !== "depleted") return exemptResult(provider, options?.modelId, result)
+          let blocks: unknown
+          try {
+            blocks = limits?.credentialBlocks?.(provider, options?.sessionId, options?.modelId)
+          } catch {}
+          return exemptResult(provider, options?.modelId, result, blocks)
+        }
         Object.defineProperty(health, MARK, { value: true, enumerable: false })
       } catch {
         // silent: omp keeps its own preflight

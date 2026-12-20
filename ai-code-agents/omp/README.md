@@ -271,11 +271,14 @@ Codex and Claude models or need a second API key. The extension wraps the one me
 `authStorage.health.model`, once per registry (parent and subagents), and reports a free Go model that is
 inside the reserve as healthy.
 
-Exempt: only `opencode-go` ids ending in `-free` and not containing `contributor`. Not exempt, and unchanged:
-paid Go models (`deepseek-v4.1-flash`), contributor models, Codex, Claude, a depleted plan (the fallback chain
-still runs when the plan is spent), unknown usage, and any real failure of the free model at request time (omp's
-retry chain handles that). Off switch: `OMP_FREE_MODEL_RESERVE=keep`. No config line is needed; the live
-`~/.omp/agent/extensions` link picks it up once this is merged and pulled.
+Exempt: only `opencode-go` ids ending in `-free` and not containing `contributor`, in two cases. Inside the
+reserve (`reserve` state), and with the plan spent (`depleted`) when `authStorage.limits.credentialBlocks`
+shows the credential has no block at all. A refused request, rate limit or 401 leaves a block, so a real failure
+keeps the fallback; if the block list can't be read or is empty the extension can't tell and keeps `depleted`.
+Unchanged: paid Go models (`deepseek-v4.1-flash`), contributor models, Codex, Claude, unknown usage, and any
+real failure of the free model at request time (omp's retry chain handles that). Off switch:
+`OMP_FREE_MODEL_RESERVE=keep`. No config line is needed; the live `~/.omp/agent/extensions` link picks it up
+once this is merged and pulled.
 
 Checked live on 2026-12-20 (weekly 92%, monthly 88%): a `scout` worker (`@sub-small`, the free model) ran and
 finished on `subq-savant-1.4-free` with the extension loaded (`omp -p -e`), and without it the same prompt fell

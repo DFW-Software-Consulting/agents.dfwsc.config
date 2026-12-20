@@ -13,11 +13,23 @@ export function isExemptModel(provider: unknown, modelId: unknown): boolean {
 }
 
 type Health = { state?: string; accounts?: { state?: string }[] } & Record<string, unknown>
+type Block = { blockedUntilMs?: number }
 
-// A free model inside the reserve is healthy. A real exhaustion (depleted) and unknown stay as they are, so the
-// normal fallback chain still runs when the plan is spent or the free model itself fails.
-export function exemptResult<T extends Health | undefined>(provider: unknown, modelId: unknown, result: T): T {
-  if (!result || result.state !== "reserve" || !isExemptModel(provider, modelId)) return result
-  const accounts = Array.isArray(result.accounts) ? result.accounts.map((a) => (a?.state === "reserve" ? { ...a, state: "healthy" } : a)) : result.accounts
+// The plan is spent and nothing else blocks the key: omp's credential block list is non-empty and has no entry
+// with a blockedUntilMs. A refused request, a rate limit or a 401 puts a block on the credential, so any block
+// means "real failure"; an unreadable or empty list means we cannot tell, and the answer is no.
+export function planOnlyDepleted(blocks: unknown): boolean {
+  return Array.isArray(blocks) && blocks.length > 0 && blocks.every((b: Block) => b && b.blockedUntilMs === undefined)
+}
+
+// A free model inside the reserve is healthy. A spent plan (depleted) is healthy too, but only when no real
+// block exists on the credential (`blocks`, from authStorage.limits.credentialBlocks), because OpenCode says a
+// free model still works at the limit. Unknown stays unknown, and anything blocked stays depleted, so the
+// normal fallback chain still runs when the free model itself fails.
+export function exemptResult<T extends Health | undefined>(provider: unknown, modelId: unknown, result: T, blocks?: unknown): T {
+  if (!result || !isExemptModel(provider, modelId)) return result
+  const open = result.state === "reserve" || (result.state === "depleted" && planOnlyDepleted(blocks))
+  if (!open) return result
+  const accounts = Array.isArray(result.accounts) ? result.accounts.map((a) => (a?.state === "reserve" || a?.state === "depleted" ? { ...a, state: "healthy" } : a)) : result.accounts
   return { ...result, state: "healthy", ...(accounts === undefined ? {} : { accounts }) } as T
 }

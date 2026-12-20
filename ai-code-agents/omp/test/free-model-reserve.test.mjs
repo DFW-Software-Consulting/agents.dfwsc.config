@@ -43,7 +43,29 @@ test("contributor free model is not exempt", () => {
   assert.equal(exemptResult("opencode-go", "iceman-contributor-free", result("reserve")).state, "reserve")
 })
 
-test("a real exhaustion of the free model (depleted) is not hidden, so the fallback chain still runs", () => {
+const clear = [{ credentialId: "c", blockedUntilMs: undefined }]
+const blocked = [{ credentialId: "c", blockedUntilMs: Date.now() + 60000, providerTimed: true }]
+
+test("spent plan (depleted by the usage windows only, no credential block): the free model stays healthy", () => {
+  const out = exemptResult("opencode-go", FREE, result("depleted"), clear)
+  assert.equal(out.state, "healthy")
+  assert.equal(out.accounts[0].state, "healthy")
+})
+
+test("spent plan with a paid Go model, a contributor model, Codex or Claude still falls back", () => {
+  for (const [p, m] of [["opencode-go", "deepseek-v4.1-flash"], ["opencode-go", "iceman-contributor-free"], ["openai-codex", "gpt-6.3-astra"], ["anthropic", "claude-opus-5-5"]]) {
+    assert.equal(exemptResult(p, m, result("depleted"), clear).state, "depleted", `${p}/${m}`)
+  }
+})
+
+test("a real block on the free model's credential (refused request, rate limit, 401) keeps depleted so the chain runs", () => {
+  assert.equal(exemptResult("opencode-go", FREE, result("depleted"), blocked).state, "depleted")
+  assert.equal(exemptResult("opencode-go", FREE, result("depleted"), [...clear, ...blocked]).state, "depleted")
+})
+
+test("when the block list cannot be read or is empty, depleted is kept (cannot tell safely)", () => {
+  assert.equal(exemptResult("opencode-go", FREE, result("depleted"), undefined).state, "depleted")
+  assert.equal(exemptResult("opencode-go", FREE, result("depleted"), []).state, "depleted")
   assert.equal(exemptResult("opencode-go", FREE, result("depleted")).state, "depleted")
 })
 
@@ -58,7 +80,7 @@ test("unknown and healthy usage change nothing; Codex and Claude keep the reserv
 
 // ---- wiring: the extension wraps authStorage.health.model once per registry ----
 
-function harness({ calls = [], states = {} } = {}) {
+function harness({ calls = [], states = {}, blocks = clear } = {}) {
   const health = {
     async model(provider, opts) {
       calls.push([provider, opts?.modelId])
@@ -67,7 +89,14 @@ function harness({ calls = [], states = {} } = {}) {
     },
   }
   const handlers = {}
-  const ctx = (extra = {}) => ({ modelRegistry: { authStorage: { health } }, ...extra })
+  const limits = {
+    credentialBlocks: (provider, sessionId, modelId) => {
+      calls.push(["blocks", provider, modelId])
+      if (blocks === "throw") throw new Error("no blocks")
+      return blocks
+    },
+  }
+  const ctx = (extra = {}) => ({ modelRegistry: { authStorage: { health, limits } }, ...extra })
   return { health, handlers, ctx, pi: { on: (e, f) => void (handlers[e] = f) }, calls }
 }
 
@@ -80,6 +109,22 @@ test("wiring: after session_start the preflight sees free as healthy and paid as
   assert.equal((await h.health.model("opencode-go", { modelId: "iceman-contributor-free" })).state, "reserve")
   assert.equal((await h.health.model("openai-codex", { modelId: "gpt-6.3-astra" })).state, "reserve")
   assert.equal(h.calls.length, 4)
+})
+
+test("wiring: a spent plan keeps the free model; a refused free request (credential blocked) falls back every time, with no loop", async () => {
+  const spent = harness({ states: { [`opencode-go/${FREE}`]: "depleted", "opencode-go/deepseek-v4.1-flash": "depleted" } })
+  makeExtension({})(spent.pi)
+  await spent.handlers.session_start({}, spent.ctx())
+  assert.equal((await spent.health.model("opencode-go", { modelId: FREE, sessionId: "s" })).state, "healthy")
+  assert.equal((await spent.health.model("opencode-go", { modelId: "deepseek-v4.1-flash", sessionId: "s" })).state, "depleted")
+  const refused = harness({ states: { [`opencode-go/${FREE}`]: "depleted" }, blocks: blocked })
+  makeExtension({})(refused.pi)
+  await refused.handlers.session_start({}, refused.ctx())
+  for (let i = 0; i < 3; i++) assert.equal((await refused.health.model("opencode-go", { modelId: FREE })).state, "depleted")
+  const broken = harness({ states: { [`opencode-go/${FREE}`]: "depleted" }, blocks: "throw" })
+  makeExtension({})(broken.pi)
+  await broken.handlers.session_start({}, broken.ctx())
+  assert.equal((await broken.health.model("opencode-go", { modelId: FREE })).state, "depleted")
 })
 
 test("wiring: wrapped once even when session_start runs for the parent and each subagent", async () => {

@@ -19,7 +19,7 @@ const OFF = "/home/someone/.omp/agent/delegate-gate.off"
 const gate = (over) =>
   decideGate({ tool: "bash", input: { command: "echo hi > f" }, agentKind: "main", offFile: { exists: false }, env: {}, now: NOW, ...over })
 
-const ALLOWED = ["read", "glob", "grep", "task", "wait", "todo", "ask", "recall", "reflect", "retain", "context_notes", "new_context"]
+const ALLOWED = ["read", "task", "wait", "todo", "ask", "recall", "reflect", "retain", "context_notes", "new_context"]
 
 test("the main agent allow-list is exactly the coordination tools plus bash (read-only, see delegate-gate-bash.test.mjs), write and edit", () => {
   assert.deepEqual([...MAIN_TOOLS].sort(), [...ALLOWED, "bash", "write", "edit"].sort())

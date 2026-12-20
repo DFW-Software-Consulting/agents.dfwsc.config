@@ -28,7 +28,7 @@ const ALLOWED = [
   "git tag -l --sort=-version:refname", "git tag --list --sort=taggerdate",
   // rule 7: ordinary repo names, including dots inside a name
   // a tilde that bash would not expand: after a revision, quoted, or not after = or : (HEAD~1, main~3..HEAD, HEAD~2:path)
-  "git diff --stat HEAD~1", "git diff --stat main~3..HEAD", "git show HEAD~2:README.md | head -n 20", "git log -n 5 --grep='=~'", "git log -n 5 --grep='a:~b'", "git log -n 5 --grep=a~b",
+  "git diff --stat HEAD~1", "git diff --stat main~3..HEAD", "git show HEAD~2:README.md | head -n 20", "git log -n 5 --author='=~'", "git log -n 5 --author='a:~b'", "git log -n 5 --author=a~b",
   "gh pr view 5 -R a/b | head -n 50", "gh pr view 5 --repo a.b/c.d --json number", "gh pr view 5 -R a/..b --json number", "gh repo view a/b --json name",
 ]
 
@@ -70,7 +70,7 @@ const REFUSED = [
   ["git branch --sort=signature", /signature/], ["git branch --sort=-signature", /signature/], ["git branch --sort=authorname", /authorname/], ["git branch --sort=refname:short", /refname:short/], ["git branch --sort=--refname", /--refname/], ["git branch --sort=", /--sort/],
   ["git tag -l --sort=signature", /signature/], ["git tag --list --sort=-signature", /signature/], ["git tag -l --sort=taggername", /taggername/],
   // an unquoted ~ right after = or : inside a word, where bash expands it
-  ["git log -n 5 --grep=~x", /~/], ["git log -n 5 --format=a:~/b", /~/], ["ls x=~/y", /~/], ["git log -n 5 --grep=a=~b", /~/], ["git log -n 5 --grep=a:~", /~/],
+  ["git log -n 5 --author=~x", /~/], ["git log -n 5 --format=a:~/b", /~/], ["ls x=~/y", /~/], ["git log -n 5 --author=a=~b", /~/], ["git log -n 5 --author=a:~", /~/],
   // rule 7: "." and ".." as owner or name
   ["gh pr view 5 --repo ./b | head -n 5", /\.\/b/], ["gh pr view 5 -R a/.. | head -n 5", /a\/\.\./], ["gh pr view 5 -R ../b | head -n 5", /\.\.\/b/], ["gh pr view 5 -R ./. | head -n 5", /\.\/\./],
   ["gh issue list --repo ../x", /\.\.\/x/], ["gh run list -R a/.", /a\/\./],

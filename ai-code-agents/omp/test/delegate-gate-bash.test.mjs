@@ -27,14 +27,14 @@ const ALLOWED = [
   "git branch -a", "git branch -vv", "git branch --show-current", "git branch --list 'feat/*'", "git branch --contains abc123", "git branch --merged main",
   "git remote", "git worktree list", "git stash list", "git tag -l", "git tag --list 'v1.*'",
   "git blame -L 1,20 src/a.ts | head -n 20", "git blame src/a.ts | head -n 50", "git diff main..HEAD | head -n 100", "git diff --stat main...HEAD", "git diff --stat -- src/a.ts", "git diff --stat HEAD~1..HEAD",
-  "git ls-files | head -n 50", "git ls-files --others --exclude-standard | head -n 20", "git describe --tags", "git describe --always --abbrev=8",
+  "git describe --tags", "git describe --always --abbrev=8",
   "gh pr view 5 --repo a/b | head -n 100", "gh pr view 5 | head -n 100", "gh pr view --json title,state", "gh pr view 5 -R a/b --comments | head -n 100", "gh pr list --limit 20", "gh pr list -L 20 --state open", "gh pr status", "gh pr checks 5",
   "gh pr diff 5 --name-only", "gh pr diff 5 | head -n 200", "gh issue view 3 | head -n 100", "gh issue list --limit 10", "gh run list --limit 5", "gh run view 1", "gh run view 1 --log-failed | head -n 100", "gh run view 1 --log | head -n 200",
   "gh repo view --json name", "gh repo view a/b | head -n 50", "gh auth status",
   "ls", "ls -la", "ls -lah src", "pwd", "git status | wc -l", "git status | head -n 5", "git status | head -n5", "git status | head -5", "git log -n 50 | tail -n 20", "git log -n 50 | tail -20", "git log -n 50 | tail -n20", "ls | wc -l | head -n 3",
   "git status | head", "git status | tail", "stat a.txt", "which node", "date", "date +%s", "date -u", "whoami", "uname -a",
   "git status && git diff --stat", "git status; git log -n 3", "git status || pwd", "git status | head -n 20", "git status && git diff | head -n 20",
-  "  git   status  ", "git\tstatus", 'git log --grep="fix: x" -n 5', "git log --author='A B' -n 5",
+  "  git   status  ", "git\tstatus", 'git log --author="fix: x" -n 5', "git log --author='A B' -n 5",
 ]
 
 test("main is allowed each quick read-only command", () => {

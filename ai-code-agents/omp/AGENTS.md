@@ -16,7 +16,9 @@ The imported rules were written for Claude Code. In omp:
 - In omp the main session is always the orchestrator. Its `bash` is limited to a
   short list of read-only commands (`git status`, `git diff --stat`, `git log -n 5`,
   `gh pr view 5 --json state`, `ls`, ...; one short line, no redirects or expansions;
-  long output must end in `| head -n N`); everything
+  long output must end in `| head -n N`); it never searches (no `grep`/`glob` tool, no
+  grep, find, rg or `git grep` in the shell, no directory reads) and hands every lookup to a
+  small worker (`codebase-locator`, `Explore`, `scout`); everything
   else, including tests, builds and writes, goes to a subagent.
 - Enforced in omp by extensions: the delegation gate, and the Claude hook scripts
   through the hook bridge: the git-safety gates on shell commands, the worktree and

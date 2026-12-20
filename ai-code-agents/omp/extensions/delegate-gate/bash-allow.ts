@@ -17,6 +17,12 @@
 //    `timeout` is optional: without it omp's own default applies. Other allowed commands (ls, git status, git branch,
 //    git tag, gh list views, ...) have no limit, accepted. The head limits lines, not bytes.
 //
+// 5. Searching is not allowed: the main agent hands every lookup to a small worker. No command that searches file
+//    names or contents is on the list (grep and its kin, find, fd, locate, tree, git grep, git ls-files, recursive ls),
+//    and git log / rev-list refuse --grep, -S and -G (searching history by content). The refusal says so and names the
+//    lookup agents (SEARCH_HELP). `git log --author` and `gh ... --search` search commit or issue metadata, not files,
+//    and stay.
+//
 // Nothing here writes a working file or history; git status and git diff may refresh git's own .git/index stat cache.
 //
 // Not covered, accepted: a repo config planted in the session's own folder (core.fsmonitor,
@@ -296,16 +302,16 @@ const GIT: Record<string, Spec> = {
   diff: { bare: [...DIFF_BARE, "--cached", "--staged", "--merge-base", "-w", "-b", "-M", "-s"], short: "pwbMs", values: DIFF_VALUES, dashdash: true, positional: INSIDE, need: patchNeed },
   show: { bare: [...DIFF_BARE, "--oneline", "--abbrev-commit", "-w", "-b", "-M", "-s"], short: "pwbMs", values: { ...DIFF_VALUES, "--format": { check: format }, "--pretty": { check: format } }, dashdash: true, need: () => "head" }, // always: `git show --stat HEAD:bigfile` prints the blob
   log: {
-    bare: [...DIFF_BARE, "--oneline", "--graph", "--decorate", "--no-decorate", "--abbrev-commit", "--no-merges", "--merges", "--first-parent", "--reverse", "--all", "--branches", "--tags", "--remotes", "--follow", "--date-order", "--topo-order", "--author-date-order", "--full-history", "--simplify-by-decoration", "--left-right", "--cherry-pick", "--cherry-mark", "--all-match", "--ancestry-path", "-i", "--regexp-ignore-case", "-s"],
-    short: "pis",
-    values: { ...COUNT, ...DIFF_VALUES, "--skip": { check: num(1000000) }, "--format": { check: format }, "--pretty": { check: format }, "--author": { check: free }, "--committer": { check: free }, "--grep": { check: free }, "--since": { check: free }, "--until": { check: free }, "--after": { check: free }, "--before": { check: free }, "--date": { check: free }, "-S": { check: free }, "-G": { check: free } },
+    bare: [...DIFF_BARE, "--oneline", "--graph", "--decorate", "--no-decorate", "--abbrev-commit", "--no-merges", "--merges", "--first-parent", "--reverse", "--all", "--branches", "--tags", "--remotes", "--follow", "--date-order", "--topo-order", "--author-date-order", "--full-history", "--simplify-by-decoration", "--left-right", "--cherry-pick", "--cherry-mark", "--ancestry-path", "-s"],
+    short: "ps",
+    values: { ...COUNT, ...DIFF_VALUES, "--skip": { check: num(1000000) }, "--format": { check: format }, "--pretty": { check: format }, "--author": { check: free }, "--committer": { check: free }, "--since": { check: free }, "--until": { check: free }, "--after": { check: free }, "--before": { check: free }, "--date": { check: free } },
     digits: num(MAX_COUNT),
     dashdash: true,
     need: countNeed(),
   },
   "rev-list": {
     bare: ["--count", "--oneline", "--abbrev-commit", "--parents", "--no-merges", "--merges", "--first-parent", "--reverse", "--all", "--left-right", "--left-only", "--right-only", "--ancestry-path"],
-    values: { ...COUNT, "--skip": { check: num(1000000) }, "--since": { check: free }, "--until": { check: free }, "--author": { check: free }, "--grep": { check: free } },
+    values: { ...COUNT, "--skip": { check: num(1000000) }, "--since": { check: free }, "--until": { check: free }, "--author": { check: free } },
     digits: num(MAX_COUNT),
     dashdash: true,
     need: (p, shown) => (p.counted || p.flags.has("--count") ? undefined : { refuse: `${shown} is unbounded: give --count or -n N, --max-count=N or -N with N at most ${MAX_COUNT}` }),
@@ -328,7 +334,6 @@ const GIT: Record<string, Spec> = {
     positional: noPositionalUnless(["-l", "--list"]),
   },
   blame: { bare: ["-w", "-s", "-e", "--porcelain", "--line-porcelain"], short: "wse", values: { "-L": { check: free } }, dashdash: true, need: () => "head" },
-  "ls-files": { bare: ["-c", "--cached", "-m", "--modified", "-o", "--others", "-d", "--deleted", "-s", "--stage", "--exclude-standard", "--full-name", "--directory", "--no-empty-directory"], short: "cmods", dashdash: true, need: () => "head" },
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -390,11 +395,46 @@ const READERS: Record<string, Spec> = {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Searching
+
+// Shown in every refusal of a search (shell, grep and glob tools, directory or pattern reads). It names lookup agents that
+// exist (agents/ holds codebase-locator, codebase-analyzer and Explore; scout is omp's built-in) and says not to retry, so
+// the main agent spawns a worker once instead of looping on another way to search.
+export const SEARCH_HELP =
+  "The main agent does not search file names or contents: hand the lookup to a small worker subagent through the task tool, agent `codebase-locator` (where things live), `Explore` or `scout` (broad searches) or `codebase-analyzer` (how code works), and use its answer. Do not retry this search with another tool, flag or shell form; read a file only to check a worker's result or a path the user or a worker named."
+
+const SEARCH_COMMANDS = new Set(["grep", "egrep", "fgrep", "rgrep", "zgrep", "zegrep", "zfgrep", "bzgrep", "xzgrep", "rg", "ripgrep", "ag", "ack", "ack-grep", "pt", "sift", "ugrep", "ug", "find", "gfind", "fd", "fdfind", "locate", "mlocate", "plocate", "slocate", "tree", "fzf", "ast-grep", "sg", "semgrep", "ctags"])
+const WRAPPERS = new Set(["env", "command", "xargs", "sudo", "doas", "nice", "ionice", "time", "exec", "nohup", "setsid", "builtin", "timeout", "stdbuf", "watch"])
+const base = (w: string) => (w.split("/").pop() ?? w).toLowerCase()
+const refuseSearch = (shown: string) => `${q(shown.slice(0, 60))} searches file names or contents. ${SEARCH_HELP}`
+
+// Returns the refusal when the segment searches by name, by flag or through a wrapper, or undefined.
+function searchRefusal(words: string[]): string | undefined {
+  const shown = words.join(" ")
+  // The command itself, also behind env, xargs, sudo, VAR=x and similar wrappers, with any path or capitals.
+  for (let i = 0; i < Math.min(words.length, 6); i++) {
+    if (i > 0 && !(WRAPPERS.has(base(words[0])) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0]))) break
+    if (SEARCH_COMMANDS.has(base(words[i]))) return refuseSearch(shown)
+  }
+  if (base(words[0]) === "git") {
+    // `git grep`, also behind global options (`git -C dir grep`, `git --no-pager grep`).
+    if (words.slice(1, 8).some((w) => w.toLowerCase() === "grep") && (words[1].startsWith("-") || words[1].toLowerCase() === "grep")) return refuseSearch(shown)
+    // Searching history by content or message.
+    if (words.slice(1).some((w) => /^--grep(=|$)/.test(w) || /^-[SG]/.test(w) || /^--pickaxe/.test(w) || /^--(invert-grep|all-match)$/.test(w))) return refuseSearch(shown)
+    if (words.slice(1, 4).includes("ls-files")) return refuseSearch(shown) // lists every tracked file name
+  }
+  if (words[0] === "ls" && words.slice(1).some((w) => w === "--recursive" || /^-[A-Za-z]*R/.test(w))) return refuseSearch(shown)
+  return undefined
+}
+
+// ---------------------------------------------------------------------------------------------
 // Judging
 
 type Judged = { parsed: Parsed; need: Need; pipeOnly?: boolean }
 
 function judge(words: string[]): Judged | string {
+  const searched = searchRefusal(words)
+  if (searched) return searched
   const first = words[0]
   if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(first)) return `the word ${q(first)} sets a variable; the main agent's bash does not keep or pass state`
   if (first === "git") {

@@ -256,6 +256,36 @@ is merged and pulled in the primary checkout; no config line is needed. Checked 
 (`omp -p -e <copy>`): the parent moved to Claude before its first request and an `executor` worker ran on
 `anthropic/claude-sonnet-5-5` (session log). Switching back is only tested with fixtures.
 
+## Free OpenCode Go models skip the usage reserve
+
+`omp/extensions/free-model-reserve/` keeps the free OpenCode Go models (`opencode-go/*-free`, such as
+`subq-savant-1.4-free`) usable when the Go plan is nearly used up. OpenCode's own docs say a free model still
+works at the plan limit, but omp counts it against the plan: the Go usage report is per API key, and
+`retry.usageReservePct` (10) falls back before the first request once the weekly window passes 90%. Every live
+run showed `usage-preflight` falling to `gpt-5.6-luna` at once.
+
+There is no native per-model switch: the reserve is one global percentage, `auth.accountPolicies` match OAuth
+accounts only (`forCredential` returns nothing for an API key), and the other native exits (lower the global
+percentage, turn `usageAwareFallback` off, a separate provider entry) also drop the reserve for paid Go,
+Codex and Claude models or need a second API key. The extension wraps the one method omp's preflight calls,
+`authStorage.health.model`, once per registry (parent and subagents), and reports a free Go model that is
+inside the reserve as healthy.
+
+Exempt: only `opencode-go` ids ending in `-free` and not containing `contributor`, in two cases. Inside the
+reserve (`reserve` state), and with the plan spent (`depleted`) when `authStorage.limits.credentialBlocks`
+shows the credential has no block at all. A refused request, rate limit or 401 leaves a block, so a real failure
+keeps the fallback; if the block list can't be read or is empty the extension can't tell and keeps `depleted`.
+Unchanged: paid Go models (`deepseek-v4.1-flash`), contributor models, Codex, Claude, unknown usage, and any
+real failure of the free model at request time (omp's retry chain handles that). Off switch:
+`OMP_FREE_MODEL_RESERVE=keep`. No config line is needed; the live `~/.omp/agent/extensions` link picks it up
+once this is merged and pulled.
+
+Checked live on 2026-12-20 (weekly 92%, monthly 88%): a `scout` worker (`@sub-small`, the free model) ran and
+finished on `subq-savant-1.4-free` with the extension loaded (`omp -p -e`), and without it the same prompt fell
+back with trigger `usage-preflight`. The free model answered a file lookup through the `read` tool in about
+20 seconds with no tool-call error. The wrap reaches into omp's internals, so rerun a short worker after an omp
+upgrade.
+
 ## Orchestrator mode
 
 The main omp session is always the orchestrator. `omp/APPEND_SYSTEM.md` (omp loads

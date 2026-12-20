@@ -1,0 +1,113 @@
+// Tests for the omp free-model-reserve extension: the free OpenCode Go models skip omp's usage reserve
+// (they stay usable when the Go plan is nearly used up); paid Go models, contributor models and every other
+// provider keep the reserve. Fakes only: no network, no model calls.
+
+import assert from "node:assert/strict"
+import { dirname, join } from "node:path"
+import test from "node:test"
+import { fileURLToPath } from "node:url"
+
+const ompRoot = join(dirname(fileURLToPath(import.meta.url)), "..")
+const { isExemptModel, exemptResult } = await import(join(ompRoot, "extensions/free-model-reserve/decide.ts"))
+const { makeExtension } = await import(join(ompRoot, "extensions/free-model-reserve/index.ts"))
+
+const FREE = "subq-savant-1.4-free"
+const acct = (state) => ({ credentialId: "c", credentialType: "api_key", state, remainingFraction: 0.08 })
+const result = (state) => ({ state, accounts: [acct(state)] })
+
+test("isExemptModel: only opencode-go ids ending in -free, never contributor", () => {
+  assert.equal(isExemptModel("opencode-go", FREE), true)
+  assert.equal(isExemptModel("opencode-go", "deepseek-v4.1-flash"), false)
+  assert.equal(isExemptModel("opencode-go", "iceman-contributor-free"), false)
+  assert.equal(isExemptModel("opencode-go", "Contributor-Free"), false)
+  assert.equal(isExemptModel("opencode-go", "free-looking-paid"), false)
+  assert.equal(isExemptModel("openai-codex", FREE), false)
+  assert.equal(isExemptModel("anthropic", FREE), false)
+  assert.equal(isExemptModel(undefined, FREE), false)
+  assert.equal(isExemptModel("opencode-go", undefined), false)
+})
+
+test("free model with the plan inside the reserve is reported healthy, accounts kept", () => {
+  const out = exemptResult("opencode-go", FREE, result("reserve"))
+  assert.equal(out.state, "healthy")
+  assert.equal(out.accounts.length, 1)
+  assert.equal(out.accounts[0].state, "healthy")
+  assert.equal(out.accounts[0].remainingFraction, 0.08)
+})
+
+test("paid Go model with the plan inside the reserve still reports reserve", () => {
+  assert.equal(exemptResult("opencode-go", "deepseek-v4.1-flash", result("reserve")).state, "reserve")
+})
+
+test("contributor free model is not exempt", () => {
+  assert.equal(exemptResult("opencode-go", "iceman-contributor-free", result("reserve")).state, "reserve")
+})
+
+test("a real exhaustion of the free model (depleted) is not hidden, so the fallback chain still runs", () => {
+  assert.equal(exemptResult("opencode-go", FREE, result("depleted")).state, "depleted")
+})
+
+test("unknown and healthy usage change nothing; Codex and Claude keep the reserve", () => {
+  assert.equal(exemptResult("opencode-go", FREE, result("unknown")).state, "unknown")
+  assert.equal(exemptResult("opencode-go", FREE, result("healthy")).state, "healthy")
+  assert.equal(exemptResult("openai-codex", "gpt-6.3-astra", result("reserve")).state, "reserve")
+  assert.equal(exemptResult("anthropic", "claude-opus-5-5", result("reserve")).state, "reserve")
+  assert.equal(exemptResult("opencode-go", FREE, undefined), undefined)
+  assert.deepEqual(exemptResult("opencode-go", FREE, { state: "reserve" }), { state: "healthy" })
+})
+
+// ---- wiring: the extension wraps authStorage.health.model once per registry ----
+
+function harness({ calls = [], states = {} } = {}) {
+  const health = {
+    async model(provider, opts) {
+      calls.push([provider, opts?.modelId])
+      if (states.throw) throw new Error("boom")
+      return result(states[`${provider}/${opts?.modelId}`] ?? "reserve")
+    },
+  }
+  const handlers = {}
+  const ctx = (extra = {}) => ({ modelRegistry: { authStorage: { health } }, ...extra })
+  return { health, handlers, ctx, pi: { on: (e, f) => void (handlers[e] = f) }, calls }
+}
+
+test("wiring: after session_start the preflight sees free as healthy and paid as reserve; the original is still called", async () => {
+  const h = harness()
+  makeExtension({})(h.pi)
+  await h.handlers.session_start({}, h.ctx())
+  assert.equal((await h.health.model("opencode-go", { modelId: FREE, reserveFraction: 0.1 })).state, "healthy")
+  assert.equal((await h.health.model("opencode-go", { modelId: "deepseek-v4.1-flash" })).state, "reserve")
+  assert.equal((await h.health.model("opencode-go", { modelId: "iceman-contributor-free" })).state, "reserve")
+  assert.equal((await h.health.model("openai-codex", { modelId: "gpt-6.3-astra" })).state, "reserve")
+  assert.equal(h.calls.length, 4)
+})
+
+test("wiring: wrapped once even when session_start runs for the parent and each subagent", async () => {
+  const h = harness()
+  makeExtension({})(h.pi)
+  await h.handlers.session_start({}, h.ctx())
+  const wrapped = h.health.model
+  await h.handlers.session_start({}, h.ctx({ agent: { kind: "sub" } }))
+  assert.equal(h.health.model, wrapped)
+  await h.health.model("opencode-go", { modelId: FREE })
+  assert.equal(h.calls.length, 1)
+})
+
+test("wiring: a failing preflight still throws to omp (which fails open); missing authStorage is silent", async () => {
+  const h = harness({ states: { throw: true } })
+  makeExtension({})(h.pi)
+  await h.handlers.session_start({}, h.ctx())
+  await assert.rejects(() => h.health.model("opencode-go", { modelId: FREE }))
+  const bare = harness()
+  makeExtension({})(bare.pi)
+  assert.equal(await bare.handlers.session_start({}, { modelRegistry: {} }), undefined)
+  assert.equal(await bare.handlers.session_start({}, undefined), undefined)
+})
+
+test("wiring: OMP_FREE_MODEL_RESERVE=keep leaves the preflight alone", async () => {
+  const h = harness()
+  const original = h.health.model
+  makeExtension({ env: { OMP_FREE_MODEL_RESERVE: "keep" } })(h.pi)
+  assert.deepEqual(Object.keys(h.handlers), [])
+  assert.equal(h.health.model, original)
+})

@@ -36,7 +36,7 @@ function configuredCandidates(input: Selectors | undefined, roles: TaskRouting["
 
 // Deliberately classify concrete managed small model families, not role names: a preset can
 // point @sub-small at a larger model. Unclassified selectors need a reason, too.
-const smallModel = /^(?:(?:anthropic\/)?claude-haiku-\d+(?:[-.][\w]+)*|(?:openai-codex\/)?gpt-6-luna)(?::[\w-]+)?$/i
+const smallModel = /^(?:(?:anthropic\/)?claude-haiku-\d+(?:[-.][\w]+)*|(?:(?:openai-codex|opencode-go)\/)?gpt-(?:5\.6|6)-luna|opencode-go\/deepseek-v4\.1-flash|opencode-go\/(?!\S*contributor)[\w.-]+-free)(?::[\w-]+)?$/i
 const reasonLabel = /^\s*(?:(?:[-*+]|\d+[.)])\s+)?(?:\*\*|__)?model\s+reason(?:\*\*|__)?\s*:\s*(.*)$/i
 const placeholder = /^(?:todo|tbd|na|n\/a|none|placeholder|fixme)$/
 const filler = /^(?:sonnet|opus|haiku|fable|inherit|luna|sol|astra|model|suggested|default|the|for|this|agent|a|is|why|reason)$/

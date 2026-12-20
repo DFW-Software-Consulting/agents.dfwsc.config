@@ -39,7 +39,37 @@ const readJson = (path) => {
     return null
   }
 }
-export const loadState = (stateDir) => readJson(join(stateDir, "state.json"))
+// Fetched or saved text is data. A model id must be safe in a shell, in YAML and in a terminal: letters, digits,
+// ".", "_" and "-", starting with a letter or digit. Every real id in the public list fits this.
+export const validId = (id) => typeof id === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/.test(id)
+// Control characters (including ESC and BEL) never reach a terminal.
+export const clean = (s, max = 300) => String(s ?? "").replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").slice(0, max)
+const TERMS = new Set(["no-training", "trains", "unknown"])
+const STATUSES = new Set(["ok", "gone", "not-free", "terms-changed"])
+const KINDS = new Set(["new", "gone", "paid", "changed", "current"])
+const termsOf = (t) => (TERMS.has(t) ? t : "unknown")
+
+// Reads the state file and drops or cleans anything a hostile or damaged file could carry.
+export function loadState(stateDir) {
+  const raw = readJson(join(stateDir, "state.json"))
+  if (!raw) return null
+  const models = {}
+  for (const [id, m] of Object.entries(raw.models && typeof raw.models === "object" ? raw.models : {})) {
+    if (!validId(id)) continue
+    models[id] = { name: clean(m?.name, 100), terms: termsOf(m?.terms) }
+    if (Array.isArray(m?.efforts)) models[id].efforts = m.efforts.filter((e) => typeof e === "string" && /^[a-z]{1,10}$/.test(e)).slice(0, 10)
+  }
+  const num = (v) => (Number.isFinite(v) ? v : null)
+  const news = (Array.isArray(raw.news) ? raw.news : [])
+    .filter((n) => n && validId(n.id) && KINDS.has(n.kind) && Number.isFinite(n.seq))
+    .map((n) => ({ seq: n.seq, at: num(n.at), kind: n.kind, id: n.id, name: n.name == null ? undefined : clean(n.name, 100), terms: n.terms == null ? undefined : termsOf(n.terms), from: n.from == null ? undefined : termsOf(n.from), to: n.to == null ? undefined : termsOf(n.to), status: STATUSES.has(n.status) ? n.status : undefined }))
+  const current = raw.current && validId(raw.current.id) && STATUSES.has(raw.current.status) ? { id: raw.current.id, status: raw.current.status } : null
+  return {
+    version: 1, checkedAt: num(raw.checkedAt), lastAttemptAt: num(raw.lastAttemptAt), nextTryAfter: num(raw.nextTryAfter),
+    lastFailure: raw.lastFailure ? { at: num(raw.lastFailure.at), message: clean(raw.lastFailure.message) } : null,
+    models, news, newsSeq: Number.isFinite(raw.newsSeq) ? raw.newsSeq : 0, current,
+  }
+}
 export const loadSeen = (stateDir) => {
   const s = readJson(join(stateDir, "seen.json"))
   return { seq: Number.isFinite(s?.seq) ? s.seq : 0 }
@@ -55,19 +85,20 @@ export function parseModels(json) {
   const data = json?.data
   if (!Array.isArray(data)) throw new Error("model list has no data array")
   const out = data
-    .filter((m) => m && typeof m.id === "string")
+    .filter((m) => m && validId(m.id))
     .map((m) => {
       const inP = m.cost?.text?.input?.price
       const outP = m.cost?.text?.output?.price
       return {
         id: m.id,
-        name: typeof m.name === "string" ? m.name : m.id,
+        name: typeof m.name === "string" ? clean(m.name, 100) : m.id,
+        efforts: Array.isArray(m.capabilities?.reasoning?.effort) ? m.capabilities.reasoning.effort.filter((e) => typeof e === "string" && /^[a-z]{1,10}$/.test(e)).slice(0, 10) : [],
         type: m.type,
         free: m.type === "chat" && inP === 0 && outP === 0,
         training: typeof m.go?.training === "boolean" ? m.go.training : null,
       }
     })
-  if (!out.some((m) => m.type === "chat")) throw new Error("model list has no chat models")
+  if (!out.some((m) => m.type === "chat")) throw new Error("model list has no chat models with a valid id")
   return out
 }
 
@@ -202,7 +233,7 @@ export async function runCheck({ stateDir, configPath, fetchImpl = globalThis.fe
       return { ok: true, news: next.news.filter((n) => n.seq > (prev?.newsSeq ?? 0)), state: next }
     } catch (e) {
       const base = prev ?? emptyState()
-      const message = String(e?.message ?? e).slice(0, 300)
+      const message = clean(e?.message ?? e)
       const failed = { ...base, lastAttemptAt: now, nextTryAfter: now + RETRY_AFTER_FAILURE_MS, lastFailure: { at: now, message } }
       try {
         writeAtomic(join(stateDir, "state.json"), JSON.stringify(failed, null, 2) + "\n")
@@ -217,7 +248,7 @@ export async function runCheck({ stateDir, configPath, fetchImpl = globalThis.fe
 
 function buildState(prev, all, terms, currentId, now) {
   const free = {}
-  for (const m of all) if (m.free) free[m.id] = { name: m.name, terms: classify(m, terms) }
+  for (const m of all) if (m.free) free[m.id] = { name: m.name, terms: classify(m, terms), efforts: m.efforts }
   const byId = new Map(all.map((m) => [m.id, m]))
   let seq = prev?.newsSeq ?? 0
   const fresh = []
@@ -267,7 +298,7 @@ export function noticeFor(state, seen, cli) {
   if (good.length) {
     parts.push(`new no-training free model${good.length > 1 ? "s" : ""}: ${good.slice(0, 2).join(", ")}${good.length > 2 ? ` (+${good.length - 2})` : ""}; switch: ${cli} use opencode-go/${good[0]}`)
   }
-  return parts.length ? `Free OpenCode Go models: ${parts.join("; ")}` : null
+  return parts.length ? clean(`Free OpenCode Go models: ${parts.join("; ")}`, 400) : null
 }
 
 // ---- use ------------------------------------------------------------------------------------------------------------------
@@ -275,7 +306,10 @@ const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 
 // Rewrites every sub-small role (top-level or in a preset) that currently points at an opencode-go model, and gives
 // the new model the old one's fallback chain when the old one has a one-line chain. Everything else is left byte for byte.
-export function rewriteConfig(text, newId) {
+// `efforts` are the thinking levels the new model supports; a `:level` suffix on the old value is kept only when
+// the new model supports that level, otherwise it is dropped and a note says so.
+export function rewriteConfig(text, newId, efforts = []) {
+  if (!validId(newId)) throw new Error("invalid model id")
   const lines = text.split("\n")
   const changed = []
   const notes = []
@@ -288,8 +322,12 @@ export function rewriteConfig(text, newId) {
     while (j >= 0 && (lines[j].trim() === "" || lines[j].trim().startsWith("#") || indentOf(lines[j]) >= indentOf(line))) j--
     if (j < 0 || !/^\s*modelRoles:\s*$/.test(lines[j])) return
     if (m[2] === newId) return
-    lines[i] = `${m[1]}opencode-go/${newId}${m[4]}`
-    changed.push({ line: i + 1, from: `opencode-go/${m[2]}${m[3] ?? ""}`, to: `opencode-go/${newId}` })
+    const level = m[3]?.slice(1)
+    const keep = level && efforts.includes(level)
+    if (level && !keep) notes.push(`dropped :${level} on line ${i + 1}: ${newId} does not list that level`)
+    const suffix = keep ? m[3] : ""
+    lines[i] = `${m[1]}opencode-go/${newId}${suffix}${m[4]}`
+    changed.push({ line: i + 1, from: `opencode-go/${m[2]}${m[3] ?? ""}`, to: `opencode-go/${newId}${suffix}` })
     chainFor.add(m[2])
   })
   const hasKey = (id) => lines.some((l) => new RegExp(`^\\s+opencode-go/${esc(id)}:`).test(l))
@@ -304,7 +342,9 @@ export function rewriteConfig(text, newId) {
       notes.push(`no one-line fallback chain found for opencode-go/${old}; none copied`)
       continue
     }
-    lines.splice(at + 1, 0, lines[at].replace(`opencode-go/${old}:`, `opencode-go/${newId}:`))
+    const fromKey = `opencode-go/${old}:`
+    const toKey = `opencode-go/${newId}:`
+    lines.splice(at + 1, 0, lines[at].replace(fromKey, () => toKey))
     chain = true
   }
   return { text: lines.join("\n"), changed, chain, notes }
@@ -313,6 +353,7 @@ export function rewriteConfig(text, newId) {
 export function useModel({ stateDir, configPath, model, now = Date.now(), allowTrains = false, allowUnknown = false, beforeWrite }) {
   const id = String(model ?? "").replace(/^opencode-go\//, "")
   if (!id) throw new Error("usage: use <model> [--allow-trains] [--allow-unknown]")
+  if (!validId(id)) throw new Error("invalid model id: letters, digits, '.', '_' and '-' only")
   const state = loadState(stateDir)
   if (!state || state.checkedAt == null) throw new Error("no saved check yet; run the check first")
   const entry = state.models?.[id]
@@ -323,7 +364,7 @@ export function useModel({ stateDir, configPath, model, now = Date.now(), allowT
   const target = realpathSync(configPath)
   for (let attempt = 0; attempt < 3; attempt++) {
     const before = readFileSync(target, "utf8")
-    const out = rewriteConfig(before, id)
+    const out = rewriteConfig(before, id, entry.efforts ?? [])
     if (out.changed.length === 0) {
       if (out.text === before && !before.split("\n").some((l) => /^\s+sub-small:\s*opencode-go\//.test(l))) throw new Error("no sub-small role in the config points at an opencode-go model; nothing to switch")
       return { changed: [], backup: null, chain: false, notes: ["already using it"] }

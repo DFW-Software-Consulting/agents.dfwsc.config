@@ -454,3 +454,100 @@ test("extension: any error reading state is silent", async () => {
   await start(makeExtension({ stateDir, now: () => NOW, command: ["/nonexistent"] }), ctx)
   assert.deepEqual(ctx.notes, [])
 })
+
+// ---- hostile text and later review fixes -----------------------------------------------------------------------------
+const HOSTILE_IDS = [
+  "m\x1b]0;pwned\x07$(touch /tmp/x)", "m$(touch /tmp/x)-free", "x\n  default: evil/model", "a$&b", "a`b`", "../x", " lead", "-lead", "", "a".repeat(200),
+]
+const withEfforts = (m, effort) => ({ ...m, capabilities: { reasoning: { supported: true, effort } } })
+
+test("hostile ids in the fetched list are dropped and the good models are kept", async () => {
+  for (const bad of HOSTILE_IDS) {
+    const s = setup()
+    const r = await run(s, fakeFetch({ models: [...BASE, model(bad, "Bad Free", 0, goTraining(false))] }))
+    assert.equal(r.ok, true, JSON.stringify(bad))
+    assert.deepEqual(Object.keys(state(s).models).sort(), ["beam-contributor", "iceman-contributor-free", "subq-savant-1.4-free"], JSON.stringify(bad))
+  }
+})
+
+test("a hostile new model never reaches the notice, even next to a good one", async () => {
+  const s = setup()
+  await run(s, fakeFetch())
+  const models = [...BASE, model("good-free", "Good Free", 0, goTraining(false)), model("m\x1b]0;x\x07$(touch /tmp/x)", "Bad", 0, goTraining(false))]
+  await run(s, fakeFetch({ models, html: docs({ ...DOCS_ITEMS, "Good Free": "No data training.", Bad: "No data training." }) }), NOW + HOUR)
+  const line = W.noticeFor(W.loadState(s.stateDir), { seq: 0 }, "CLI")
+  assert.match(line, /good-free/)
+  assert.doesNotMatch(line, /[\x00-\x1f\x7f]|\$\(/)
+})
+
+test("when every id is invalid the check fails and the last good state is kept", async () => {
+  const s = setup()
+  await run(s, fakeFetch())
+  const before = state(s).models
+  const r = await run(s, fakeFetch({ models: [model("a$&b", "A", 0), model("x\ny", "B", 0)] }), NOW + HOUR)
+  assert.equal(r.ok, false)
+  assert.deepEqual(state(s).models, before)
+})
+
+test("control characters in a fetch error are stripped from the saved failure", async () => {
+  const s = setup()
+  await run(s, fakeFetch({ fail: "bad\x1b[31m red\x07 text\nnext" }))
+  assert.doesNotMatch(state(s).lastFailure.message, /[\x00-\x1f\x7f-\x9f]/)
+})
+
+test("a hostile saved state is sanitized on load, and use refuses its ids with the config untouched", async () => {
+  const s = setup()
+  mkdirSync(s.stateDir, { recursive: true })
+  const bad = "x\n  default: evil/model"
+  writeFileSync(join(s.stateDir, "state.json"), JSON.stringify({
+    version: 1, checkedAt: NOW, newsSeq: 2, current: { id: "c\x1b[2J", status: "gone\x07" },
+    models: { [bad]: { name: "n", terms: "no-training" }, "ok-free": { name: "ok\x1b[31m", terms: "no-training" }, "sneaky-free": { name: "s", terms: "no-training$(x)" } },
+    news: [{ seq: 1, kind: "new", id: bad, terms: "no-training" }, { seq: 2, kind: "new", id: "ok-free", terms: "no-training" }],
+    lastFailure: { at: NOW, message: "e\x1b]0;t\x07" },
+  }))
+  const st = W.loadState(s.stateDir)
+  assert.deepEqual(Object.keys(st.models), ["ok-free", "sneaky-free"])
+  assert.equal(st.models["sneaky-free"].terms, "unknown", "a terms value outside the three known ones is unknown")
+  assert.equal(st.current, null)
+  assert.deepEqual(st.news.map((n) => n.id), ["ok-free"])
+  assert.doesNotMatch(st.lastFailure.message, /[\x00-\x1f\x7f-\x9f]/)
+  for (const id of [bad, "m$(touch /tmp/x)", "a$&b"]) {
+    assert.throws(() => W.useModel({ ...s, model: id, now: NOW, allowTrains: true, allowUnknown: true }), /invalid|not a known/i)
+    assert.equal(readFileSync(s.configPath, "utf8"), CONFIG)
+  }
+})
+
+test("rewriteConfig itself refuses an id that is not safe, so nothing is written for it", () => {
+  for (const id of HOSTILE_IDS) assert.throws(() => W.rewriteConfig(CONFIG, id, []), /invalid/i, JSON.stringify(id))
+})
+
+test("use keeps a :level suffix when the new model supports the level, and drops it with a note when it does not", async () => {
+  const cfg = CONFIG.replace("  sub-small: opencode-go/subq-savant-1.4-free", "  sub-small: opencode-go/subq-savant-1.4-free:high")
+  const mk = async (effort) => {
+    const s = setup(cfg)
+    await run(s, fakeFetch({ models: [...BASE, withEfforts(model("muse-ember-1.1-free", "Muse Ember 1.1", 0, goTraining(false)), effort)] }))
+    return s
+  }
+  const keep = await mk(["low", "high"])
+  const r1 = W.useModel({ ...keep, model: "muse-ember-1.1-free", now: NOW })
+  assert.match(readFileSync(keep.configPath, "utf8"), /^  sub-small: opencode-go\/muse-ember-1\.1-free:high$/m)
+  assert.deepEqual(r1.notes, [])
+  const drop = await mk(["low", "max"])
+  const r2 = W.useModel({ ...drop, model: "muse-ember-1.1-free", now: NOW })
+  assert.match(readFileSync(drop.configPath, "utf8"), /^  sub-small: opencode-go\/muse-ember-1\.1-free$/m)
+  assert.ok(r2.notes.some((n) => /:high/.test(n) && /dropped/i.test(n)), r2.notes.join("|"))
+})
+
+test("extension: news stays unseen when notify is missing or throws, and is marked seen once it was shown", async () => {
+  const news = { newsSeq: 1, news: [{ seq: 1, kind: "new", id: "muse-ember-1.1-free", terms: "no-training" }] }
+  for (const ui of [undefined, { notify: () => { throw new Error("no ui") } }]) {
+    const stateDir = join(tmp(), "state")
+    seedState(stateDir, news)
+    await start(makeExtension({ stateDir, now: () => NOW, command: ["/nonexistent"] }), { agent: { kind: "main" }, ui })
+    assert.equal(W.loadSeen(stateDir).seq, 0)
+    const ctx = ctxOf()
+    await start(makeExtension({ stateDir, now: () => NOW, command: ["/nonexistent"] }), ctx)
+    assert.equal(ctx.notes.length, 1, "shown on the next start")
+    assert.equal(W.loadSeen(stateDir).seq, 1)
+  }
+})

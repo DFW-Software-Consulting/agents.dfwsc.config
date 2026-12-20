@@ -26,8 +26,12 @@ export function makeExtension(deps: WatchDeps = {}) {
             const state = loadState(stateDir)
             const seen = loadSeen(stateDir)
             const line = noticeFor(state, seen, `node ${CLI}`)
+            // Mark news as seen only after the line was really shown (notify missing or throwing leaves it unseen).
+            if (line) {
+              if (typeof ui?.notify !== "function") return
+              ui.notify(line, "info")
+            }
             if (state && state.newsSeq > seen.seq) saveSeen(stateDir, state.newsSeq)
-            if (line) ui?.notify?.(line, "info")
           } catch {}
         }
         show()

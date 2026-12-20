@@ -6,7 +6,7 @@
 // Exit codes: 0 ok, 1 failed or refused, 2 usage.
 
 import { fileURLToPath } from "node:url"
-import { defaultConfigPath, defaultStateDir, loadState, runCheck, shouldCheck, useModel } from "./watch.mjs"
+import { clean, defaultConfigPath, defaultStateDir, loadState, runCheck, shouldCheck, useModel } from "./watch.mjs"
 
 const args = process.argv.slice(2)
 const [cmd, ...rest] = args
@@ -27,7 +27,7 @@ if (cmd === "check") {
     process.exit(0)
   }
   if (!r.ok) {
-    console.error(`check failed: ${r.error}; the last good state was kept, next automatic try in 30 minutes`)
+    console.error(`check failed: ${clean(r.error)}; the last good state was kept, next automatic try in 30 minutes`)
     process.exit(1)
   }
   console.log(`free chat models (${Object.keys(r.state.models).length}):\n${table(r.state)}`)
@@ -39,7 +39,7 @@ if (cmd === "check") {
     console.log("no saved state yet; run: check")
   } else {
     console.log(`last success: ${s.checkedAt ? new Date(s.checkedAt).toISOString() : "never"}`)
-    if (s.lastFailure) console.log(`last failure: ${new Date(s.lastFailure.at).toISOString()} ${s.lastFailure.message}`)
+    if (s.lastFailure) console.log(`last failure: ${s.lastFailure.at ? new Date(s.lastFailure.at).toISOString() : "?"} ${clean(s.lastFailure.message)}`)
     console.log(`free chat models:\n${table(s)}`)
     if (s.current) console.log(`current sub-small: ${s.current.id} (${s.current.status})`)
   }
@@ -52,9 +52,9 @@ if (cmd === "check") {
       console.log(`backup: ${r.backup}`)
       console.log(r.chain ? "fallback chain copied to the new model" : "no fallback chain copied")
     }
-    for (const n of r.notes) if (r.changed.length) console.log(`note: ${n}`)
+    for (const n of r.notes) if (r.changed.length) console.log(`note: ${clean(n)}`)
   } catch (e) {
-    console.error(e?.message ?? String(e))
+    console.error(clean(e?.message ?? e))
     process.exit(1)
   }
 } else {

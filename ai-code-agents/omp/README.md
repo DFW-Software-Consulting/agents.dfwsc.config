@@ -638,7 +638,16 @@ node $F use <model>        # switch sub-small by hand; refuses trains/unknown un
 `use` changes only `sub-small` roles that currently point at an `opencode-go/` model (top level and in presets),
 gives the new model the old one's one-line `retry.fallbackChains` entry, backs the config up to
 `~/.local/state/omp-free-models/backups/`, re-reads the file just before writing, and keeps all other lines and comments.
-It only accepts a model in the saved free list. Tests: `test/free-model-watch.test.mjs` (fixtures, no network).
+It only accepts a model in the saved free list. A `:level` suffix on the old value (`opencode-go/x:high`) is kept
+when the new model's list entry names that level, otherwise it is dropped and `use` says so.
+
+Fetched text is data: a model id must be letters, digits, `.`, `_` or `-` (starting with a letter or digit, at
+most 81 characters). An invalid id is dropped without affecting the others; if none is valid the fetch counts as
+failed. Ids in the saved state are checked again on load and in `use`, and control characters are stripped from
+anything printed. News is marked seen only after the notice was shown. Known limits: a truncated but non-empty
+list would report the missing models as gone or paid, and if the docs page repeats a display name the last entry wins.
+
+Tests: `test/free-model-watch.test.mjs` (fixtures, no network).
 
 ## Tests
 

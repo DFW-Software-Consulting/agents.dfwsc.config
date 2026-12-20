@@ -399,4 +399,3 @@ export function useModel({ stateDir, configPath, model, now = Date.now(), allowT
   }
   throw new Error("the config kept changing while switching; try again")
 }
-

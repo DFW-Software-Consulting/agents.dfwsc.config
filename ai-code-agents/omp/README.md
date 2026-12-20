@@ -215,6 +215,47 @@ models) or `/modelpreset`. With no flag nothing from `modelPresets` is used.
 absent. On a machine that already has one, copy the `modelPresets` block and any missing
 `retry.fallbackChains` entries into it by hand.
 
+## Codex usage switch
+
+`omp/extensions/codex-usage-switch/` keeps ChatGPT/Codex as the default and moves work to Claude before
+Codex runs dry: at **20% or less left in the 5-hour window** or **10% or less left in the 7-day window**.
+It moves back once both windows are above their line plus a 5-point margin (more than 25% on 5h and more
+than 15% on 7d), so a value hovering at the line cannot flap.
+
+Why not omp's own setting: `retry.usageReservePct` is one percentage, applied to the worst window of an
+account (`remaining = 1 - max(used)` over its windows), and `auth.accountPolicies[].reservePct` is the same
+single number per account, so neither can be 20 for one window and 10 for the other. A fallback that omp
+makes before a prompt is also pinned for the session: `fallbackRevertPolicy: cooldown-expiry` does not undo
+it. (Read from the omp 19.7.0 binary; not run live.) Leave `usageAwareFallback` and `usageReservePct: 10` as
+they are: they still guard a hard limit, and this extension acts first.
+
+How it behaves:
+- Main session: checks at session start and before each new prompt (`input` event), never mid-turn and not
+  while the session is busy. Switching sets the model and restores the thinking level on the way back. One
+  line is shown per switch and per switch back.
+- Claude target: the first `anthropic/` entry of the Codex model's `retry.fallbackChains` list (read from
+  `config.yml`), thinking suffix included. Nothing is hardcoded. Only a Claude model with a subscription
+  usage report is used, never an API-key provider.
+- Subagents: `before_subagent_spawn` resolves the agent's model list (`@sub-work, @claude-work`, `pi/...`,
+  nested roles) through the active `modelRoles` (preset included, same API the hook bridge uses). When the first
+  entry lands on `openai-codex` while Codex is low, it uses the agent's own next `anthropic/` entry (the agent
+  author's stated choice, reported as "agent role"), else the model's `fallbackChains` Claude target ("fallback
+  chain"). Roles that resolve to `anthropic` or `opencode-go` are never touched. It never changes the parent.
+  Not covered: a chain that falls from `opencode-go` into `openai-codex` at runtime (omp walks it after the
+  free model fails); only omp's 10% reserve guards that.
+- Usage data: omp's own cache (`authStorage.usage.reports`, the call behind `omp usage`), no extra polling.
+  A report older than 30 minutes, a window that already reset, a missing window or any read error counts as
+  unknown and keeps the current model.
+- Claude near its own limit (10% or less left in a shared window): stays on Codex and says so once.
+- A model you pick by hand (`/model`, a role switch, omp's own fallback) is respected for the rest of the
+  session: if it clashes with the threshold one line says so and the model is left alone.
+- Any error is silent; a prompt is never blocked. Off switch: `OMP_CODEX_USAGE_SWITCH=off`.
+
+It lives in the repo's `extensions/` folder, so the live `~/.omp/agent/extensions` link picks it up once this
+is merged and pulled in the primary checkout; no config line is needed. Checked live on 2026-12-20 with a temp copy whose 5h threshold was raised so current usage counted as low
+(`omp -p -e <copy>`): the parent moved to Claude before its first request and an `executor` worker ran on
+`anthropic/claude-sonnet-5-5` (session log). Switching back is only tested with fixtures.
+
 ## Orchestrator mode
 
 The main omp session is always the orchestrator. `omp/APPEND_SYSTEM.md` (omp loads

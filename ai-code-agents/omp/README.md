@@ -616,11 +616,15 @@ unclear or contradictory; never treated as no-training).
 
 - **Runs at session start.** The extension (main session only, never in subagents) shows one line from the saved
   state when there is unseen news (a new no-training free model, or the current `sub-small` model gone, no longer
-  free or with changed terms), then, if the last successful check is more than 6 hours old, starts the check as a
-  detached background process. Startup never waits for it; if it finishes during the session and finds news, the
+  free or with changed terms), then, if the last successful check is more than 6 hours old, runs the check in the
+  omp process, asynchronously (not a child process: a packaged omp has no separate node, so a child started from
+  `process.execPath` would be another omp). Startup never waits for it; if it finishes during the session and finds news, the
   line is shown then. Several sessions starting together run one check (lock file, recovered when stale); the check
   has a 30 second overall timeout; after a failure the next try waits 30 minutes. Failures are silent in the
-  session and recorded in the state file. It never switches a model. It goes live when this branch is merged (the
+  session and recorded in the state file (a failed check in `state.json`, a crashed check or handler in
+  `extension-error.json`); `cli.mjs status` shows both. The line is a UI notification: it appears in an interactive
+  session (checked in tmux) and is not shown in `omp -p` print mode, where the check still runs and the news stays unseen for the next
+  interactive session. It never switches a model. It goes live when this branch is merged (the
   `extensions` folder is linked into `~/.omp/agent`); there is no timer to install.
 - **Sources, no credential.** `https://opencode.ai/zen/go/v1/models` (prices, type, `go.training`) and
   `https://opencode.ai/docs/go/` (privacy notes), fetched with a generic User-Agent. The page text is parsed as data.

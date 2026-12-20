@@ -6,7 +6,7 @@
 // Exit codes: 0 ok, 1 failed or refused, 2 usage.
 
 import { fileURLToPath } from "node:url"
-import { clean, defaultConfigPath, defaultStateDir, loadState, runCheck, shouldCheck, useModel } from "./watch.mjs"
+import { clean, defaultConfigPath, defaultStateDir, loadError, loadState, runCheck, shouldCheck, useModel } from "./watch.mjs"
 
 const args = process.argv.slice(2)
 const [cmd, ...rest] = args
@@ -37,9 +37,13 @@ if (cmd === "check") {
   const s = loadState(stateDir)
   if (!s) {
     console.log("no saved state yet; run: check")
+    const err = loadError(stateDir)
+    if (err) console.log(`extension error: ${err.at ? new Date(err.at).toISOString() : "?"} ${err.where}: ${err.message}`)
   } else {
     console.log(`last success: ${s.checkedAt ? new Date(s.checkedAt).toISOString() : "never"}`)
     if (s.lastFailure) console.log(`last failure: ${s.lastFailure.at ? new Date(s.lastFailure.at).toISOString() : "?"} ${clean(s.lastFailure.message)}`)
+    const err = loadError(stateDir)
+    if (err) console.log(`extension error: ${err.at ? new Date(err.at).toISOString() : "?"} ${err.where}: ${err.message}`)
     console.log(`free chat models:\n${table(s)}`)
     if (s.current) console.log(`current sub-small: ${s.current.id} (${s.current.status})`)
   }

@@ -70,6 +70,22 @@ export function loadState(stateDir) {
     models, news, newsSeq: Number.isFinite(raw.newsSeq) ? raw.newsSeq : 0, current,
   }
 }
+// Startup problems of the extension (a handler that threw, a check that crashed) are kept here, so `status` can show
+// them while the session itself stays silent.
+export function recordError(stateDir, where, e) {
+  try {
+    writeAtomic(join(stateDir, "extension-error.json"), JSON.stringify({ at: Date.now(), where: clean(where, 40), message: clean(e?.message ?? e) }))
+  } catch {}
+}
+export const clearError = (stateDir) => {
+  try {
+    unlinkSync(join(stateDir, "extension-error.json"))
+  } catch {}
+}
+export function loadError(stateDir) {
+  const e = readJson(join(stateDir, "extension-error.json"))
+  return e ? { at: Number.isFinite(e.at) ? e.at : null, where: clean(e.where, 40), message: clean(e.message) } : null
+}
 export const loadSeen = (stateDir) => {
   const s = readJson(join(stateDir, "seen.json"))
   return { seq: Number.isFinite(s?.seq) ? s.seq : 0 }

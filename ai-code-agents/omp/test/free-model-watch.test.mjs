@@ -336,11 +336,7 @@ test("noticeFor: a gone current model is reported first", async () => {
 })
 
 // ---- extension ------------------------------------------------------------------------------------------------
-const SLOW = join(tmp(), "slow-check.mjs")
-writeFileSync(SLOW, 'await new Promise((r) => setTimeout(r, 1500)); process.exit(0)\n')
-const FAST_MARK = join(tmp(), "fast-check.mjs")
-writeFileSync(FAST_MARK, 'import { appendFileSync } from "node:fs"; appendFileSync(process.argv[2], "x"); process.exit(0)\n')
-
+// The check runs in-process (a packaged omp has no separate node, so a spawned child would be omp itself).
 const fakePi = () => {
   const handlers = {}
   return { handlers, on: (e, h) => (handlers[e] = h) }
@@ -363,62 +359,105 @@ const waitFor = async (cond, ms = 4000) => {
   while (!cond() && Date.now() - t < ms) await new Promise((r) => setTimeout(r, 25))
   return cond()
 }
+const counter = () => {
+  const c = { n: 0, check: async () => void c.n++ }
+  return c
+}
+const idle = () => new Promise((r) => setTimeout(r, 150))
+
+test("extension: with no check injected it runs the real check in this process, with no child process (the real-omp cause)", async () => {
+  // Found with a real `omp -p -e`: process.execPath is omp itself, so the old child never ran the script.
+  const s = setup()
+  const ctx = ctxOf()
+  await start(makeExtension({ stateDir: s.stateDir, configPath: s.configPath, now: () => NOW, fetchImpl: fakeFetch() }), ctx)
+  assert.equal(await waitFor(() => existsSync(join(s.stateDir, "state.json"))), true, "state.json appears after session start")
+  assert.equal(state(s).checkedAt, NOW)
+  assert.equal(Object.keys(state(s).models).length, 3)
+})
+
+test("extension: a failed real check is recorded in the state and nothing is shown", async () => {
+  const s = setup()
+  const ctx = ctxOf()
+  await start(makeExtension({ stateDir: s.stateDir, configPath: s.configPath, now: () => NOW, fetchImpl: fakeFetch({ fail: "offline" }) }), ctx)
+  assert.equal(await waitFor(() => existsSync(join(s.stateDir, "state.json"))), true)
+  assert.equal(state(s).lastFailure.message, "offline")
+  assert.deepEqual(ctx.notes, [])
+})
+
+test("extension: a check that crashes is recorded for status, silent in the session, and startup survives", async () => {
+  const stateDir = join(tmp(), "state")
+  const ctx = ctxOf()
+  await start(makeExtension({ stateDir, now: () => NOW, check: async () => { throw new Error("kaput\x1b[31m") } }), ctx)
+  assert.equal(await waitFor(() => W.loadError(stateDir) !== null), true)
+  assert.equal(W.loadError(stateDir).where, "check")
+  assert.doesNotMatch(W.loadError(stateDir).message, /[\x00-\x1f]/)
+  assert.deepEqual(ctx.notes, [])
+  const env = { ...process.env, OMP_FREE_MODELS_STATE_DIR: stateDir }
+  const out = spawnSync(process.execPath, [join(dir, "cli.mjs"), "status"], { env, encoding: "utf8" })
+  assert.match(out.stdout, /extension error: .*check: kaput/)
+})
+
+test("extension: a throwing state reader is recorded as a session_start error and does not throw", async () => {
+  const stateDir = join(tmp(), "state")
+  const ctx = { agent: { kind: "main" }, get ui() { throw new Error("ui exploded") } }
+  await start(makeExtension({ stateDir, now: () => NOW, check: async () => {} }), ctx)
+  assert.equal(W.loadError(stateDir)?.where, "session_start")
+})
 
 test("extension: fresh state shows nothing and starts no check", async () => {
   const stateDir = join(tmp(), "state")
   seedState(stateDir, { checkedAt: NOW - HOUR })
-  const mark = join(tmp(), "mark")
+  const c = counter()
   const ctx = ctxOf()
-  await start(makeExtension({ stateDir, now: () => NOW, command: [process.execPath, FAST_MARK, mark] }), ctx)
-  await new Promise((r) => setTimeout(r, 300))
-  assert.equal(existsSync(mark), false)
+  await start(makeExtension({ stateDir, now: () => NOW, check: c.check }), ctx)
+  await idle()
+  assert.equal(c.n, 0)
   assert.deepEqual(ctx.notes, [])
 })
 
-test("extension: old state starts one check in the background", async () => {
-  const stateDir = join(tmp(), "state")
-  seedState(stateDir, { checkedAt: NOW - 7 * HOUR })
-  const mark = join(tmp(), "mark")
-  await start(makeExtension({ stateDir, now: () => NOW, command: [process.execPath, FAST_MARK, mark] }), ctxOf())
-  assert.equal(await waitFor(() => existsSync(mark)), true)
-  assert.equal(readFileSync(mark, "utf8"), "x")
-})
-
-test("extension: no state at all starts a check", async () => {
-  const stateDir = join(tmp(), "state")
-  const mark = join(tmp(), "mark")
-  await start(makeExtension({ stateDir, now: () => NOW, command: [process.execPath, FAST_MARK, mark] }), ctxOf())
-  assert.equal(await waitFor(() => existsSync(mark)), true)
+test("extension: old state, or no state at all, starts one check in the background", async () => {
+  for (const seed of [true, false]) {
+    const stateDir = join(tmp(), "state")
+    if (seed) seedState(stateDir, { checkedAt: NOW - 7 * HOUR })
+    const c = counter()
+    await start(makeExtension({ stateDir, now: () => NOW, check: c.check }), ctxOf())
+    assert.equal(await waitFor(() => c.n === 1), true)
+    await idle()
+    assert.equal(c.n, 1)
+  }
 })
 
 test("extension: startup does not wait for a deliberately slow check", async () => {
   const stateDir = join(tmp(), "state")
   seedState(stateDir, { checkedAt: NOW - 7 * HOUR })
+  let finished = false
+  const slow = async () => {
+    await new Promise((r) => setTimeout(r, 1500))
+    finished = true
+  }
   const t = Date.now()
-  await start(makeExtension({ stateDir, now: () => NOW, command: [process.execPath, SLOW] }), ctxOf())
-  assert.ok(Date.now() - t < 500, `session_start took ${Date.now() - t} ms while the check takes 1500 ms`)
+  await start(makeExtension({ stateDir, now: () => NOW, check: slow }), ctxOf())
+  assert.ok(Date.now() - t < 300, `session_start took ${Date.now() - t} ms while the check takes 1500 ms`)
+  assert.equal(finished, false)
 })
 
-test("extension: a recent failure is respected; a failed check does not break startup", async () => {
+test("extension: a recent failure is respected", async () => {
   const stateDir = join(tmp(), "state")
   seedState(stateDir, { checkedAt: NOW - 7 * HOUR, nextTryAfter: NOW + 10 * 60 * 1000 })
-  const mark = join(tmp(), "mark")
-  await start(makeExtension({ stateDir, now: () => NOW, command: [process.execPath, FAST_MARK, mark] }), ctxOf())
-  await new Promise((r) => setTimeout(r, 300))
-  assert.equal(existsSync(mark), false)
-  const ctx = ctxOf()
-  await start(makeExtension({ stateDir, now: () => NOW + HOUR, command: ["/nonexistent/binary"] }), ctx)
-  assert.deepEqual(ctx.notes, [], "a spawn error is silent")
+  const c = counter()
+  await start(makeExtension({ stateDir, now: () => NOW, check: c.check }), ctxOf())
+  await idle()
+  assert.equal(c.n, 0)
 })
 
 test("extension: subagents do nothing, even with news and old state", async () => {
   const stateDir = join(tmp(), "state")
-  seedState(stateDir, { checkedAt: NOW - 7 * HOUR, newsSeq: 1, news: [{ seq: 1, kind: "new", id: "m", terms: "no-training" }] })
-  const mark = join(tmp(), "mark")
+  seedState(stateDir, { checkedAt: NOW - 7 * HOUR, newsSeq: 1, news: [{ seq: 1, kind: "new", id: "muse-ember-1.1-free", terms: "no-training" }] })
+  const c = counter()
   const ctx = ctxOf("sub")
-  await start(makeExtension({ stateDir, now: () => NOW, command: [process.execPath, FAST_MARK, mark] }), ctx)
-  await new Promise((r) => setTimeout(r, 300))
-  assert.equal(existsSync(mark), false)
+  await start(makeExtension({ stateDir, now: () => NOW, check: c.check }), ctx)
+  await idle()
+  assert.equal(c.n, 0)
   assert.deepEqual(ctx.notes, [])
 })
 
@@ -426,32 +465,30 @@ test("extension: unseen news is shown once at start, from saved state only", asy
   const stateDir = join(tmp(), "state")
   seedState(stateDir, { newsSeq: 1, news: [{ seq: 1, kind: "new", id: "muse-ember-1.1-free", terms: "no-training" }] })
   const ctx = ctxOf()
-  await start(makeExtension({ stateDir, now: () => NOW, command: ["/nonexistent"] }), ctx)
+  await start(makeExtension({ stateDir, now: () => NOW, check: async () => {} }), ctx)
   assert.equal(ctx.notes.length, 1)
   assert.match(ctx.notes[0][0], /muse-ember-1\.1-free/)
   const again = ctxOf()
-  await start(makeExtension({ stateDir, now: () => NOW, command: ["/nonexistent"] }), again)
+  await start(makeExtension({ stateDir, now: () => NOW, check: async () => {} }), again)
   assert.deepEqual(again.notes, [], "already seen")
 })
 
-test("extension: news found by a check that finishes during the session is shown when it exits", async () => {
+test("extension: news found by a check that finishes during the session is shown then", async () => {
   const stateDir = join(tmp(), "state")
   seedState(stateDir, { checkedAt: NOW - 7 * HOUR })
-  const writer = join(tmp(), "writer.mjs")
-  writeFileSync(writer, `import { writeFileSync } from "node:fs"; import { join } from "node:path"
-writeFileSync(join(process.argv[2], "state.json"), JSON.stringify({ version: 1, checkedAt: ${NOW}, models: {}, current: null, newsSeq: 1, news: [{ seq: 1, kind: "new", id: "late-free", terms: "no-training" }] }))\n`)
+  const late = async () => seedState(stateDir, { checkedAt: NOW, newsSeq: 1, news: [{ seq: 1, kind: "new", id: "late-free", terms: "no-training" }] })
   const ctx = ctxOf()
-  await start(makeExtension({ stateDir, now: () => NOW, command: [process.execPath, writer, stateDir] }), ctx)
+  await start(makeExtension({ stateDir, now: () => NOW, check: late }), ctx)
   assert.equal(await waitFor(() => ctx.notes.length > 0), true)
   assert.match(ctx.notes[0][0], /late-free/)
 })
 
-test("extension: any error reading state is silent", async () => {
+test("extension: a corrupt state file is silent", async () => {
   const stateDir = join(tmp(), "state")
   mkdirSync(stateDir, { recursive: true })
   writeFileSync(join(stateDir, "state.json"), "{ not json")
   const ctx = ctxOf()
-  await start(makeExtension({ stateDir, now: () => NOW, command: ["/nonexistent"] }), ctx)
+  await start(makeExtension({ stateDir, now: () => NOW, check: async () => {} }), ctx)
   assert.deepEqual(ctx.notes, [])
 })
 
@@ -543,11 +580,22 @@ test("extension: news stays unseen when notify is missing or throws, and is mark
   for (const ui of [undefined, { notify: () => { throw new Error("no ui") } }]) {
     const stateDir = join(tmp(), "state")
     seedState(stateDir, news)
-    await start(makeExtension({ stateDir, now: () => NOW, command: ["/nonexistent"] }), { agent: { kind: "main" }, ui })
+    await start(makeExtension({ stateDir, now: () => NOW, check: async () => {} }), { agent: { kind: "main" }, ui })
     assert.equal(W.loadSeen(stateDir).seq, 0)
     const ctx = ctxOf()
-    await start(makeExtension({ stateDir, now: () => NOW, command: ["/nonexistent"] }), ctx)
+    await start(makeExtension({ stateDir, now: () => NOW, check: async () => {} }), ctx)
     assert.equal(ctx.notes.length, 1, "shown on the next start")
     assert.equal(W.loadSeen(stateDir).seq, 1)
   }
+})
+
+test("extension: in print mode (hasUI false) the check runs but the news stays unseen for an interactive session", async () => {
+  const stateDir = join(tmp(), "state")
+  seedState(stateDir, { checkedAt: NOW - 7 * HOUR, newsSeq: 1, news: [{ seq: 1, kind: "new", id: "muse-ember-1.1-free", terms: "no-training" }] })
+  const c = counter()
+  const ctx = { ...ctxOf(), hasUI: false }
+  await start(makeExtension({ stateDir, now: () => NOW, check: c.check }), ctx)
+  assert.equal(await waitFor(() => c.n === 1), true)
+  assert.deepEqual(ctx.notes, [])
+  assert.equal(W.loadSeen(stateDir).seq, 0)
 })

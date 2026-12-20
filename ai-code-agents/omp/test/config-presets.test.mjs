@@ -149,12 +149,34 @@ test("the bundled scout and sonic agents run on the small-tier roles", () => {
 })
 
 // Lookups (small workers) fall back to Haiku before any ChatGPT/Codex model, so they spend no Codex quota (JC, 2026-12-20).
-test("lookup chains try Haiku before any openai-codex model", () => {
-  for (const key of ["opencode-go/subq-savant-1.4-free", "opencode-go/deepseek-v4.1-flash"]) {
-    const chain = chains[key]
-    const haiku = chain.indexOf("anthropic/claude-haiku-5-5")
-    const codex = chain.findIndex((c) => provider(c) === "openai-codex")
-    assert.ok(haiku >= 0, `${key} chain has no haiku`)
-    assert.ok(codex < 0 || haiku < codex, `${key} chain ${chain}: haiku must come before openai-codex`)
+test("lookup chains have the exact order: subq, deepseek, haiku, gpt-5.6-luna", () => {
+  assert.deepEqual(chains["opencode-go/subq-savant-1.4-free"], ["opencode-go/deepseek-v4.1-flash", "anthropic/claude-haiku-5-5", "openai-codex/gpt-5.6-luna"])
+  assert.deepEqual(chains["opencode-go/deepseek-v4.1-flash"], ["anthropic/claude-haiku-5-5", "openai-codex/gpt-5.6-luna"])
+})
+
+// Every agent omp ships (omp agents unpack, 19.7.0) with the model it gets when no override is set.
+// security-reviewer has no model line, so omp gives it the parent's model: it needs an override.
+const BUILTIN_DEFAULT_ROLES = { scout: ["smol"], sonic: ["smol"], task: ["task"], reviewer: ["slow"], "security-reviewer": [] }
+const unq = (v) => String(v).replace(/^"|"$/g, "")
+
+test("the default setup defines the task role, below default", () => {
+  const roles = setups["default setup"]
+  assert.ok(roles.task, "modelRoles has no task role: omp's bundled task agent would run on the parent's model")
+  assert.ok(tierOf(roles.task) < tierOf(roles.default))
+})
+
+test("every bundled agent resolves below default in the default setup and every preset, fallbacks included", () => {
+  const overrides = cfg.task?.agentModelOverrides ?? {}
+  for (const [name, roles] of Object.entries(setups)) {
+    const parent = tierOf(roles.default)
+    for (const [agent, defaults] of Object.entries(BUILTIN_DEFAULT_ROLES)) {
+      const wanted = overrides[agent] ? unq(overrides[agent]).split(",").map((r) => r.trim().replace(/^@/, "")) : defaults
+      assert.ok(wanted.length > 0, `${agent} has no model line and no override: it runs on the parent's model`)
+      for (const role of wanted) {
+        assert.ok(roles[role], `${name}: ${agent} uses role ${role}, which this setup leaves unset (it would run on the parent's model)`)
+        for (const m of reachable(roles[role]))
+          assert.ok(tierOf(m) < parent, `${name}: ${agent} via ${role} (${roles[role]}) can reach ${m}, not below default ${roles.default}`)
+      }
+    }
   }
 })

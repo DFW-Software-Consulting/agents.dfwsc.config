@@ -18,6 +18,7 @@ models:
 # local model a new machine would not have.
 modelRoles:
   default: openai-codex/gpt-6.3-astra
+  task: openai-codex/gpt-5.6-luna:high
   smol: anthropic/claude-haiku-5-5
   slow: anthropic/claude-opus-5-5
   # Small by role, size unverified. Free for a limited time, daily request limit; requests are retained by the provider but not used for training (https://opencode.ai/docs/go/).
@@ -26,11 +27,14 @@ modelRoles:
   claude-small: anthropic/claude-haiku-5-5
   claude-work: anthropic/claude-sonnet-5-5
   claude-deep: anthropic/claude-sonnet-5-5:high
-# omp's bundled scout (lookups) and sonic (mechanical work) agents: small-tier roles, like Explore and check.
+# omp's bundled agents: scout and sonic on the small tier, reviewer and security-reviewer on the work tier
+# (their own defaults are slow, i.e. the parent's tier, and the parent's model); `task` above covers the generic one.
 task:
   agentModelOverrides:
     scout: "@sub-small, @claude-small"
     sonic: "@sub-small, @claude-small"
+    reviewer: "@claude-work, @sub-work"
+    security-reviewer: "@claude-work, @sub-work"
 # Rate-limit fallback to the other subscription, keyed by provider/model without a thinking
 # level: omp matches a role like `anthropic/claude-opus-5-5:high` to the key without a suffix. With
 # omp --offline the walk stays on the same provider.

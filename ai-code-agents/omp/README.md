@@ -134,6 +134,9 @@ omp tries in turn (ChatGPT first, then Claude):
 | `@claude-work` (Claude only) | antipattern-sniffer |
 | `@claude-deep` (Claude only) | Plan, orchestrator |
 | `task.agentModelOverrides` `@sub-small, @claude-small` | omp's bundled `scout` and `sonic` (set in `config.yml`, so they follow every preset) |
+| `task.agentModelOverrides` `@claude-work, @sub-work` | omp's bundled `reviewer` (own default `@slow`) and `security-reviewer` (no model line, so the parent's model) |
+
+omp's bundled `task` agent uses the `task` role, which the seed sets to `openai-codex/gpt-5.6-luna:high`; an unset non-default role resolves to the parent's model, so `test/config-presets.test.mjs` checks that every bundled agent (scout, sonic, task, reviewer, security-reviewer) lands below `default` in the seed and every preset.
 
 `orchestrator` is pinned to Claude together with `Plan` and `antipattern-sniffer`.
 

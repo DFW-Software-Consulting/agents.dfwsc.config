@@ -154,7 +154,7 @@ checks it for the seed and every preset over `sub-small`, `sub-work`, `claude-sm
 `plan`, `slow` and `advisor` are not checked: no agent file uses them. `sub-small` is the free OpenCode Go
 model: free for a limited time, a daily request limit, requests retained by the provider but not used for
 training (https://opencode.ai/docs/go/). Never use the `*-contributor` models there: their prompts are used
-to train models. Its chain is deepseek-v4.1-flash, then `gpt-5.6-luna`, then haiku.
+to train models. Its chain is deepseek-v4.1-flash, then haiku, then `gpt-5.6-luna`, so lookups use no ChatGPT quota unless Claude is also out.
 
 `tiny` is not seeded: on this machine it points at a local model (`local/qwen3-1.7b`)
 that another machine would not have. Set it with `omp config set modelRoles.tiny <selector>`.

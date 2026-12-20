@@ -147,3 +147,14 @@ test("the bundled scout and sonic agents run on the small-tier roles", () => {
   for (const [setup, roles] of Object.entries(setups))
     for (const r of ["sub-small", "claude-small"]) assert.ok(roles[r], `${setup} defines ${r}`)
 })
+
+// Lookups (small workers) fall back to Haiku before any ChatGPT/Codex model, so they spend no Codex quota (JC, 2026-12-20).
+test("lookup chains try Haiku before any openai-codex model", () => {
+  for (const key of ["opencode-go/subq-savant-1.4-free", "opencode-go/deepseek-v4.1-flash"]) {
+    const chain = chains[key]
+    const haiku = chain.indexOf("anthropic/claude-haiku-5-5")
+    const codex = chain.findIndex((c) => provider(c) === "openai-codex")
+    assert.ok(haiku >= 0, `${key} chain has no haiku`)
+    assert.ok(codex < 0 || haiku < codex, `${key} chain ${chain}: haiku must come before openai-codex`)
+  }
+})

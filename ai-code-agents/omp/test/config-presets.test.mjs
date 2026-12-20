@@ -34,7 +34,8 @@ const cfg = parse(readFileSync(file, "utf8"))
 const presets = cfg.modelPresets ?? {}
 const chains = cfg.retry?.fallbackChains ?? {}
 const TIERS = ["sub-small", "sub-work", "claude-small", "claude-work", "claude-deep"]
-const PROVIDERS = ["anthropic", "openai-codex"]
+// opencode-go is allowed for the small workers only (JC, 2026-12-20: its free model); its API key is the OpenCode Go plan.
+const PROVIDERS = ["anthropic", "openai-codex", "opencode-go"]
 const other = (p) => (p === "anthropic" ? "openai-codex" : "anthropic")
 // omp's chain lookup (gR/R in the omp binary's bundled coding-agent source) matches a chain key
 // without a thinking level against a model selected with one (match kind "base"), so a role
@@ -56,7 +57,7 @@ test("every preset defines the five tier roles, and the claude-* roles stay on C
   }
 })
 
-test("presets and top-level roles use only anthropic and openai-codex", () => {
+test("presets and top-level roles use only anthropic, openai-codex and opencode-go", () => {
   for (const [name, p] of Object.entries(presets)) {
     assert.equal(p.advisorEnabled, undefined, `${name} keeps the ignored advisorEnabled`)
     for (const [role, sel] of Object.entries(p.modelRoles))
@@ -76,7 +77,8 @@ test("every model named in a role or preset has a chain to the other provider", 
   for (const m of used) {
     const chain = chains[m]
     assert.ok(chain?.length, `no fallbackChains entry for ${m}`)
-    assert.ok(chain.every((c) => provider(c) === other(provider(m))), `${m} chain ${chain}`)
+    if (provider(m) === "opencode-go") assert.ok(chain.some((c) => provider(c) !== "opencode-go"), `${m} chain ${chain} never leaves opencode-go`)
+    else assert.ok(chain.every((c) => provider(c) === other(provider(m)) || provider(c) === "opencode-go"), `${m} chain ${chain}`)
   }
 })
 
@@ -85,4 +87,63 @@ test("chain keys carry no thinking level, so omp's base match covers every role 
   const keys = [...readFileSync(file, "utf8").matchAll(/^ {4}([a-z-]+\/[^\s]+): \[/gm)].map((m) => m[1])
   assert.ok(keys.length > 0)
   for (const k of keys) assert.equal(k, base(k), `chain key ${k} has a thinking suffix; omp would match only that level`)
+})
+
+// Tier rule (JC, 2026-12-20): every model a spawned subagent can get is at least one tier below
+// that setup's `default`, fallback chains included. Order comes from the fallback chains in config.yml.
+const TIER_OF = {
+  "openai-codex/gpt-5.6-luna": 0, "openai-codex/gpt-6-luna": 0, "anthropic/claude-haiku-5-5": 0,
+  "opencode-go/gpt-5.6-luna": 0, "opencode-go/deepseek-v4.1-flash": 0,
+  // small by role, size unverified; free for a limited time, daily request limit, not used for training
+  "opencode-go/subq-savant-1.4-free": 0,
+  "openai-codex/gpt-6.2-sol": 1, "openai-codex/gpt-6.1-terra": 1, "anthropic/claude-sonnet-5-5": 1,
+  "openai-codex/gpt-6.3-astra": 2, "anthropic/claude-opus-5-5": 2,
+  "anthropic/claude-fable-5-2": 3,
+}
+// Roles agent files or omp's built-in agents (task, sonic) can run on. plan, slow and advisor are not
+// listed: no agent file uses them and the Plan agent is pinned to claude-deep.
+const WORKER_ROLES = ["sub-small", "sub-work", "claude-small", "claude-work", "claude-deep", "task", "smol"]
+const tierOf = (sel) => {
+  const t = TIER_OF[base(sel)]
+  assert.notEqual(t, undefined, `model ${sel} has no tier in this test; classify it`)
+  return t
+}
+// The model plus every model a chain walk can reach from it.
+function reachable(sel) {
+  const seen = new Set()
+  const walk = (s) => {
+    if (seen.has(base(s))) return
+    seen.add(base(s))
+    for (const next of chains[base(s)] ?? []) walk(next)
+  }
+  walk(sel)
+  return [...seen]
+}
+const setups = { "default setup": cfg.modelRoles ?? {}, ...Object.fromEntries(Object.entries(presets).map(([n, p]) => [n, p.modelRoles])) }
+
+test("every subagent role is at least one tier below default, fallbacks included", () => {
+  for (const [name, roles] of Object.entries(setups)) {
+    const parent = tierOf(roles.default)
+    for (const role of WORKER_ROLES) {
+      if (!roles[role]) continue
+      for (const m of reachable(roles[role]))
+        assert.ok(tierOf(m) < parent, `${name}: ${role} (${roles[role]}) can reach ${m}, not below default ${roles.default}`)
+    }
+  }
+})
+
+test("no contributor model (prompts used for training) appears in a role or chain", () => {
+  assert.doesNotMatch(readFileSync(file, "utf8"), /contributor/)
+})
+
+// omp's bundled scout (lookups) and sonic (mechanical edits and data collection) agents default to
+// omp's own smol/task roles. Route them to the small tier like Explore, check and codebase-locator;
+// presets replace only modelRoles, so the role names make this hold in every preset.
+test("the bundled scout and sonic agents run on the small-tier roles", () => {
+  const o = cfg.task?.agentModelOverrides ?? {}
+  for (const name of ["scout", "sonic"]) {
+    assert.equal(String(o[name]).replace(/^"|"$/g, ""), "@sub-small, @claude-small", `task.agentModelOverrides.${name}`)
+  }
+  for (const [setup, roles] of Object.entries(setups))
+    for (const r of ["sub-small", "claude-small"]) assert.ok(roles[r], `${setup} defines ${r}`)
 })

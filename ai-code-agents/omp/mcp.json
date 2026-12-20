@@ -1,11 +1,8 @@
 {
   "$schema": "https://raw.githubusercontent.com/can1357/oh-my-pi/main/packages/coding-agent/src/config/mcp-schema.json",
   "mcpServers": {
-    "read-ai": { "type": "http", "url": "https://api.read.ai/mcp" },
-    "calcom": { "type": "http", "url": "https://mcp.cal.com/mcp" },
     "vercel": { "type": "http", "url": "https://mcp.vercel.com" },
     "cloudflare": { "type": "http", "url": "https://mcp.cloudflare.com/mcp" },
-    "brain": { "type": "http", "url": "${BRAIN_MCP_URL}", "timeout": 90000 },
     "nextcloud": {
       "type": "stdio",
       "command": "uvx",
@@ -41,8 +38,6 @@
       "command": "npx",
       "args": ["-y", "@playwright/mcp@latest"]
     },
-    "railway": { "type": "stdio", "command": "railway", "args": ["mcp"] },
-    "bizxdata": { "type": "http", "url": "${BIZXDATA_MCP_URL}" },
     "shopify-dev-mcp": { "type": "stdio", "command": "npx", "args": ["-y", "@shopify/dev-mcp@latest"] }
   }
 }

@@ -93,3 +93,12 @@ test("the orchestrator and AGENTS text agree: plain-file reads allowed, searches
   assert.match(orch, /reading is allowed, searching and directory listings are not/)
   assert.doesNotMatch(readFileSync(join(root, "AGENTS.md"), "utf8"), /reads a file only/i)
 })
+
+test("the refusal for a Model reason glued to a sentence names the own-line rule", async () => {
+  const glued = `${example.tasks[0].task.split("\n\nDone when")[0]} Model reason: a small agent cannot judge this change.\n\nDone when:\n- x`
+  const r = await task(withItem({ agent: "executor", task: glued }))
+  assert.equal(r?.block, true)
+  assert.match(r.reason, /Model reason:/)
+  assert.match(r.reason, /on its own line, not at the end of another sentence/)
+  assert.match(r.reason, /at least four words/)
+})

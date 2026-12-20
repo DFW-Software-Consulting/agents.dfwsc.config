@@ -294,8 +294,13 @@ to ignore that file's `tools` and `model` lines. `omp/extensions/delegate-gate/`
 enforces it with a deny-by-default tool list for the main agent (it checks
 `ctx.agent.kind`; a missing value counts as main).
 
-Main agent tools: `read`, `glob`, `grep`, a read-only `bash` (below), `task`, `wait`, `todo`, `ask`, `recall`,
+Main agent tools: `read`, a read-only `bash` (below), `task`, `wait`, `todo`, `ask`, `recall`,
 `reflect`, `retain`, `context_notes` and `new_context` (list from `decide.ts`).
+The main agent never searches (2026-12-20): no `grep` or `glob` tool, no searching through the shell, and a `read` of a
+directory, a glob or a query is refused. It hands every lookup to a small worker (`codebase-locator`, `Explore`, `scout`,
+`codebase-analyzer`); a refusal says so, names those agents and says not to retry. It reads a file only to check a worker's
+result or a path the user or a worker named. Subagents keep every search. In `git diff`, `show`, `log`, `blame`, `status`, `rev-list` and `rev-parse` the parent may not pass a pathspec with `*`, `?`, `[` or a leading `:`, a `REV:` or `REV:path` target (read the file instead), `^{...}` or `@{...}`, the empty tree id, a `blame -L` that is not a plain line range, or a `--format` with `%T`, `%t` or `raw` (a tree id). Not covered, known limits: a revision range or two commits with `--name-only`/`--stat` still prints the changed file names (`git diff --name-only <root>..HEAD` lists every tracked file; `git log --name-only` lists names per commit), `git status -uall` lists untracked names, `ls <dir>`, `stat` and `which` still list or probe names (a plain `ls` was kept on purpose), `git log --author` and `gh ... --search` search metadata only, and a `read` of a path that does not exist
+is resolved by omp with a workspace suffix search, and an archive path (`x.zip:dir`) can list entries. A relative `read` is judged against `ctx.cwd` (the session folder) when omp gives it, else the process folder.
 `read` is limited to plain file paths and omp's internal schemes (`skill`, `local`,
 `agent`, `history`, `help`, `omp`, `proc`, `memory`, `rule`, `attachment`); web URLs
 (`http`, `https`, `www.`) and every other scheme (`file`, `ssh`, `cfg`, `pr`, `mr`,
@@ -316,13 +321,13 @@ refused word or key:
 
 - Input: only `command` (non-empty string, at most 1000 characters) and an optional `timeout` (1 to 60; 0 and larger
   values are refused). Without `timeout` omp's own default applies, so no command is promised a 60 s cap. Any other key
-  (`pty`, `name`, `ready`, `notify`, `cwd`, `env`, ...) is refused.
+  (`cwd`, `env`, ...) is refused. `pty`, `notify`, `name` and `ready` are accepted only when absent, null or false (omp adds them as null/false to every call); `pty: true` or any other truthy value is refused by name.
 - Grammar: literal words, quotes holding literal text, and the separators `|`, `&&`, `||`, `;`. Refused:
   `$`, backtick, redirects, parentheses, braces, backslash, `!`, newline and other control characters,
   non-ASCII, a leading `~`, unquoted globs, `#` comments, a lone `&`, `NAME=value` words, unbalanced quotes.
 - Commands (first word) and flags, by exact spelling only; an unlisted flag is refused, never matched by prefix, because
   git accepts abbreviations (`--ext`, `--outp`). `git`: `status`, `diff`, `log`, `show`, `rev-parse`, `rev-list`,
-  `ls-files`, `describe`, `branch` (list forms), bare `remote` (no `-v`: URLs can hold tokens), `worktree list`, `stash list`, `tag -l`,
+  `describe`, `branch` (list forms), bare `remote` (no `-v`: URLs can hold tokens), `worktree list`, `stash list`, `tag -l`,
   `blame`, with `--no-pager` as the only global option (no `-C`, `-c`, `--git-dir`,
   `--work-tree`, `--exec-path`, `--config-env`). `gh`: `pr view|list|status|checks|diff`, `issue view|list`,
   `run list|view`, `repo view`, `auth status` (no flags at all; `--hostname` would take any host) (no `api`, `alias`, `extension`, `--web`, `--watch`, `-t`, no `pr merge`).
@@ -330,7 +335,7 @@ refused word or key:
   file arguments (a device path such as `//dev/zero` would never end; use the `read` tool for files); `head` and `tail`
   take a count of at most 200 (`-n5`, `-n 5`, `-5`) and no follow flags. `git diff` refuses absolute paths and `..` path
   segments (a plain file compare outside the repo); `gh --repo` and `gh repo view` take OWNER/REPO only (no host, no `.` or
-  `..` as owner or repo) and gh refuses URL arguments. `git log` and `git show` refuse `--format`/`--pretty` values with a
+  `..` as owner or repo) and gh refuses URL arguments. `git grep`, `git ls-files`, `git log`/`rev-list` with `--grep`, `-S` or `-G`, recursive `ls`, and `grep egrep fgrep rg ag ack find fd locate tree` (any spelling, path or wrapper, also as a later pipe stage) are refused with a pointer to the lookup agents. `git log` and `git show` refuse `--format`/`--pretty` values with a
   signature placeholder (`%G`, also `%+G`, `%-G`, `% G`), which make git run gpg; `git branch` and `git tag` take `--sort`
   keys `refname`, `version:refname`, `v:refname`, `committerdate`, `authordate`, `creatordate`, `taggerdate` and
   `objectsize` only, each with an optional leading `-`.
@@ -339,7 +344,7 @@ refused word or key:
 - Output is bounded: `git log` and `git rev-list` need a count of at most 100; `git log -p` and `git log` with a per-file
   listing (`--stat`, `--numstat`, `--name-only`, `--name-status`, `--summary`, `--compact-summary`, `--raw`; not
   `--shortstat` or `--no-patch`), `git show` (always), a `git diff`
-  with patches, `git blame` (always), `git ls-files`, `gh pr diff`, `gh pr view` and `gh issue view` without `--json`
+  with patches, `git blame` (always), `gh pr diff`, `gh pr view` and `gh issue view` without `--json`
   (they print bodies and comments), `gh repo view` without `--json` and
   `gh run view --log|--log-failed` need `| head -n N` (N at most 200) at the end of the command, directly after them;
   `git diff` may use a summary flag instead (`--stat`, `--name-only`, `--name-status`, `--shortstat`,

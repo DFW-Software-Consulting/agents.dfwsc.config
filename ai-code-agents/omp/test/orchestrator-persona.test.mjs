@@ -19,5 +19,5 @@ test("APPEND_SYSTEM.md exists, imports agents/orchestrator.md on its own line, a
 
 test("the orchestrator definition has no shell, edit or write tool", () => {
   const text = readFileSync(join(root, "agents", "orchestrator.md"), "utf8")
-  assert.match(text, /^tools: read, glob, grep, task$/m)
+  assert.match(text, /^tools: read, task$/m)
 })

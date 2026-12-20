@@ -5,6 +5,9 @@
 // 2. a tool_call backstop that blocks anything outside the allow-list.
 // Subagents keep their tools; the factory is rebound into every subagent session by omp.
 import { decideGate, gateState, MAIN_TOOLS } from "./decide.ts"
+import { statSync } from "node:fs"
+import { homedir } from "node:os"
+import { isAbsolute, join } from "node:path"
 import { OFF_FILE, offFilePath, readOffFile } from "./off-switch.ts"
 
 export type GateDeps = { env?: Record<string, string | undefined>; offFile?: string }
@@ -18,6 +21,21 @@ type Pi = {
 
 const nameOf = (t: unknown) => (typeof t === "string" ? t : (t as { name?: string } | undefined)?.name)
 const namesOf = (list: unknown) => (Array.isArray(list) ? (list.map(nameOf).filter(Boolean) as string[]) : [])
+
+// Is this read target a directory? Tries the path as written and without a trailing `:50-100` style selector.
+// Relative paths resolve against the session's folder (ctx.cwd) when omp gives one, else the process folder; `~`
+// against the home folder. A stat error counts as not a directory.
+function isDirectoryIn(cwd: string | undefined, path: string): boolean {
+  const full = (p: string) => (p === "~" || p.startsWith("~/") ? join(homedir(), p.slice(1)) : isAbsolute(p) ? p : join(cwd || process.cwd(), p))
+  const isDir = (p: string) => {
+    try {
+      return statSync(full(p)).isDirectory()
+    } catch {
+      return false
+    }
+  }
+  return isDir(path) || (/:[^/]*$/.test(path) && isDir(path.replace(/:[^/]*$/, "")))
+}
 
 // Factory so tests can inject the environment and the off-file path.
 export function makeExtension(deps: GateDeps = {}) {
@@ -39,7 +57,7 @@ export function makeExtension(deps: GateDeps = {}) {
     pi.on("session_start", async (_event, ctx) => void (await sync(ctx)))
     pi.on("turn_start", async (_event, ctx) => void (await sync(ctx)))
 
-    pi.on("tool_call", async (event: { toolName: string; input: unknown }, ctx: { agent?: { kind?: string } } | undefined) => {
+    pi.on("tool_call", async (event: { toolName: string; input: unknown }, ctx: { agent?: { kind?: string }; cwd?: string } | undefined) => {
       const kind = ctx?.agent?.kind
       try {
         const decision = decideGate({
@@ -49,6 +67,7 @@ export function makeExtension(deps: GateDeps = {}) {
           offFile: readOffFile(deps.offFile ?? offFilePath(OFF_FILE, env())),
           env: env(),
           now: Date.now(),
+          isDirectory: (path: string) => isDirectoryIn(ctx?.cwd, path),
         })
         return decision.block ? { block: true, reason: `[delegate-gate] ${decision.reason}` } : undefined
       } catch (error) {

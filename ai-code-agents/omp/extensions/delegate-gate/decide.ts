@@ -1,15 +1,16 @@
 // Delegation mode for omp: the main agent is the orchestrator. It reasons and delegates, and
 // runs with a deny-by-default tool allow-list; subagents keep all their tools. This file is the
 // pure decision (no omp types, no I/O); index.ts is the thin omp wiring.
-import { badBashInput } from "./bash-allow.ts"
+import { badBashInput, SEARCH_HELP } from "./bash-allow.ts"
 import { OFF_FILE, type OffFile, offSwitchState } from "./off-switch.ts"
 
 const ENV_SWITCH = "OMP_DELEGATE_GATE"
 
 // Coordination tools the main agent keeps. `write` and `edit` stay on the list only so plan mode
 // works: decideGate lets them through for local:// plan files and nothing else. `bash` is on the list
-// for quick read-only commands only: bash-allow.ts judges each call.
-const COORDINATION_TOOLS = ["read", "glob", "grep", "bash", "task", "wait", "todo", "ask", "recall", "reflect", "retain", "context_notes", "new_context"]
+// for quick read-only commands only: bash-allow.ts judges each call. No grep or glob: the main agent does not
+// search, it hands every lookup to a small worker (SEARCH_HELP).
+const COORDINATION_TOOLS = ["read", "bash", "task", "wait", "todo", "ask", "recall", "reflect", "retain", "context_notes", "new_context"]
 const LOCAL_ONLY_TOOLS = ["write", "edit"]
 export const MAIN_TOOLS: string[] = [...COORDINATION_TOOLS, ...LOCAL_ONLY_TOOLS]
 const MAIN_ALLOWED = new Set(COORDINATION_TOOLS.filter((t) => t !== "read" && t !== "bash")) // read and bash have their own checks
@@ -104,13 +105,31 @@ function badWriteInput(tool: string, input: unknown): string | undefined {
 // (pr://, mr://, issue://, mcp://) are not on the list.
 const READ_SCHEMES = new Set(["skill", "local", "agent", "history", "help", "omp", "proc", "memory", "rule", "attachment"])
 
-// Returns a description when a main-agent `read` call is not on a plain file path or an allowed scheme.
-function badReadInput(input: unknown): string | undefined {
+// `read` also lists directories and takes patterns and queries (tools/read.md): those are searches by another name.
+const READ_PATTERN = /[*?[\]{}]/
+const DIR_PATH = /(^|\/)\.{0,2}\/?$|\/$/ // "", ".", "..", "/", "a/", "a/.", "a/.."
+
+// Returns a description when a main-agent `read` call is not on a plain file path or an allowed scheme. A directory, a
+// glob or a query is reported with SEARCH_HELP in the text, so the caller shows the lookup hint. isDirectory is the
+// caller's file system check; where it throws, the read is refused.
+function badReadInput(input: unknown, isDirectory?: (path: string) => boolean): string | undefined {
   if (!isRecord(input) || typeof input.path !== "string") return "(unrecognised read input)"
   const path = input.path.trim()
   if (/^www\./i.test(path)) return path
   const m = /^([A-Za-z][A-Za-z0-9+.-]*):\/\//.exec(path)
   if (m && !READ_SCHEMES.has(m[1].toLowerCase())) return path
+  if (READ_PATTERN.test(path)) return `${path} (a glob, pattern or query). ${SEARCH_HELP}`
+  if (m) return undefined
+  if (DIR_PATH.test(path)) return `${path} (a directory listing). ${SEARCH_HELP}`
+  if (isDirectory) {
+    let dir: boolean
+    try {
+      dir = isDirectory(path)
+    } catch {
+      dir = true
+    }
+    if (dir) return `${path} (a directory listing). ${SEARCH_HELP}`
+  }
   return undefined
 }
 
@@ -122,6 +141,9 @@ function namesOffFile(input: unknown): boolean {
     return false
   }
 }
+
+// Search tools by name (grep, glob, find, ast_grep, search_code, ...): their refusal carries the lookup hint.
+const SEARCH_TOOL = /(^|[_\-.:])(grep|glob|find|search|ripgrep)/i
 
 const FILE_TOOLS = new Set(["write", "edit", "ast_edit"])
 
@@ -212,6 +234,8 @@ export function decideGate(args: {
   offFile?: OffFile
   env?: Record<string, string | undefined>
   now: number
+  // File system check for main-agent reads: is this path a directory? Optional; the pure checks run without it.
+  isDirectory?: (path: string) => boolean
 }): { block: boolean; reason?: string } {
   const { tool, input, agentKind } = args
   if (agentKind === "sub") {
@@ -231,23 +255,30 @@ export function decideGate(args: {
   }
   let detail: string | undefined
   if (tool === "read") {
-    const bad = badReadInput(input)
+    const bad = badReadInput(input, args.isDirectory)
     if (bad === undefined) return { block: false }
-    detail = `Blocked read target: ${bad}. The main agent reads plain file paths and internal schemes only, not the web.`
+    detail = `Blocked read target: ${bad}${bad.includes(SEARCH_HELP) ? "" : ". The main agent reads plain file paths and internal schemes only, not the web."}`
   } else if (tool === "bash") {
     // The off file's name is refused first, as in the gate-off state; the allow-list judges the rest.
     const bad = namesOffFile(input) ? `the command names ${OFF_FILE}, the owner's switch` : badBashInput(input)
     if (bad === undefined) return { block: false }
-    detail = `Blocked bash call: ${bad}. The main agent's bash is read-only: quick git status, git diff --stat, git log -n N, gh pr view and similar, one short command line with | && || ; only.`
+    detail = `Blocked bash call: ${bad}${bad.includes(SEARCH_HELP) ? "" : ". The main agent's bash is read-only: quick git status, git diff --stat, git log -n N, gh pr view and similar, one short command line with | && || ; only."}`
   } else if (MAIN_ALLOWED.has(tool)) return { block: false }
   else if (LOCAL_ONLY.has(tool)) {
     const bad = badWriteInput(tool, input)
     if (bad === undefined) return { block: false }
     detail = `Blocked write target: ${bad}. The main agent may write only local:// plan files.`
   } else {
-    detail = `Blocked tool: ${tool || "(unnamed)"}. The main agent has read, glob, grep, a read-only bash, task, wait, todo, ask, memory and context tools only.`
+    detail = `Blocked tool: ${tool || "(unnamed)"}. The main agent has read, a read-only bash, task, wait, todo, ask, memory and context tools only.`
+    if (SEARCH_TOOL.test(tool)) detail += ` ${SEARCH_HELP}`
   }
-  const lines = ["Delegation gate: the main agent is the orchestrator: its bash is read-only quick checks and it has no edit tools. Hand this to a subagent (task tool, usually the executor agent).", detail]
+  const searching = detail.includes(SEARCH_HELP)
+  const lines = [
+    searching
+      ? "Delegation gate: the main agent is the orchestrator and does not search."
+      : "Delegation gate: the main agent is the orchestrator: its bash is read-only quick checks and it has no edit tools. Hand this to a subagent (task tool, usually the executor agent).",
+    detail,
+  ]
   if (agentKind !== "main") lines.push("The agent type could not be determined (ctx.agent.kind missing), so it is treated as the main agent.")
   if (state.off === "invalid") lines.push(`The ${OFF_FILE} file is dated in the future (invalid) and is ignored; touch it again to renew.`)
   if (state.off === "expired") lines.push(`The ${OFF_FILE} escape hatch expired (older than 12 hours) and is ignored; touch it again to renew.`)

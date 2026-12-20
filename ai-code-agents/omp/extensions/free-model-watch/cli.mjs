@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 // Free-model watch CLI.
-//   check [--auto]   fetch the list and docs now and save the result (--auto: only when the last success is old)
+//   check            fetch the list and docs now and save the result (the session-start extension runs the same check in-process)
 //   status           print the saved state
 //   use <model> [--allow-trains] [--allow-unknown]   switch sub-small to a free opencode-go model, by hand
 // Exit codes: 0 ok, 1 failed or refused, 2 usage.
 
 import { fileURLToPath } from "node:url"
-import { clean, defaultConfigPath, defaultStateDir, loadError, loadState, runCheck, shouldCheck, useModel } from "./watch.mjs"
+import { clean, defaultConfigPath, defaultStateDir, loadError, loadState, runCheck, useModel } from "./watch.mjs"
 
 const args = process.argv.slice(2)
 const [cmd, ...rest] = args
@@ -20,7 +20,6 @@ const table = (state) => {
 }
 
 if (cmd === "check") {
-  if (flag("--auto") && !shouldCheck(loadState(stateDir), Date.now())) process.exit(0)
   const r = await runCheck({ stateDir, configPath })
   if (r.skipped) {
     console.log("another check is already running")
@@ -62,6 +61,6 @@ if (cmd === "check") {
     process.exit(1)
   }
 } else {
-  console.error(`usage: node ${fileURLToPath(import.meta.url)} check [--auto] | status | use <model> [--allow-trains] [--allow-unknown]`)
+  console.error(`usage: node ${fileURLToPath(import.meta.url)} check | status | use <model> [--allow-trains] [--allow-unknown]`)
   process.exit(2)
 }

@@ -65,7 +65,7 @@ test("what the main agent still needs from the shell stays allowed", () => {
   for (const command of [
     "git status", "git status -sb", "git diff --stat", "git diff --stat HEAD~1", "git diff --name-only main...HEAD", "git diff | head -n 200",
     "git log -n 5", "git log --oneline -n 10", "git log --author='A B' -n 5", "git log -p -n 3 | head -n 200", "git log -n 3 --stat | head -n 50",
-    "git show HEAD:README.md | head -n 80", "git blame -L 1,20 src/a.ts | head -n 20", "git branch -a", "git branch --list 'feat/*'", "git tag -l", "git worktree list", "git describe --tags",
+    "git blame -L 1,20 src/a.ts | head -n 20", "git branch -a", "git branch --list 'feat/*'", "git tag -l", "git worktree list", "git describe --tags",
     "gh pr view 5 --json state", "gh pr view 5 | head -n 100", "gh pr list --limit 20", "gh pr checks 5", "gh pr diff 5 --name-only", "gh run view 1", "gh issue view 3 | head -n 100",
     "ls", "ls -la", "ls -lah src", "pwd", "stat a.txt", "which node", "date", "whoami", "uname -a",
     "git status | head -n 20", "git status | tail -n 5", "git status | wc -l", "ls | head -n 3",

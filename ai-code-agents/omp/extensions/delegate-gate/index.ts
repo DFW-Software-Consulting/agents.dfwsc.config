@@ -23,9 +23,10 @@ const nameOf = (t: unknown) => (typeof t === "string" ? t : (t as { name?: strin
 const namesOf = (list: unknown) => (Array.isArray(list) ? (list.map(nameOf).filter(Boolean) as string[]) : [])
 
 // Is this read target a directory? Tries the path as written and without a trailing `:50-100` style selector.
-// Relative paths resolve against the process folder; `~` against the home folder. Throws are the caller's to handle.
-function isDirectory(path: string): boolean {
-  const full = (p: string) => (p === "~" || p.startsWith("~/") ? join(homedir(), p.slice(1)) : isAbsolute(p) ? p : join(process.cwd(), p))
+// Relative paths resolve against the session's folder (ctx.cwd) when omp gives one, else the process folder; `~`
+// against the home folder. A stat error counts as not a directory.
+function isDirectoryIn(cwd: string | undefined, path: string): boolean {
+  const full = (p: string) => (p === "~" || p.startsWith("~/") ? join(homedir(), p.slice(1)) : isAbsolute(p) ? p : join(cwd || process.cwd(), p))
   const isDir = (p: string) => {
     try {
       return statSync(full(p)).isDirectory()
@@ -56,7 +57,7 @@ export function makeExtension(deps: GateDeps = {}) {
     pi.on("session_start", async (_event, ctx) => void (await sync(ctx)))
     pi.on("turn_start", async (_event, ctx) => void (await sync(ctx)))
 
-    pi.on("tool_call", async (event: { toolName: string; input: unknown }, ctx: { agent?: { kind?: string } } | undefined) => {
+    pi.on("tool_call", async (event: { toolName: string; input: unknown }, ctx: { agent?: { kind?: string }; cwd?: string } | undefined) => {
       const kind = ctx?.agent?.kind
       try {
         const decision = decideGate({
@@ -66,7 +67,7 @@ export function makeExtension(deps: GateDeps = {}) {
           offFile: readOffFile(deps.offFile ?? offFilePath(OFF_FILE, env())),
           env: env(),
           now: Date.now(),
-          isDirectory,
+          isDirectory: (path: string) => isDirectoryIn(ctx?.cwd, path),
         })
         return decision.block ? { block: true, reason: `[delegate-gate] ${decision.reason}` } : undefined
       } catch (error) {

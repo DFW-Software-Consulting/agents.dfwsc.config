@@ -2,7 +2,8 @@
 //
 // Rules, in the order they are applied:
 // 1. Input keys: `command` (non-empty string, at most 1000 characters) and optional `timeout`
-//    (number, 1..60). Any other key (pty, name, ready, notify, cwd, env, ...) is refused.
+//    (number, 1..60). pty, notify, name and ready are accepted only when absent, null or false (omp adds them
+//    as null/false to every call). Any other key (cwd, env, ...) is refused.
 // 2. Grammar: literal words, single and double quotes holding literal text, and the separators
 //    `|`, `&&`, `||`, `;`. Everything that expands, redirects, groups, backgrounds or hides a word is
 //    refused (see scan()), so each word the shell would run is the literal word read here.
@@ -28,6 +29,7 @@
 // Not covered, accepted: a repo config planted in the session's own folder (core.fsmonitor,
 // diff.external, a textconv driver) can still make git run a helper, as in Claude Code.
 
+const HELPER_KEYS = new Set(["pty", "notify", "name", "ready"])
 const MAX_COMMAND = 1000
 const MAX_COUNT = 100 // git log, rev-list and the gh list commands
 const MAX_LINES = 200 // head and tail, and the final `| head -n N` of an unbounded command
@@ -289,24 +291,42 @@ const countNeed = () => (p: Parsed, shown: string): Need => (p.counted ? (hasAny
 const noPositionalUnless = (flags: string[]) => (word: string, p: Parsed) => (flags.some((f) => p.flags.has(f)) ? undefined : `${q(word)} would create or change something here; names are allowed only after ${flags.join(" or ")}`)
 
 // A signature placeholder (%G?, %GG, %GS, ... also %+G, %-G, % G) makes git run gpg; a literal %%G is refused too.
-const format: Check = (v) => (/%[-+ ]?G/.test(v) ? "has a signature placeholder (%G...), which makes git run gpg" : undefined)
+const format: Check = (v) =>
+  /%[-+ ]?G/.test(v)
+    ? "has a signature placeholder (%G...), which makes git run gpg"
+    : /%[-+ ]?[Tt]/.test(v) || /^raw$/i.test(v)
+      ? `prints a tree id (%T, %t, raw), which \`git show <tree>\` turns into a file listing. ${SEARCH_HELP}`
+      : undefined
 const SORT_KEYS = /^-?(refname|version:refname|v:refname|committerdate|authordate|creatordate|taggerdate|objectsize)$/ // `signature` runs gpg
 const sort: Check = (v) => (SORT_KEYS.test(v) ? undefined : "is not on the allow-list (refname, version:refname, v:refname, committerdate, authordate, creatordate, taggerdate, objectsize, each with an optional leading -)")
 
 // `git diff /elsewhere/a /elsewhere/b` is a plain file compare outside the repo: refuse absolute paths and any `..`
 // path segment. Revision ranges (main..HEAD, a...b) have no `..` segment and stay allowed.
-const INSIDE = (w: string): string | undefined => (w.startsWith("/") || w.split("/").includes("..") ? `${q(w)} is an absolute path or has a ".." segment` : undefined)
+const EMPTY_TREES = ["4b825dc642cb6eb9a060e54bf8d69288fbee4904", "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"] // git's empty tree, SHA-1 and SHA-256
+
+// A word that can match or list file names: a pathspec glob (`*`, `?`, `[`) or magic (leading `:`), a `REV:` or `REV:path`
+// tree target (`git show HEAD:dir` lists a directory), `^{...}` (`^{tree}`, `^{/text}`), `@{/text}`, or the empty tree
+// (diffing against it lists every file). `:/text` searches commit messages. The parent can `read` a file itself.
+const NO_NAME_SEARCH = (w: string): string | undefined => {
+  const bad = /[*?[]/.test(w) || w.startsWith(":") || w.includes(":") || w.includes("^{") || w.includes("@{") || w.split(/\.{2,3}/).some((p) => /^[0-9a-f]{4,64}$/i.test(p) && EMPTY_TREES.some((t) => t.startsWith(p.toLowerCase())))
+  return bad ? `${q(w)} can list or match file names or search history (a pathspec glob or magic, a REV:path tree target, ^{...}, @{...} or the empty tree). ${SEARCH_HELP}` : undefined
+}
+const BLAME_RANGE: Check = (v) => (/^[0-9]+(,([+-]?[0-9]+)?)?$/.test(v) ? undefined : `is not a plain line range (N,M N,+M N,); a regex or :funcname range searches the file. ${SEARCH_HELP}`)
+
+const INSIDE_PATH = (w: string): string | undefined => (w.startsWith("/") || w.split("/").includes("..") ? `${q(w)} is an absolute path or has a ".." segment` : undefined)
+const INSIDE = (w: string): string | undefined => INSIDE_PATH(w) ?? NO_NAME_SEARCH(w)
 
 const GIT: Record<string, Spec> = {
-  status: { bare: ["-s", "--short", "-b", "--branch", "--porcelain", "--porcelain=v1", "--porcelain=v2", "--long", "--no-ahead-behind", "--ahead-behind", "--show-stash", "--untracked-files=no", "--untracked-files=normal", "--untracked-files=all", "-uno", "-unormal", "-uall"], short: "sb", dashdash: true },
+  status: { bare: ["-s", "--short", "-b", "--branch", "--porcelain", "--porcelain=v1", "--porcelain=v2", "--long", "--no-ahead-behind", "--ahead-behind", "--show-stash", "--untracked-files=no", "--untracked-files=normal", "--untracked-files=all", "-uno", "-unormal", "-uall"], short: "sb", dashdash: true, positional: NO_NAME_SEARCH },
   diff: { bare: [...DIFF_BARE, "--cached", "--staged", "--merge-base", "-w", "-b", "-M", "-s"], short: "pwbMs", values: DIFF_VALUES, dashdash: true, positional: INSIDE, need: patchNeed },
-  show: { bare: [...DIFF_BARE, "--oneline", "--abbrev-commit", "-w", "-b", "-M", "-s"], short: "pwbMs", values: { ...DIFF_VALUES, "--format": { check: format }, "--pretty": { check: format } }, dashdash: true, need: () => "head" }, // always: `git show --stat HEAD:bigfile` prints the blob
+  show: { bare: [...DIFF_BARE, "--oneline", "--abbrev-commit", "-w", "-b", "-M", "-s"], short: "pwbMs", values: { ...DIFF_VALUES, "--format": { check: format }, "--pretty": { check: format } }, dashdash: true, positional: NO_NAME_SEARCH, need: () => "head" }, // always: `git show --stat HEAD:bigfile` prints the blob
   log: {
     bare: [...DIFF_BARE, "--oneline", "--graph", "--decorate", "--no-decorate", "--abbrev-commit", "--no-merges", "--merges", "--first-parent", "--reverse", "--all", "--branches", "--tags", "--remotes", "--follow", "--date-order", "--topo-order", "--author-date-order", "--full-history", "--simplify-by-decoration", "--left-right", "--cherry-pick", "--cherry-mark", "--ancestry-path", "-s"],
     short: "ps",
     values: { ...COUNT, ...DIFF_VALUES, "--skip": { check: num(1000000) }, "--format": { check: format }, "--pretty": { check: format }, "--author": { check: free }, "--committer": { check: free }, "--since": { check: free }, "--until": { check: free }, "--after": { check: free }, "--before": { check: free }, "--date": { check: free } },
     digits: num(MAX_COUNT),
     dashdash: true,
+    positional: NO_NAME_SEARCH,
     need: countNeed(),
   },
   "rev-list": {
@@ -314,9 +334,10 @@ const GIT: Record<string, Spec> = {
     values: { ...COUNT, "--skip": { check: num(1000000) }, "--since": { check: free }, "--until": { check: free }, "--author": { check: free } },
     digits: num(MAX_COUNT),
     dashdash: true,
+    positional: NO_NAME_SEARCH,
     need: (p, shown) => (p.counted || p.flags.has("--count") ? undefined : { refuse: `${shown} is unbounded: give --count or -n N, --max-count=N or -N with N at most ${MAX_COUNT}` }),
   },
-  "rev-parse": { bare: ["--show-toplevel", "--abbrev-ref", "--verify", "--is-inside-work-tree", "--is-bare-repository", "--git-common-dir", "--absolute-git-dir", "--show-prefix", "--symbolic-full-name", "--short"], values: { "--short": { check: num(40), attachedOnly: true } }, dashdash: true },
+  "rev-parse": { bare: ["--show-toplevel", "--abbrev-ref", "--verify", "--is-inside-work-tree", "--is-bare-repository", "--git-common-dir", "--absolute-git-dir", "--show-prefix", "--symbolic-full-name", "--short"], values: { "--short": { check: num(40), attachedOnly: true } }, dashdash: true, positional: NO_NAME_SEARCH },
   describe: { bare: ["--tags", "--always", "--long", "--exact-match", "--first-parent", "--all"], values: { "--abbrev": { check: num(40), attachedOnly: true }, "--match": { check: free } } },
   branch: {
     bare: ["-a", "-r", "-v", "-vv", "--all", "--remotes", "--verbose", "--list", "--show-current", "--no-color", "--color=never"],
@@ -333,7 +354,7 @@ const GIT: Record<string, Spec> = {
     values: { "--contains": { check: free, optional: true }, "--merged": { check: free, optional: true }, "--no-merged": { check: free, optional: true }, "--points-at": { check: free }, "--sort": { check: sort } },
     positional: noPositionalUnless(["-l", "--list"]),
   },
-  blame: { bare: ["-w", "-s", "-e", "--porcelain", "--line-porcelain"], short: "wse", values: { "-L": { check: free } }, dashdash: true, need: () => "head" },
+  blame: { bare: ["-w", "-s", "-e", "--porcelain", "--line-porcelain"], short: "wse", values: { "-L": { check: BLAME_RANGE } }, dashdash: true, positional: NO_NAME_SEARCH, need: () => "head" },
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -480,7 +501,14 @@ const isBoundedHead = (words: string[], j: Judged | string): boolean => words[0]
 export function badBashInput(input: unknown): string | undefined {
   if (!isRecord(input)) return "(unrecognised bash input)"
   for (const key of Object.keys(input)) {
-    if (key !== "command" && key !== "timeout") return `the input key ${q(key)} is not allowed (only command and timeout)`
+    if (key === "command" || key === "timeout") continue
+    // omp fills these helper keys into every call (pty false, notify/name/ready null): fine while they are off.
+    if (HELPER_KEYS.has(key)) {
+      const v = input[key]
+      if (v === undefined || v === null || v === false) continue
+      return `the input key ${q(key)} must be absent, null or false (a background, pty or named shell is not read-only)`
+    }
+    return `the input key ${q(key)} is not allowed (only command and timeout)`
   }
   const command = input.command
   if (typeof command !== "string" || command.trim() === "") return "command must be a non-empty string"

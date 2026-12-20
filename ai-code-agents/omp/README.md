@@ -269,8 +269,8 @@ Main agent tools: `read`, a read-only `bash` (below), `task`, `wait`, `todo`, `a
 The main agent never searches (2026-12-20): no `grep` or `glob` tool, no searching through the shell, and a `read` of a
 directory, a glob or a query is refused. It hands every lookup to a small worker (`codebase-locator`, `Explore`, `scout`,
 `codebase-analyzer`); a refusal says so, names those agents and says not to retry. It reads a file only to check a worker's
-result or a path the user or a worker named. Subagents keep every search. Not covered: a `read` of a path that does not exist
-is resolved by omp with a workspace suffix search, and an archive path (`x.zip:dir`) can list entries.
+result or a path the user or a worker named. Subagents keep every search. In `git diff`, `show`, `log`, `blame`, `status`, `rev-list` and `rev-parse` the parent may not pass a pathspec with `*`, `?`, `[` or a leading `:`, a `REV:` or `REV:path` target (read the file instead), `^{...}` or `@{...}`, the empty tree id, a `blame -L` that is not a plain line range, or a `--format` with `%T`, `%t` or `raw` (a tree id). Not covered, known limits: a revision range or two commits with `--name-only`/`--stat` still prints the changed file names (`git diff --name-only <root>..HEAD` lists every tracked file; `git log --name-only` lists names per commit), `git status -uall` lists untracked names, `ls <dir>`, `stat` and `which` still list or probe names (a plain `ls` was kept on purpose), `git log --author` and `gh ... --search` search metadata only, and a `read` of a path that does not exist
+is resolved by omp with a workspace suffix search, and an archive path (`x.zip:dir`) can list entries. A relative `read` is judged against `ctx.cwd` (the session folder) when omp gives it, else the process folder.
 `read` is limited to plain file paths and omp's internal schemes (`skill`, `local`,
 `agent`, `history`, `help`, `omp`, `proc`, `memory`, `rule`, `attachment`); web URLs
 (`http`, `https`, `www.`) and every other scheme (`file`, `ssh`, `cfg`, `pr`, `mr`,
@@ -291,7 +291,7 @@ refused word or key:
 
 - Input: only `command` (non-empty string, at most 1000 characters) and an optional `timeout` (1 to 60; 0 and larger
   values are refused). Without `timeout` omp's own default applies, so no command is promised a 60 s cap. Any other key
-  (`pty`, `name`, `ready`, `notify`, `cwd`, `env`, ...) is refused.
+  (`cwd`, `env`, ...) is refused. `pty`, `notify`, `name` and `ready` are accepted only when absent, null or false (omp adds them as null/false to every call); `pty: true` or any other truthy value is refused by name.
 - Grammar: literal words, quotes holding literal text, and the separators `|`, `&&`, `||`, `;`. Refused:
   `$`, backtick, redirects, parentheses, braces, backslash, `!`, newline and other control characters,
   non-ASCII, a leading `~`, unquoted globs, `#` comments, a lone `&`, `NAME=value` words, unbalanced quotes.

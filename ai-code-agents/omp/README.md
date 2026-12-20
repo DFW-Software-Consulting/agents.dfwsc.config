@@ -462,7 +462,7 @@ including active preset values and edits, and blocks any missing or circular
 role in the configured candidate list. It does not read the repository seed as
 runtime configuration.
 
-Only concrete Claude Haiku and GPT-6 Luna candidates are recognized as small.
+Only concrete candidates are recognized as small: Claude Haiku, `gpt-6-luna` and `gpt-5.6-luna` (bare, `openai-codex/` or `opencode-go/`), `opencode-go/deepseek-v4.1-flash`, and any `opencode-go/<id>-free` model whose id has no `contributor` (those prompts are used for training). A role name never counts, only the model it maps to.
 If any configured candidate is higher-tier or unclassified, or the agent
 inherits the session model, add an unfenced `Model reason:` line with at least
 four words explaining why a small agent is insufficient. A placeholder or model

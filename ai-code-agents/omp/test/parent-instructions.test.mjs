@@ -30,13 +30,22 @@ git("commit", "-q", "-m", "init")
 git("worktree", "add", "-q", "-b", "feature", join(home, "wt"))
 test.after(() => rmSync(home, { recursive: true, force: true }))
 
-// The seed config's roles and the agents' model lines.
-const modelRoles = { "sub-small": "opencode-go/subq-savant-1.4-free", "claude-small": "anthropic/claude-haiku-5-5", "sub-work": "openai-codex/gpt-5.6-luna", "claude-work": "anthropic/claude-sonnet-5-5" }
+// The seed config's roles and the agents' model lines, read from the repo (the first `modelRoles:` block, agents/*.md, and
+// the `sonic` override under `task:`), so the test follows the real routing.
+const seed = readFileSync(join(root, "config.yml"), "utf8")
+const rolesBlock = /^modelRoles:\n((?:  .*\n)+)/m.exec(seed)?.[1] ?? ""
+const modelRoles = Object.fromEntries([...rolesBlock.matchAll(/^  ([\w-]+):\s*(\S+)/gm)].map((m) => [m[1], m[2]]))
+const modelOf = (name) => (/^model:\s*"?([^"\n]+)"?/m.exec(readFileSync(join(root, "agents", `${name}.md`), "utf8"))?.[1] ?? "").split(",").map((x) => x.trim())
+const sonic = /^ {4}sonic:\s*"([^"]+)"/m.exec(seed)?.[1].split(",").map((x) => x.trim())
 const agents = [
-  { name: "sonic", model: ["@sub-small", "@claude-small"] },
-  { name: "codebase-locator", model: ["@sub-small", "@claude-small"] },
-  { name: "executor", model: ["@sub-work", "@claude-work"] },
+  { name: "sonic", model: sonic },
+  { name: "codebase-locator", model: modelOf("codebase-locator") },
+  { name: "executor", model: modelOf("executor") },
 ]
+test("the routing inputs were read from the repo", () => {
+  assert.ok(modelRoles["sub-small"] && modelRoles["sub-work"] && modelRoles["claude-work"], JSON.stringify(modelRoles))
+  assert.ok(sonic?.length && modelOf("executor").length && modelOf("codebase-locator").length)
+})
 const events = {}
 makeExtension({ env: {}, scriptEnv: { ...gitEnv, PUBLIC_TEXT_GATE_NO_NETWORK: "1" }, taskRouting: () => ({ agents, modelRoles }) })({ on: (e, fn) => (events[e] = fn) })
 const ctx = { cwd: join(home, "wt"), agent: { kind: "main", id: "m", name: "main" }, sessionManager: { getSessionId: () => "s1" } }
@@ -73,6 +82,10 @@ test("the instructions tell the parent to read plain files, and the gate lets it
   for (const path of ["/tmp/omp-test.txt", "src/a.ts:1-20"]) {
     assert.deepEqual(decideGate({ tool: "read", input: { path }, agentKind: "main", offFile: { exists: false }, env: {}, now: Date.now() }), { block: false })
   }
+})
+
+test("the main rule is in the instructions: writes, edits, tests, builds and merges go to a subagent", () => {
+  assert.match(append, /writes, edits, tests, builds and merges? (all )?go to a subagent/i)
 })
 
 test("the orchestrator and AGENTS text agree: plain-file reads allowed, searches and directories not", () => {

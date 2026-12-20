@@ -44,6 +44,7 @@ import datetime
 import importlib.util
 import json
 import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -187,14 +188,68 @@ def docs_only(d, get_base):
 
 CONTEXT_INDEX = "docs/context/INDEX.md"
 CONTEXT_TRAILER = re.compile(r"^context-docs:[ \t]*\S", re.IGNORECASE | re.MULTILINE)
+CONTEXT_SKIP = re.compile(r"^context-docs-skip:[ \t]*(\S+)[ \t]+\([ \t]*(\S[^\n]*?)[ \t]*\)[ \t]*$",
+                          re.IGNORECASE | re.MULTILINE)
+LINK_TARGET = re.compile(r"\]\(([^)\s]+)\)")
+
+
+def index_rows(text):
+    """Rows of the INDEX table that has a `Covers` column: a list of (covers entries,
+    doc paths relative to the repo root), or None when no table has one. A Doc cell
+    holds markdown links relative to docs/context/ (a bare path counts too)."""
+    rows, cols, found = [], None, False
+    for line in text.splitlines():
+        if not line.lstrip().startswith("|"):
+            cols = None
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        names = [c.lower() for c in cells]
+        if "covers" in names and "doc" in names:
+            cols, found = (names.index("covers"), names.index("doc")), True
+            continue
+        if cols is None or all(re.fullmatch(r":?-{2,}:?", c) or not c for c in cells):
+            continue
+        if max(cols) >= len(cells):
+            continue
+        covers = [e.strip().strip("`").strip() for e in cells[cols[0]].split(",")]
+        covers = [e[2:] if e.startswith("./") else e for e in covers if e]
+        targets = LINK_TARGET.findall(cells[cols[1]]) or [t.strip("`") for t in cells[cols[1]].split(",") if t.strip()]
+        docs = [posixpath.normpath(posixpath.join("docs/context", t.split("#", 1)[0])) for t in targets if t.split("#", 1)[0]]
+        if covers and docs:
+            rows.append((covers, docs))
+    return rows if found else None
+
+
+def covers_match(entry, path):
+    """An exact path, a directory prefix (`dir/` or `dir`), or a glob (`*` within a
+    folder, `**` across folders)."""
+    if re.search(r"[*?]", entry):
+        rx, i = "", 0
+        while i < len(entry):
+            if entry.startswith("**/", i):
+                rx += "(?:.*/)?"; i += 3
+            elif entry.startswith("**", i):
+                rx += ".*"; i += 2
+            elif entry[i] == "*":
+                rx += "[^/]*"; i += 1
+            elif entry[i] == "?":
+                rx += "[^/]"; i += 1
+            else:
+                rx += re.escape(entry[i]); i += 1
+        return re.fullmatch(rx, path) is not None
+    return path == entry or path.startswith(entry.rstrip("/") + "/")
 
 
 def context_message(d, get_base):
     """Message when the repo keeps context docs (docs/context/INDEX.md in the HEAD
-    tree) and the branch changes code but nothing under docs/context/ and no
-    commit on it has a `Context-Docs: <text>` line; else None. Skipped (None)
-    when the base, the paths or the commit messages cannot be read, or the
-    branch is docs-only: a fault here never denies."""
+    tree) and the branch changes code without updating the docs that cover it; else
+    None. With a `Covers` column in the INDEX table, every row covering a changed code
+    file needs one of its Doc files changed on the branch (skips: a commit line
+    `Context-Docs: none (reason)` for all, `Context-Docs-Skip: docs/context/x.md
+    (reason)` for one doc). Without a Covers column: nothing under docs/context/
+    changed and no `Context-Docs: <text>` line. Skipped (None) when the base, the
+    paths or the commit messages cannot be read, or the branch is docs-only: a fault
+    here never denies."""
     if gg.git(d, "cat-file", "-t", f"HEAD:{CONTEXT_INDEX}") != "blob":
         return None
     base = get_base()
@@ -203,14 +258,40 @@ def context_message(d, get_base):
         return None
     if all(DOC_PATTERN.search(p) for p in paths):
         return None
-    if any(p.startswith("docs/context/") for p in paths):
+    index = git_lossy(d, "show", f"HEAD:{CONTEXT_INDEX}")
+    rows = index_rows(index) if index else None
+    coarse = rows is None
+    if coarse and any(p.startswith("docs/context/") for p in paths):
         return None
     log = git_lossy(d, "log", "--format=%B", f"{base}..HEAD")
     if log is None or CONTEXT_TRAILER.search(log):
         return None
-    return ("checks-gate: this branch changes code but nothing under docs/context/. Update the "
-            "relevant context doc, or add a commit whose message has a line "
-            "`Context-Docs: none (reason)`. Either way that is a new commit, so run git-verify "
+    if coarse:
+        return ("checks-gate: this branch changes code but nothing under docs/context/. Update the "
+                "relevant context doc, or add a commit whose message has a line "
+                "`Context-Docs: none (reason)`. Either way that is a new commit, so run git-verify "
+                "(run-checks.sh) again before pushing.")
+    changed = set(paths)
+    skipped = {posixpath.normpath(m.group(1)) for m in CONTEXT_SKIP.finditer(log)}
+    code = [p for p in paths if not DOC_PATTERN.search(p)]
+    missing = {}  # first Doc of the row -> (alternatives, matching files)
+    for covers, docs in rows:
+        hit = [p for p in code if any(covers_match(e, p) for e in covers)]
+        if not hit or changed.intersection(docs) or skipped.intersection(docs):
+            continue
+        files = missing.setdefault(docs[0], (docs, []))[1]
+        files.extend(p for p in hit if p not in files)
+    if not missing:
+        return None
+    lines = []
+    for doc, (docs, files) in missing.items():
+        label = doc if len(docs) == 1 else " or ".join(docs)
+        lines.append(f"{label} (covers {', '.join(files)})")
+    first = next(iter(missing))
+    return ("checks-gate: this branch changes code whose context doc was not updated: "
+            + "; ".join(lines) + ". Update each doc, or skip one with a commit line "
+            f"`Context-Docs-Skip: {first} (reason)`, or all with `Context-Docs: none (reason)`. "
+            "A reason is required. Either way that is a new commit, so run git-verify "
             "(run-checks.sh) again before pushing.")
 
 

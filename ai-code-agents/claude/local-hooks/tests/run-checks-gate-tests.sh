@@ -42,7 +42,7 @@ mkrepo() {
   local n="$1" d="$T/$1"
   git init -q --bare -b main "$T/$n.git"; git init -q -b main "$d"
   echo a > "$d/a.txt"
-  if [ -n "${WITHIDX:-}" ]; then mkdir -p "$d/docs/context"; echo '# index' > "$d/docs/context/INDEX.md"; fi
+  if [ -n "${WITHIDX:-}" ]; then mkdir -p "$d/docs/context"; printf '%s\n' "${IDXTEXT:-# index}" > "$d/docs/context/INDEX.md"; echo a > "$d/docs/context/a.md"; echo b > "$d/docs/context/b.md"; fi
   if [ -n "${2:-}" ]; then mkdir -p "$d/.claude"; printf '%s\n' "$2" > "$d/.claude/git-checks"; fi
   git -C "$d" add -A; git -C "$d" commit -qm init
   git -C "$d" remote add origin "$T/$n.git"; git -C "$d" push -q origin main
@@ -465,6 +465,60 @@ WITHIDX=1 mkrepo cd2 "true"; ctxcommit "$T/cd2" $'tweak\n\nContext-Docs:   \noth
 check "context: blank trailer value denied" deny "$(push 'git push origin feat' "$T/cd2")"
 WITHIDX=1 mkrepo cd3 "true"; ctxcommit "$T/cd3" $'tweak\n\nsee Context-Docs: none'; stamp "$T/cd3"
 check "context: trailer text not at line start denied" deny "$(push 'git push origin feat' "$T/cd3")"
+# Covers column: each doc that covers a changed code file must itself change
+covidx() { printf '%s\n' '# Index' '' '| Component | Covers | Doc | Reason |' '| --- | --- | --- | --- |' "$@"; }
+IDX_ROWS="$(covidx '| A | `code.txt`, `other/x.py` | [A doc](a.md) | |' '| B | `lib/**` | [B doc](b.md#top) | |')"
+covrepo() {  # NAME COMMIT-MESSAGE FILE...: Covers index, then one commit on feat touching FILE...
+  local n="$1" m="$2"; shift 2
+  IDXTEXT="$IDX_ROWS" WITHIDX=1 mkrepo "$n" "true"
+  local f; for f in "$@"; do mkdir -p "$T/$n/$(dirname "$f")"; echo x >> "$T/$n/$f"; done
+  git -C "$T/$n" add -A; git -C "$T/$n" commit -q --allow-empty -m "${m:-more}"; stamp "$T/$n"
+}
+covrepo cv1 "" docs/context/b.md
+check "covers: covered file changed, only an unrelated doc touched: denied" deny "$(push 'git push origin feat' "$T/cv1")"
+msg="$(reason "$(push 'git push origin feat' "$T/cv1")")"
+case "$msg" in *docs/context/a.md*"covers code.txt"*Context-Docs-Skip:*Context-Docs:*) ok "covers: deny text names the missing doc, its files and both trailers";; *) bad "covers deny text" "$msg";; esac
+case "$msg" in *docs/context/b.md\ \(*) bad "covers: touched doc is not named as missing" "$msg";; *) ok "covers: touched doc is not named as missing";; esac
+covrepo cv2 "" docs/context/a.md
+check "covers: matching doc touched allowed" silent "$(push 'git push origin feat' "$T/cv2")"
+covrepo cv3 $'more\n\nContext-Docs-Skip: docs/context/a.md (rename only)'
+check "covers: per-doc skip with a reason allowed" silent "$(push 'git push origin feat' "$T/cv3")"
+covrepo cv4 $'more\n\nContext-Docs-Skip: docs/context/a.md ()'
+check "covers: per-doc skip with an empty reason denied" deny "$(push 'git push origin feat' "$T/cv4")"
+covrepo cv4b $'more\n\nContext-Docs-Skip: docs/context/a.md'
+check "covers: per-doc skip with no reason denied" deny "$(push 'git push origin feat' "$T/cv4b")"
+covrepo cv5 $'more\n\nContext-Docs-Skip: docs/context/b.md (not this one)'
+check "covers: skip of another doc does not cover this one" deny "$(push 'git push origin feat' "$T/cv5")"
+covrepo cv6 $'more\n\nContext-Docs: none (config only)'
+check "covers: Context-Docs none with a reason allowed" silent "$(push 'git push origin feat' "$T/cv6")"
+covrepo cv7 "" lib/deep/y.py
+msg="$(reason "$(push 'git push origin feat' "$T/cv7")")"
+case "$msg" in *docs/context/b.md*"lib/deep/y.py"*) ok "covers: ** glob entry matches a nested file";; *) bad "covers glob" "$msg";; esac
+covrepo cv8 "" lib/deep/y.py docs/context/b.md docs/context/a.md
+check "covers: both docs touched allowed" silent "$(push 'git push origin feat' "$T/cv8")"
+IDX_ROWS="$(covidx '| A | `src/` | [A doc](a.md) | |' '| B | `pkg/*.py` | [B doc](b.md) | |')"
+covrepo cv9 "" src/deep/m.py
+msg="$(reason "$(push 'git push origin feat' "$T/cv9")")"
+case "$msg" in *docs/context/a.md*"src/deep/m.py"*) ok "covers: directory-prefix entry matches a nested file";; *) bad "covers prefix" "$msg";; esac
+covrepo cv10 "" pkg/m.py
+msg="$(reason "$(push 'git push origin feat' "$T/cv10")")"
+case "$msg" in *docs/context/b.md*"pkg/m.py"*) ok "covers: * glob entry matches in its folder";; *) bad "covers star glob" "$msg";; esac
+covrepo cv11 "" pkg/sub/m.py
+check "covers: * glob does not cross folders, uncovered code allowed" silent "$(push 'git push origin feat' "$T/cv11")"
+IDX_ROWS="$(covidx '| A | `nothing/` | [A doc](a.md) | |')"
+covrepo cv12 ""
+check "covers: code covered by no row allowed" silent "$(push 'git push origin feat' "$T/cv12")"
+# INDEX without a Covers column: the coarse rule (any docs/context change allows)
+IDXTEXT="$(printf '%s\n' '| Component | Doc |' '| --- | --- |' '| A | [A](a.md) |')" WITHIDX=1 mkrepo cv13 "true"
+echo x >> "$T/cv13/docs/context/b.md"; git -C "$T/cv13" add -A; git -C "$T/cv13" commit -qm d; stamp "$T/cv13"
+check "covers: no Covers column, any docs/context change allowed (old rule)" silent "$(push 'git push origin feat' "$T/cv13")"
+IDXTEXT="$(printf '%s\n' '| Component | Doc |' '| --- | --- |' '| A | [A](a.md) |')" WITHIDX=1 mkrepo cv14 "true"; stamp "$T/cv14"
+check "covers: no Covers column, code only denied (old rule)" deny "$(push 'git push origin feat' "$T/cv14")"
+# docs-only change in a Covers repo
+IDXTEXT="$IDX_ROWS" WITHIDX=1 mkrepo cv15 "true"; git -C "$T/cv15" reset -q --hard main
+git -C "$T/cv15" checkout -q -b docsonly; echo y >> "$T/cv15/README.md"; git -C "$T/cv15" add -A; git -C "$T/cv15" commit -qm d; stamp "$T/cv15"
+check "covers: docs-only change allowed" silent "$(push 'git push origin docsonly' "$T/cv15")"
+
 # no INDEX.md: unchanged
 mkrepo ne "true"; stamp "$T/ne"
 check "context: no INDEX.md, code-only branch allowed" silent "$(push 'git push origin feat' "$T/ne")"

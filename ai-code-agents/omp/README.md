@@ -719,15 +719,23 @@ unclear or contradictory; never treated as no-training).
   fetch or parse keeps the last good state. The first run is a baseline (no "new" news).
 
 - **Automatic switch of `sub-small` and `default`.** At session start (from the saved list) and again when the background check
-  finishes, if the `opencode-go/` model in `sub-small` or `default` (each role on its own) is no longer in the free list (gone or paid), the extension
-  moves that role to the first free model, ids sorted, whose terms are `no-training` (never `trains`, `unknown`,
-  paid or another provider), through the same code as `use`: config backed up to
+  finishes, a model counts as gone only when there is positive evidence it was free (its id ends in `-free`, or the
+  saved state recorded it free earlier) and it was missing from two successful checks in a row. A paid model, or one
+  with no such history, is never moved. The state file keeps `everFree` (ids seen free) and `missing` (consecutive
+  missing checks per id); old state files without them still load. A failed, empty or unparsable check neither counts nor
+  resets the count; the model reappearing clears it. The low tier is meant to stay on a working free model, so
+  `sub-small` and `default` move wherever they hold that exact gone model, at the top level and in presets, in one
+  write, to the first free model (ids sorted) whose terms are `no-training` (never `trains`, `unknown`, paid or
+  another provider), through the same code as `use`: config backed up to
   `~/.local/state/omp-free-models/backups/`, re-read just before an atomic write, the old model's one-line fallback
-  chain copied. A `:level` suffix such as `:high` is kept when the new model lists that level. The session shows `<roles> switched <from> -> <to>`. Two sessions starting together: the second
-  finds the new model already free and writes nothing. Only a role whose model is an `opencode-go/` free model that is gone changes; a Claude or Codex `default` (or any other role) is never touched. Both roles on the same gone model move together in one write.
-  With no usable free model, or no saved list yet, nothing is written and the existing warning stands (the fallback
-  chain covers requests). Opt out with a top-level block in `~/.omp/agent/config.yml`:
-  `freeModelWatch:` then `  autoSwitch: false` (default on).
+  chain copied. A preset holding a gone model triggers the switch even when the top level does not. Values on any other
+  model, and every other role, stay byte for byte. A `:level` suffix such as `:high` is kept when the new model lists
+  that level, else dropped and the notice says so. The session shows `<roles> switched <from> -> <to>`, the presets
+  changed and any note. Two sessions starting together: a lock (`switch.lock` in the state folder, recovered when its
+  owner is dead or it is older than 2 minutes) lets one switch, make one backup and show one notice; a session that
+  cannot get the lock skips quietly. With no usable free model, or no saved list yet, nothing is written and the
+  existing warning stands (the fallback chain covers requests). Opt out with a top-level block in
+  `~/.omp/agent/config.yml`: `freeModelWatch:` then `  autoSwitch: false` (also `"false"`, `no`, `off`; default on).
 
 Manual commands (`F=~/.omp/agent/extensions/free-model-watch/cli.mjs`):
 

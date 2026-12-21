@@ -53,7 +53,11 @@ export function makeExtension(deps: WatchDeps = {}) {
         const switchIfGone = () => {
           try {
             const r = autoSwitch({ stateDir, configPath, now: (deps.now ?? Date.now)() })
-            if (r.to && typeof ctx?.ui?.notify === "function") ctx.ui.notify(`Free OpenCode Go models: ${(r.roles ?? ["sub-small"]).join(" and ")} switched ${r.from} -> ${r.to} (config backed up to ${r.backup})`, "info")
+            if (r.to && typeof ctx?.ui?.notify === "function") {
+              const presets = r.presets?.length ? ` (presets changed: ${r.presets.join(", ")})` : ""
+              const notes = r.notes?.length ? ` Note: ${r.notes.join("; ")}.` : ""
+              ctx.ui.notify(`Free OpenCode Go models: ${(r.roles ?? ["sub-small"]).join(" and ")} switched ${r.from} -> ${r.to}${presets} (config backed up to ${r.backup}).${notes}`, "info")
+            }
           } catch (e) {
             recordError(stateDir, "autoswitch", e)
           }

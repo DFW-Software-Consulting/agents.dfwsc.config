@@ -67,6 +67,8 @@ modelPresets:
     modelRoles:
       sub-small: opencode-go/subq-savant-1.4-free
 `
+// CONFIG with no opencode-go sub-small anywhere (the preset p2 holding it would now trigger the switch too).
+const NO_OCG = CONFIG.replaceAll("sub-small: opencode-go/subq-savant-1.4-free", "sub-small: openai-codex/gpt-6-luna")
 const setup = (config = CONFIG) => {
   const stateDir = join(tmp(), "state")
   const configPath = join(tmp(), "config.yml")
@@ -602,7 +604,8 @@ test("extension: in print mode (hasUI false) the check runs but the news stays u
 
 // ---- automatic switch of sub-small ------------------------------------------------------------------------
 const FREE = (terms, efforts = []) => ({ name: "n", terms, efforts })
-const seedFree = (stateDir, models) => seedState(stateDir, { models })
+// The role model has been missing from two successful checks (the switch needs that); tests of the old one-check behaviour were updated to seed it.
+const seedFree = (stateDir, models) => seedState(stateDir, { models, missing: { "subq-savant-1.4-free": 2 } })
 const autoSetup = (models, config = CONFIG) => {
   const s = setup(config)
   seedFree(s.stateDir, models)
@@ -650,7 +653,7 @@ test("autoSwitch: never picks a paid, trains, unknown or non-opencode-go model, 
   const r = W.autoSwitch({ ...s, now: NOW })
   assert.equal(r.to, undefined)
   assert.equal(readFileSync(s.configPath, "utf8"), CONFIG)
-  const s2 = autoSetup(GONE_CASE, CONFIG.replace("  sub-small: opencode-go/subq-savant-1.4-free", "  sub-small: openai-codex/gpt-6-luna"))
+  const s2 = autoSetup(GONE_CASE, NO_OCG)
   assert.equal(W.autoSwitch({ ...s2, now: NOW }).to, undefined, "a non-opencode-go sub-small is not touched")
 })
 
@@ -680,7 +683,7 @@ test("extension: at session start the switch is made from saved state and the us
 
 test("extension: after a background check finds the model gone, the switch is made then", async () => {
   const s = setup()
-  seedState(s.stateDir, { checkedAt: NOW - 7 * HOUR, models: { "subq-savant-1.4-free": FREE("no-training") } })
+  seedState(s.stateDir, { checkedAt: NOW - 7 * HOUR, models: { "subq-savant-1.4-free": FREE("no-training") }, missing: { "subq-savant-1.4-free": 1 } })
   const ctx = ctxOf()
   const models = [model("muse-ember-1.1-free", "Muse Ember 1.1", 0, goTraining(false)), model("deepseek-v4.1-flash", "DS", 0.15)]
   await start(makeExtension({ stateDir: s.stateDir, configPath: s.configPath, now: () => NOW, fetchImpl: fakeFetch({ models }) }), ctx)
@@ -713,9 +716,9 @@ test("autoSwitch default: an anthropic default is never touched, even with sub-s
   const r = W.autoSwitch({ ...s, now: NOW })
   assert.equal(r.to, "muse-ember-1.1-free")
   assert.ok(readFileSync(s.configPath, "utf8").includes("  default: anthropic/claude-opus-5-5:high"))
-  const s2 = autoSetup(HIGH_CASE, CONFIG.replace("  sub-small: opencode-go/subq-savant-1.4-free", "  sub-small: openai-codex/gpt-6-luna"))
+  const s2 = autoSetup(HIGH_CASE, NO_OCG)
   assert.equal(W.autoSwitch({ ...s2, now: NOW }).to, undefined)
-  assert.equal(readFileSync(s2.configPath, "utf8"), CONFIG.replace("  sub-small: opencode-go/subq-savant-1.4-free", "  sub-small: openai-codex/gpt-6-luna"))
+  assert.equal(readFileSync(s2.configPath, "utf8"), NO_OCG)
 })
 
 test("autoSwitch default: default and sub-small on the same gone model both move in one write, one backup", () => {
@@ -735,4 +738,164 @@ test("autoSwitch default: a default that is still free causes no write", () => {
   assert.equal(r.to, undefined)
   assert.equal(readFileSync(s.configPath, "utf8"), DEFAULT_FREE)
   assert.equal(existsSync(join(s.stateDir, "backups")), false)
+})
+
+// ---- auto-switch: only models known to have been free, two checks, presets, one writer -----------------------
+const GONE2 = { missing: { "old-free": 2 } }
+const seedGone = (stateDir, models, over = GONE2) => seedState(stateDir, { models, ...over })
+const ROLES_CONFIG = `# top
+modelRoles:
+  default: anthropic/x:high
+  sub-small: opencode-go/old-free # keep me
+  sub-work: openai-codex/a
+  sub-code: opencode-go/old-free
+modelPresets:
+  p1:
+    modelRoles:
+      default: opencode-go/old-free:high
+      sub-small: opencode-go/other-paid
+      sub-work: opencode-go/old-free
+  p2:
+    modelRoles:
+      sub-small: openai-codex/b
+retry:
+  fallbackChains:
+    opencode-go/old-free: [ opencode-go/deepseek-v4.1-flash ]
+`
+const NEWFREE = { "zeta-free": FREE("no-training", ["high"]) }
+
+test("autoSwitch evidence: a paid default or sub-small is never moved, even if missing from the free list for many checks", () => {
+  for (const [id, role] of [["glm-5.1", "default"], ["deepseek-v4.1-flash", "sub-small"]]) {
+    const cfg = `modelRoles:\n  ${role}: opencode-go/${id}${role === "default" ? ":high" : ""}\n`
+    const s = setup(cfg)
+    seedGone(s.stateDir, NEWFREE, { missing: { [id]: 5 } })
+    const r = W.autoSwitch({ ...s, now: NOW })
+    assert.equal(r.to, undefined, id)
+    assert.equal(readFileSync(s.configPath, "utf8"), cfg)
+    assert.equal(existsSync(join(s.stateDir, "backups")), false)
+  }
+})
+
+test("autoSwitch evidence: a -free id, or an id the state recorded as free earlier, is moved once missing twice", () => {
+  const cfg = "modelRoles:\n  default: opencode-go/glm-5.1:high\n"
+  const s = setup(cfg)
+  seedGone(s.stateDir, NEWFREE, { everFree: ["glm-5.1"], missing: { "glm-5.1": 2 } })
+  assert.equal(W.autoSwitch({ ...s, now: NOW }).to, "zeta-free")
+  assert.equal(readFileSync(s.configPath, "utf8"), "modelRoles:\n  default: opencode-go/zeta-free:high\n")
+})
+
+test("autoSwitch presets: sub-small and default on the gone model move top level and in presets in one write; every other line is byte-identical", () => {
+  const s = setup(ROLES_CONFIG)
+  seedGone(s.stateDir, NEWFREE)
+  const r = W.autoSwitch({ ...s, now: NOW })
+  assert.equal(r.to, "zeta-free")
+  const expected = ROLES_CONFIG.replace("  sub-small: opencode-go/old-free # keep me", "  sub-small: opencode-go/zeta-free # keep me")
+    .replace("      default: opencode-go/old-free:high", "      default: opencode-go/zeta-free:high")
+    .replace("    opencode-go/old-free: [ opencode-go/deepseek-v4.1-flash ]", "    opencode-go/old-free: [ opencode-go/deepseek-v4.1-flash ]\n    opencode-go/zeta-free: [ opencode-go/deepseek-v4.1-flash ]")
+  assert.equal(readFileSync(s.configPath, "utf8"), expected)
+  assert.deepEqual(r.presets, ["p1"])
+  assert.equal(readdirSync(join(s.stateDir, "backups")).length, 1)
+})
+
+test("autoSwitch presets: a preset holding the gone model triggers the switch even when the top level does not", () => {
+  const cfg = ROLES_CONFIG.replace("  sub-small: opencode-go/old-free # keep me", "  sub-small: openai-codex/c")
+  const s = setup(cfg)
+  seedGone(s.stateDir, NEWFREE)
+  const r = W.autoSwitch({ ...s, now: NOW })
+  assert.equal(r.to, "zeta-free")
+  assert.deepEqual(r.presets, ["p1"])
+  assert.ok(readFileSync(s.configPath, "utf8").includes("      default: opencode-go/zeta-free:high"))
+  assert.ok(readFileSync(s.configPath, "utf8").includes("  sub-small: openai-codex/c"))
+})
+
+const listWithout = (...ids) => ["a-free", "zeta-free"].filter((i) => !ids.includes(i)).map((i) => model(i, i === "zeta-free" ? "Zeta" : "A", 0, goTraining(false)))
+const ZDOCS = docs({ Zeta: DOCS_ITEMS["SubQ Savant 1.4 Free"], A: DOCS_ITEMS["SubQ Savant 1.4 Free"] })
+const CFG_A = "modelRoles:\n  sub-small: opencode-go/a-free\n"
+
+test("autoSwitch hysteresis: one missing check does nothing, the second moves it, reappearance clears the count, a failed check neither counts nor resets", async () => {
+  const s = setup(CFG_A)
+  await run(s, fakeFetch({ models: listWithout(), html: ZDOCS }), NOW)
+  assert.equal(W.autoSwitch({ ...s, now: NOW }).to, undefined)
+  await run(s, fakeFetch({ models: listWithout("a-free"), html: ZDOCS }), NOW + HOUR * 7)
+  assert.equal(W.autoSwitch({ ...s, now: NOW }).to, undefined, "one missing check")
+  assert.equal(readFileSync(s.configPath, "utf8"), CFG_A)
+  await run(s, fakeFetch({ fail: "down" }), NOW + HOUR * 14)
+  assert.equal(W.autoSwitch({ ...s, now: NOW }).to, undefined, "a failed check does not count as the second")
+  await run(s, fakeFetch({ models: listWithout(), html: ZDOCS }), NOW + HOUR * 21)
+  assert.equal(W.autoSwitch({ ...s, now: NOW }).to, undefined)
+  await run(s, fakeFetch({ models: listWithout("a-free"), html: ZDOCS }), NOW + HOUR * 28)
+  assert.equal(W.autoSwitch({ ...s, now: NOW }).to, undefined, "reappearing cleared the count: only one missing check again")
+  await run(s, fakeFetch({ models: listWithout("a-free"), html: ZDOCS }), NOW + HOUR * 35)
+  const r = W.autoSwitch({ ...s, now: NOW })
+  assert.deepEqual([r.from, r.to], ["a-free", "zeta-free"])
+})
+
+test("autoSwitch hysteresis: an empty or unparsable list is a failure and does not count", async () => {
+  const s = setup(CFG_A)
+  await run(s, fakeFetch({ models: listWithout(), html: ZDOCS }), NOW)
+  await run(s, fakeFetch({ models: [], html: ZDOCS }), NOW + HOUR * 7)
+  await run(s, fakeFetch({ models: listWithout("a-free"), html: ZDOCS }), NOW + HOUR * 14)
+  assert.equal(W.autoSwitch({ ...s, now: NOW }).to, undefined)
+})
+
+test("state: an old state file without the new fields loads, and a -free role on it still needs two checks", () => {
+  const s = setup(CFG_A)
+  seedState(s.stateDir, { models: { "zeta-free": FREE("no-training") } })
+  const st = W.loadState(s.stateDir)
+  assert.deepEqual([st.everFree, st.missing], [[], {}])
+  assert.equal(W.autoSwitch({ ...s, now: NOW }).to, undefined)
+})
+
+const SW = join(dir, "watch.mjs")
+const spawnSwitch = (s) => spawnSync(process.execPath, ["-e", `const W = await import(${JSON.stringify(SW)}); process.stdout.write(JSON.stringify(W.autoSwitch({ stateDir: ${JSON.stringify(s.stateDir)}, configPath: ${JSON.stringify(s.configPath)}, now: ${NOW} })))`, "--input-type=module"], { encoding: "utf8" })
+
+test("autoSwitch lock: parallel processes give one switch, one backup", async () => {
+  const s = setup(ROLES_CONFIG)
+  seedGone(s.stateDir, NEWFREE)
+  const { spawn } = await import("node:child_process")
+  const outs = await Promise.all(Array.from({ length: 8 }, () => new Promise((res) => {
+    let out = ""
+    const c = spawn(process.execPath, ["--input-type=module", "-e", `const W = await import(${JSON.stringify(SW)}); process.stdout.write(JSON.stringify(W.autoSwitch({ stateDir: ${JSON.stringify(s.stateDir)}, configPath: ${JSON.stringify(s.configPath)}, now: ${NOW} })))`])
+    c.stdout.on("data", (d) => (out += d))
+    c.on("close", () => res(JSON.parse(out)))
+  })))
+  assert.equal(outs.filter((o) => o.to).length, 1, JSON.stringify(outs))
+  assert.equal(readdirSync(join(s.stateDir, "backups")).length, 1)
+})
+
+test("autoSwitch lock: a stale lock (dead owner) is recovered; a fresh lock held by a live process means skip quietly", () => {
+  const dead = spawnSync(process.execPath, ["-e", "process.stdout.write(String(process.pid))"], { encoding: "utf8" }).stdout
+  const s = setup(ROLES_CONFIG)
+  seedGone(s.stateDir, NEWFREE)
+  writeFileSync(join(s.stateDir, "switch.lock"), JSON.stringify({ pid: Number(dead), at: NOW, nonce: "x" }))
+  assert.equal(W.autoSwitch({ ...s, now: NOW }).to, "zeta-free")
+  assert.equal(existsSync(join(s.stateDir, "switch.lock")), false, "released")
+  const s2 = setup(ROLES_CONFIG)
+  seedGone(s2.stateDir, NEWFREE)
+  writeFileSync(join(s2.stateDir, "switch.lock"), JSON.stringify({ pid: process.pid, at: NOW, nonce: "y" }))
+  const r = W.autoSwitch({ ...s2, now: NOW })
+  assert.equal(r.to, undefined)
+  assert.equal(readFileSync(s2.configPath, "utf8"), ROLES_CONFIG)
+})
+
+test("autoSwitchEnabled: quoted false is honored", () => {
+  for (const v of ['"false"', "'false'", "false", '"off"', "No"]) assert.equal(W.autoSwitchEnabled(`freeModelWatch:\n  autoSwitch: ${v}\n`), false, v)
+  assert.equal(W.autoSwitchEnabled("freeModelWatch:\n  autoSwitch: true\n"), true)
+})
+
+test("extension notice names the presets changed and the dropped effort note", async () => {
+  const s = setup(ROLES_CONFIG)
+  seedGone(s.stateDir, { "zeta-free": FREE("no-training", []) })
+  const ctx = ctxOf()
+  await start(makeExtension({ stateDir: s.stateDir, configPath: s.configPath, now: () => NOW, check: async () => {} }), ctx)
+  const msg = ctx.notes.map(([m]) => m).join("\n")
+  assert.match(msg, /preset/)
+  assert.match(msg, /p1/)
+  assert.match(msg, /dropped :high/)
+})
+
+test("useModel: a default-role refusal names the roles asked for", () => {
+  const s = setup("modelRoles:\n  default: anthropic/x\n")
+  seedState(s.stateDir, { models: { "zeta-free": FREE("no-training") } })
+  assert.throws(() => W.useModel({ ...s, model: "zeta-free", roles: ["default"] }), /default role/)
 })

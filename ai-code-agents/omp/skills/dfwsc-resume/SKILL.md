@@ -46,3 +46,4 @@ Another worker should be able to state what is decided, by whom, what is proven
 and what to do next without guessing. Keep credentials, unrelated projects and
 personal data out of capsules and kickoff prompts.
 
+Adapted from Craft Stack / CYC Stack; `.dfwsc/THIRD-PARTY-NOTICES.md`.

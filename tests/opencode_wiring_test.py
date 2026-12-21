@@ -116,13 +116,28 @@ class WiringTests(unittest.TestCase):
             self.assertFalse((manifest / name).exists(), name)
 
     def test_omp_copies_preserve_non_brain_skill_content(self):
-        names = ("git-commit", "git-push", "git-pr", "preflight",
+        names = ("git-commit", "git-push", "git-pr",
                  "dfwsc-resume", "dfwsc-issues")
         for name in names:
             claude = (ROOT / "ai-code-agents/claude/skills" / name / "SKILL.md").read_text()
             omp = (ROOT / "ai-code-agents/omp/skills" / name / "SKILL.md").read_text()
             self.assertEqual(claude.splitlines()[0], omp.splitlines()[0], name)
             self.assertEqual(claude.splitlines()[2], omp.splitlines()[2], name)
+        # claude/skills/preflight is a pre-existing absolute link outside this
+        # repository, so assert the OMP copy's frontmatter directly instead of
+        # depending on a checkout the test machine may not have.
+        preflight = (ROOT / "ai-code-agents/omp/skills/preflight/SKILL.md").read_text().splitlines()
+        self.assertEqual(preflight[0], "---")
+        self.assertEqual(preflight[1], "name: preflight")
+        self.assertEqual(
+            preflight[2],
+            "description: Self-review a change against the things CodeRabbit actually flags, "
+            "fix them, then hand a clean branch to CodeRabbit. Use before pushing a branch or "
+            'opening a PR, when the user says "check this before I push", "preflight this", '
+            '"review before CodeRabbit sees it", "catch anything obvious first", '
+            '"run my PR review before I open the PR", or asks to tidy a change up ahead of '
+            "review. Works in any repo.",
+        )
 
     def test_omp_workflow_contracts_restore_non_brain_semantics(self):
         commit = (ROOT / "ai-code-agents/omp/skills/git-commit/SKILL.md").read_text()

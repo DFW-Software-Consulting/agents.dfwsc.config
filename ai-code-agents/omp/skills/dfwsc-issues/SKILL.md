@@ -47,3 +47,5 @@ board changes, commit, push, PR or notification beyond the approved writes.
 Approval here is an instruction contract, not a claim of machine-enforced consent.
 Do not use a deliberately refused command as a substitute for approval.
 
+Adapted from Craft Stack / CYC Stack and Matt Pocock's skills;
+`.dfwsc/THIRD-PARTY-NOTICES.md`.

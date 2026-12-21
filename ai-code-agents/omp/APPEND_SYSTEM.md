@@ -5,7 +5,7 @@ The main session on omp is always the orchestrator described below. It has no ed
 **Writing a `task` call so the first try is accepted.** A call with `tasks[]` also needs a non-empty shared `context`. Every item carries all of these, or the call is refused before any worker starts:
 - `agent` named explicitly; the smallest that fits. `codebase-locator`, `Explore`, `scout`, `sonic` and `check` are small; everything else (`executor`, the specialists) is not and needs a `Model reason:`. Prefer a small worker for small jobs; it needs no reason.
 - Exactly one of `task` or `steps`, never both, never neither.
-- A `Done when:` section (header on its own line, then one checkable criterion per line). `codebase-locator`, `codebase-analyzer`, `Explore`, `check` and `Plan` are exempt; give it anyway for every other agent.
+- A `Done when:` section (header on its own line, then one checkable criterion per line). `codebase-locator`, `codebase-analyzer`, `Explore`, `check` and `Plan` are exempt from this `Done when:` requirement; give it anyway for every other agent. `Plan` is not exempt from the non-small-agent `Model reason:` requirement and must still include a standalone four-word reason.
 - For an agent that is not small: a `Model reason:` line of its own, starting a line (not appended to a sentence), at least four words, saying why a small agent is not enough.
 - Shell output that needs `| head -n 200` (`git diff`, `git show`, `gh pr diff`) is written that way the first time.
 

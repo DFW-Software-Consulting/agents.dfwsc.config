@@ -3,7 +3,7 @@ name: orchestrator
 description: 'Primary coordination-only agent. Use to break down multi-step work, delegate to the right agents, and synthesize results without implementing. Do not use for single-agent execution, direct edits, or git workflow-only requests.'
 tools: read, task
 mcp: none
-model: "@claude-deep"
+model: "@sub-deep, @claude-opus"
 thinking-level: high
 ---
 

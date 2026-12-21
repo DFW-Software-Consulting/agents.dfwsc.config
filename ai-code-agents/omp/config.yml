@@ -24,9 +24,11 @@ modelRoles:
   # Small by role, size unverified. Free for a limited time, daily request limit; requests are retained by the provider but not used for training (https://opencode.ai/docs/go/).
   sub-small: opencode-go/subq-savant-1.4-free
   sub-work: openai-codex/gpt-5.6-luna
+  sub-deep: openai-codex/gpt-6.1-sol:high
   claude-small: anthropic/claude-haiku-5-5
   claude-work: anthropic/claude-sonnet-5-5
   claude-deep: anthropic/claude-sonnet-5-5:high
+  claude-opus: anthropic/claude-opus-5-5
 # omp's bundled agents: scout and sonic on the small tier, reviewer and security-reviewer on the work tier
 # (their own defaults are slow, i.e. the parent's tier, and the parent's model); `task` above covers the generic one.
 task:
@@ -44,9 +46,9 @@ retry:
   usageAwareFallback: true
   usageReservePolicy: auto
   fallbackChains:
-    opencode-go/subq-savant-1.4-free: [ opencode-go/deepseek-v4.1-flash, anthropic/claude-haiku-5-5, openai-codex/gpt-5.6-luna ]
-    opencode-go/deepseek-v4.1-flash: [ anthropic/claude-haiku-5-5, openai-codex/gpt-5.6-luna ]
-    openai-codex/gpt-5.6-luna: [ opencode-go/gpt-5.6-luna, anthropic/claude-haiku-5-5 ]
+    opencode-go/subq-savant-1.4-free: [ anthropic/claude-haiku-5-5, opencode-go/deepseek-v4.1-flash ]
+    opencode-go/deepseek-v4.1-flash: [ anthropic/claude-haiku-5-5 ]
+    openai-codex/gpt-5.6-luna: [ anthropic/claude-sonnet-5-5, opencode-go/gpt-5.6-luna, anthropic/claude-haiku-5-5 ]
     opencode-go/gpt-5.6-luna: [ anthropic/claude-haiku-5-5 ]
     anthropic/claude-fable-5-2: [openai-codex/gpt-6.3-astra:high]
     anthropic/claude-opus-5-5: [openai-codex/gpt-6.3-astra:high]
@@ -54,11 +56,12 @@ retry:
     anthropic/claude-haiku-5-5: [openai-codex/gpt-6-luna]
     openai-codex/gpt-6.3-astra: [anthropic/claude-opus-5-5:high]
     openai-codex/gpt-6.2-sol: [anthropic/claude-sonnet-5-5]
+    openai-codex/gpt-6.1-sol: [anthropic/claude-opus-5-5, anthropic/claude-sonnet-5-5:high]
     openai-codex/gpt-6.1-terra: [anthropic/claude-sonnet-5-5]
     openai-codex/gpt-6-luna: [anthropic/claude-haiku-5-5]
 # Named sets of model roles. Start omp with one via `omp --preset <name>`; with no
 # preset, none of this is used. A preset replaces the whole role set, so each one repeats
-# the five tier roles. See README.md, "Model presets".
+# the seven tier roles. See README.md, "Model presets".
 modelPresets:
   claude-opus:
     defaultThinkingLevel: auto
@@ -76,9 +79,11 @@ modelPresets:
       vision: anthropic/claude-sonnet-5-5:high
       sub-small: anthropic/claude-haiku-5-5
       sub-work: anthropic/claude-sonnet-5-5
+      sub-deep: anthropic/claude-opus-5-5
       claude-small: anthropic/claude-haiku-5-5
       claude-work: anthropic/claude-sonnet-5-5
       claude-deep: anthropic/claude-sonnet-5-5:high
+      claude-opus: anthropic/claude-opus-5-5
 
   claude-fable-max:
     defaultThinkingLevel: max
@@ -96,9 +101,11 @@ modelPresets:
       vision: anthropic/claude-sonnet-5-5:max
       sub-small: anthropic/claude-haiku-5-5
       sub-work: anthropic/claude-sonnet-5-5
+      sub-deep: anthropic/claude-opus-5-5:high
       claude-small: anthropic/claude-haiku-5-5
       claude-work: anthropic/claude-sonnet-5-5
       claude-deep: anthropic/claude-opus-5-5:high
+      claude-opus: anthropic/claude-opus-5-5:high
 
   claude-fable-codex-workers:
     defaultThinkingLevel: auto
@@ -116,9 +123,11 @@ modelPresets:
       vision: anthropic/claude-sonnet-5-5:high
       sub-small: opencode-go/subq-savant-1.4-free
       sub-work: openai-codex/gpt-5.6-luna
+      sub-deep: anthropic/claude-opus-5-5:high
       claude-small: anthropic/claude-haiku-5-5
       claude-work: anthropic/claude-sonnet-5-5
       claude-deep: anthropic/claude-opus-5-5:high
+      claude-opus: anthropic/claude-opus-5-5:high
 
   codex-sol:
     defaultThinkingLevel: auto
@@ -136,9 +145,11 @@ modelPresets:
       vision: anthropic/claude-sonnet-5-5:high
       sub-small: opencode-go/subq-savant-1.4-free
       sub-work: openai-codex/gpt-5.6-luna
+      sub-deep: openai-codex/gpt-6.1-sol:high
       claude-small: anthropic/claude-haiku-5-5
       claude-work: anthropic/claude-haiku-5-5
       claude-deep: anthropic/claude-haiku-5-5:high
+      claude-opus: anthropic/claude-sonnet-5-5:high
 
   codex-astra-claude-workers:
     defaultThinkingLevel: auto
@@ -154,8 +165,10 @@ modelPresets:
       commit: anthropic/claude-haiku-5-5:low
       widget: anthropic/claude-haiku-5-5:low
       vision: anthropic/claude-sonnet-5-5:high
-      sub-small: anthropic/claude-haiku-5-5
+      sub-small: opencode-go/subq-savant-1.4-free
       sub-work: anthropic/claude-sonnet-5-5
+      sub-deep: openai-codex/gpt-6.1-sol:high
       claude-small: anthropic/claude-haiku-5-5
       claude-work: anthropic/claude-sonnet-5-5
       claude-deep: anthropic/claude-sonnet-5-5:high
+      claude-opus: anthropic/claude-opus-5-5

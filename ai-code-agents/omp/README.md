@@ -129,32 +129,35 @@ omp tries in turn (ChatGPT first, then Claude):
 | `@sub-small, @claude-small` | Explore, check, codebase-locator |
 | `@sub-work, @claude-work` | backend-architect, codebase-analyzer, context-synthesis, database-optimizer, deployment-engineer, devops-troubleshooter, executor, frontend-developer, general-purpose, git-workflow, performance-engineer, test-automator |
 | `@claude-work` (Claude only) | antipattern-sniffer |
-| `@claude-deep` (Claude only) | Plan, orchestrator |
+| `@sub-deep, @claude-opus` | Plan, orchestrator |
 | `task.agentModelOverrides` `@sub-small, @claude-small` | omp's bundled `scout` and `sonic` (set in `config.yml`, so they follow every preset) |
 | `task.agentModelOverrides` `@claude-work, @sub-work` | omp's bundled `reviewer` (own default `@slow`) and `security-reviewer` (no model line, so the parent's model) |
 
 omp's bundled `task` agent uses the `task` role, which the seed sets to `openai-codex/gpt-5.6-luna:high`; an unset non-default role resolves to the parent's model, so `test/config-presets.test.mjs` checks that every bundled agent (scout, sonic, task, reviewer, security-reviewer) lands below `default` in the seed and every preset.
 
-`orchestrator` is pinned to Claude together with `Plan` and `antipattern-sniffer`.
+`antipattern-sniffer` is pinned to Claude; `Plan` and `orchestrator` use `@sub-deep, @claude-opus`.
 
 The seed `config.yml` defines these roles, so a new machine starts with working tiers
 after `/login` for both providers:
 
 | Role | Model |
 |------|-------|
-| `sub-small` / `sub-work` | `opencode-go/subq-savant-1.4-free` (small by role, size unverified) / `openai-codex/gpt-5.6-luna` |
-| `claude-small` / `claude-work` / `claude-deep` | `anthropic/claude-haiku-5-5` / `claude-sonnet-5-5` / `claude-sonnet-5-5:high` |
+| `sub-small` / `sub-work` / `sub-deep` | `opencode-go/subq-savant-1.4-free` (small by role, size unverified) / `openai-codex/gpt-5.6-luna` / `openai-codex/gpt-6.1-sol:high` (chain: `claude-opus-5-5`, then `claude-sonnet-5-5:high`) |
+| `claude-small` / `claude-work` / `claude-deep` / `claude-opus` | `anthropic/claude-haiku-5-5` / `claude-sonnet-5-5` / `claude-sonnet-5-5:high` (no agent uses it now) / `claude-opus-5-5` |
 | `default` / `smol` / `slow` | `openai-codex/gpt-6.3-astra` / haiku / opus |
 
 Tier rule (JC, 2026-12-20): every model a subagent can get is at least one tier below the setup's
-`default`, fallback chains included. Tiers, from the fallback chains: small = luna, haiku (and the
+`default`, fallback chains included. The exception is `claude-opus` and `sub-deep` (Plan and orchestrator: sub-deep first, claude-opus when it is unavailable), which may
+equal the `default` tier. `sub-deep` is the non-Claude twin of `claude-opus`: gpt-6.1-sol:high in the seed, `codex-sol` and `codex-astra-claude-workers`, and the preset's own `claude-opus` value under the Claude presets. `claude-opus`: in each setup it is the strongest Claude model at or below `default`'s tier (opus where `default` is astra, opus or fable; sonnet:high under `codex-sol`). Tiers, from the fallback chains: small = luna, haiku (and the
 OpenCode Go models); middle = sol, terra, sonnet; large = astra, opus; top = fable. `test/config-presets.test.mjs`
 checks it for the seed and every preset over `sub-small`, `sub-work`, `claude-small`, `claude-work`,
-`claude-deep`, `task` and `smol` (`task` and `smol` are the roles omp's built-in `task` and `sonic` agents use).
+`sub-deep`, `claude-deep`, `claude-opus`, `task` and `smol` (`task` and `smol` are the roles omp's built-in `task` and `sonic` agents use).
 `plan`, `slow` and `advisor` are not checked: no agent file uses them. `sub-small` is the free OpenCode Go
 model: free for a limited time, a daily request limit, requests retained by the provider but not used for
 training (https://opencode.ai/docs/go/). Never use the `*-contributor` models there: their prompts are used
-to train models. Its chain is deepseek-v4.1-flash, then haiku, then `gpt-5.6-luna`, so lookups use no ChatGPT quota unless Claude is also out.
+to train models. Its chain is haiku, then deepseek-v4.1-flash, and ends there: small chains never reach Codex or Sonnet, so lookups spend no ChatGPT quota.
+
+Per-tier Claude fallback (JC, 2026-12-20): when a non-Claude tier model fails (error, rate limit, out of usage), its chain tries the matching Claude model first: small (`subq-savant-1.4-free`) to Haiku, work (`gpt-5.6-luna`) to Sonnet, deep (`gpt-6.1-sol`) to Opus. Chains are keyed by model, so every role that uses that model inherits the fallback (`task` and `smol` on luna reach Sonnet). The tier test allows exactly these three model edges to sit at or above the parent's tier (`CLAUDE_TIER_FALLBACK` in `test/config-presets.test.mjs`); the walk stops at the counterpart, and every other model or edge reached must still satisfy the tier rule. A test pins that each tier's first fallback is its Claude counterpart and that a non-allowlisted edge to a higher model still fails.
 
 `tiny` is not seeded: on this machine it points at a local model (`local/qwen3-1.7b`)
 that another machine would not have. Set it with `omp config set modelRoles.tiny <selector>`.
@@ -182,25 +185,25 @@ unavailable at spawn is automatic. For a rate limit in the middle of a run, the 
 ## Model presets
 
 `config.yml` defines five presets under `modelPresets`, using `anthropic/` and
-`openai-codex/` models (and `opencode-go/` for `sub-small` in the Codex-worker presets):
+`openai-codex/` models (and `opencode-go/` for `sub-small` in every preset whose `default` is not Claude, enforced by a test):
 
 | Preset | Main (`default`) | `sub-small` / `sub-work` | `smol` / `task` |
 |--------|------------------|--------------------------|-----------------|
 | `claude-opus` | opus-5-5 | haiku / sonnet | sonnet / sonnet |
 | `claude-fable-max` | fable-5-2 (thinking max) | haiku / sonnet | sonnet / sonnet |
 | `claude-fable-codex-workers` | fable-5-2 | subq-savant-1.4-free / gpt-5.6-luna | luna / gpt-5.6-luna |
-| `codex-sol` | gpt-6.2-sol | subq-savant-1.4-free / gpt-5.6-luna (`claude-work`, `claude-deep` = haiku) | gpt-5.6-luna / gpt-5.6-luna |
-| `codex-astra-claude-workers` | gpt-6.3-astra | haiku / sonnet | sonnet / sonnet |
+| `codex-sol` | gpt-6.2-sol | subq-savant-1.4-free / gpt-5.6-luna (`claude-work`, `claude-deep` = haiku; `claude-opus` = sonnet:high; `sub-deep` = gpt-6.1-sol:high) | gpt-5.6-luna / gpt-5.6-luna |
+| `codex-astra-claude-workers` | gpt-6.3-astra | subq-savant-1.4-free / sonnet | sonnet / sonnet |
 
 A preset is a named set of `modelRoles` plus a `defaultThinkingLevel`. Switch with
 `omp --preset <name>` at start, or inside a session with `/model`, `ctrl+p` (cycle
 models) or `/modelpreset`. With no flag nothing from `modelPresets` is used.
 
 - In omp 19.6.1 the active preset overlays the configured roles; an explicit `null`
-  masks a role. Every preset names the five managed tiers (`sub-small`, `sub-work`,
-  `claude-small`, `claude-work`, `claude-deep`) so their routes are deliberate.
+  masks a role. Every preset names the seven managed tiers (`sub-small`, `sub-work`, `sub-deep`,
+  `claude-small`, `claude-work`, `claude-deep`, `claude-opus`) so their routes are deliberate.
   The `claude-*` roles stay on Claude in every preset because
-  those agents are Claude-pinned; `orchestrator`, `Plan` and `antipattern-sniffer` keep
+  those agents are Claude-pinned; `antipattern-sniffer` keeps
   running on Claude even under `codex-sol`.
 - omp applies only `modelRoles` and `defaultThinkingLevel` from a preset; the seed no
   longer carries the ignored `advisorEnabled`. The roles `image`, `web`, `dictation`,

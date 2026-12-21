@@ -1,4 +1,4 @@
-// Seed config.yml: every model preset keeps the five subagent tier roles, uses only providers this
+// Seed config.yml: every model preset keeps the seven subagent tier roles, uses only providers this
 // setup logs in to, and every Claude or ChatGPT model it names has a fallback to the other provider.
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
@@ -33,7 +33,7 @@ function parse(text) {
 const cfg = parse(readFileSync(file, "utf8"))
 const presets = cfg.modelPresets ?? {}
 const chains = cfg.retry?.fallbackChains ?? {}
-const TIERS = ["sub-small", "sub-work", "claude-small", "claude-work", "claude-deep"]
+const TIERS = ["sub-small", "sub-work", "sub-deep", "claude-small", "claude-work", "claude-deep", "claude-opus"]
 // opencode-go is allowed for the small workers only (JC, 2026-12-20: its free model); its API key is the OpenCode Go plan.
 const PROVIDERS = ["anthropic", "openai-codex", "opencode-go"]
 const other = (p) => (p === "anthropic" ? "openai-codex" : "anthropic")
@@ -49,10 +49,10 @@ test("the seed defines the five presets", () => {
   ])
 })
 
-test("every preset defines the five tier roles, and the claude-* roles stay on Claude", () => {
+test("every preset defines the seven tier roles, and the claude-* roles stay on Claude", () => {
   for (const [name, p] of Object.entries(presets)) {
     for (const t of TIERS) assert.ok(p.modelRoles[t], `${name} has no ${t}`)
-    for (const t of ["claude-small", "claude-work", "claude-deep"])
+    for (const t of ["claude-small", "claude-work", "claude-deep", "claude-opus"])
       assert.equal(provider(p.modelRoles[t]), "anthropic", `${name} ${t}`)
   }
 })
@@ -96,28 +96,43 @@ const TIER_OF = {
   "opencode-go/gpt-5.6-luna": 0, "opencode-go/deepseek-v4.1-flash": 0,
   // small by role, size unverified; free for a limited time, daily request limit, not used for training
   "opencode-go/subq-savant-1.4-free": 0,
-  "openai-codex/gpt-6.2-sol": 1, "openai-codex/gpt-6.1-terra": 1, "anthropic/claude-sonnet-5-5": 1,
+  "openai-codex/gpt-6.2-sol": 1, "openai-codex/gpt-6.1-sol": 1, "openai-codex/gpt-6.1-terra": 1, "anthropic/claude-sonnet-5-5": 1,
   "openai-codex/gpt-6.3-astra": 2, "anthropic/claude-opus-5-5": 2,
   "anthropic/claude-fable-5-2": 3,
 }
 // Roles agent files or omp's built-in agents (task, sonic) can run on. plan, slow and advisor are not
-// listed: no agent file uses them and the Plan agent is pinned to claude-deep.
-const WORKER_ROLES = ["sub-small", "sub-work", "claude-small", "claude-work", "claude-deep", "task", "smol"]
+// listed: no agent file uses them and Plan and orchestrator use sub-deep and claude-opus.
+const WORKER_ROLES = ["sub-small", "sub-work", "sub-deep", "claude-small", "claude-work", "claude-deep", "claude-opus", "task", "smol"]
+// claude-opus and its non-Claude twin sub-deep are the only roles that may sit at the parent's own tier (JC, 2026-12-20); every other role stays strictly below.
+const EQUAL_OK = ["claude-opus", "sub-deep"]
+// Each non-Claude tier model falls back first to its Claude tier (JC, 2026-12-20): small -> Haiku, work -> Sonnet,
+// deep -> Opus. Chains are keyed by model, so this is an allowlist of three model edges, not a per-role rule. The
+// walk does not exempt anything else, and it stops at the counterpart (its own chain is not followed).
+const CLAUDE_TIER_FALLBACK = {
+  "opencode-go/subq-savant-1.4-free": "anthropic/claude-haiku-5-5",
+  "openai-codex/gpt-5.6-luna": "anthropic/claude-sonnet-5-5",
+  "openai-codex/gpt-6.1-sol": "anthropic/claude-opus-5-5",
+}
 const tierOf = (sel) => {
   const t = TIER_OF[base(sel)]
   assert.notEqual(t, undefined, `model ${sel} has no tier in this test; classify it`)
   return t
 }
-// The model plus every model a chain walk can reach from it.
-function reachable(sel) {
+// The model plus every model a chain walk can reach from it. Returns {models, exempt}: exempt holds the
+// allowlisted Claude counterparts, which are reached but not walked past and not tier-checked.
+function reachable(sel, chainMap = chains) {
   const seen = new Set()
+  const exempt = new Set()
   const walk = (s) => {
     if (seen.has(base(s))) return
     seen.add(base(s))
-    for (const next of chains[base(s)] ?? []) walk(next)
+    for (const next of chainMap[base(s)] ?? []) {
+      if (CLAUDE_TIER_FALLBACK[base(s)] === base(next)) { seen.add(base(next)); exempt.add(base(next)); continue }
+      walk(next)
+    }
   }
   walk(sel)
-  return [...seen]
+  return { models: [...seen].filter((m) => !exempt.has(m)), exempt }
 }
 const setups = { "default setup": cfg.modelRoles ?? {}, ...Object.fromEntries(Object.entries(presets).map(([n, p]) => [n, p.modelRoles])) }
 
@@ -126,9 +141,30 @@ test("every subagent role is at least one tier below default, fallbacks included
     const parent = tierOf(roles.default)
     for (const role of WORKER_ROLES) {
       if (!roles[role]) continue
-      for (const m of reachable(roles[role]))
-        assert.ok(tierOf(m) < parent, `${name}: ${role} (${roles[role]}) can reach ${m}, not below default ${roles.default}`)
+      for (const m of reachable(roles[role]).models) {
+        assert.ok(EQUAL_OK.includes(role) ? tierOf(m) <= parent : tierOf(m) < parent, `${name}: ${role} (${roles[role]}) can reach ${m}, not ${EQUAL_OK.includes(role) ? "at or below" : "below"} default ${roles.default}`)
+      }
     }
+  }
+})
+
+test("claude-opus is the strongest Claude model at or below default's tier, and with sub-deep the only roles that may equal default", () => {
+  const WANT = { "default setup": 2, "claude-opus": 2, "claude-fable-max": 2, "claude-fable-codex-workers": 2, "codex-astra-claude-workers": 2, "codex-sol": 1 }
+  for (const [name, roles] of Object.entries(setups)) {
+    assert.equal(provider(roles["claude-opus"]), "anthropic", name)
+    assert.equal(tierOf(roles["claude-opus"]), WANT[name], `${name} claude-opus ${roles["claude-opus"]}`)
+    assert.ok(tierOf(roles["claude-opus"]) <= tierOf(roles.default), name)
+    for (const role of WORKER_ROLES.filter((r) => !EQUAL_OK.includes(r)))
+      if (roles[role]) assert.ok(tierOf(roles[role]) < tierOf(roles.default), `${name} ${role} must stay strictly below default`)
+  }
+})
+
+test("sub-deep is gpt-6.1-sol:high where the parent is not Claude-led, and the preset's claude-opus otherwise", () => {
+  const SOL = "openai-codex/gpt-6.1-sol:high"
+  const WANT = { "default setup": SOL, "codex-sol": SOL, "codex-astra-claude-workers": SOL }
+  for (const [name, roles] of Object.entries(setups)) {
+    assert.equal(roles["sub-deep"], WANT[name] ?? roles["claude-opus"], `${name} sub-deep`)
+    assert.ok(tierOf(roles["sub-deep"]) <= tierOf(roles.default), `${name} sub-deep above default`)
   }
 })
 
@@ -148,10 +184,42 @@ test("the bundled scout and sonic agents run on the small-tier roles", () => {
     for (const r of ["sub-small", "claude-small"]) assert.ok(roles[r], `${setup} defines ${r}`)
 })
 
+// Where the parent is not Claude, the small tier is always a free OpenCode Go model (JC, 2026-12-20).
+// "Not Claude" comes from the default role's provider, so new presets are covered without a list.
+test("sub-small is a free OpenCode Go model in every setup whose default is not Claude", () => {
+  for (const [setup, roles] of Object.entries(setups)) {
+    if (provider(String(roles.default)) === "anthropic") continue
+    assert.match(String(roles["sub-small"]), /^opencode-go\/.+-free(:|$)/, `${setup} sub-small`)
+  }
+})
+
+// Each tier falls back first to its matching Claude model: small -> Haiku, work -> Sonnet, deep -> Opus (JC, 2026-12-20).
+test("the first fallback of each non-Claude tier model is its Claude counterpart", () => {
+  assert.equal(chains["opencode-go/subq-savant-1.4-free"][0], "anthropic/claude-haiku-5-5")
+  assert.equal(chains["openai-codex/gpt-5.6-luna"][0], "anthropic/claude-sonnet-5-5")
+  assert.equal(chains["openai-codex/gpt-6.1-sol"][0], "anthropic/claude-opus-5-5")
+  for (const [name, roles] of Object.entries(setups))
+    for (const role of ["sub-small", "sub-work", "sub-deep"]) {
+      const m = base(roles[role])
+      if (provider(m) === "anthropic") continue
+      assert.equal(chains[m]?.[0], CLAUDE_TIER_FALLBACK[m], `${name}: ${role} (${roles[role]}) first fallback`)
+    }
+})
+
+// Rejected case: an edge that is not on the allowlist to an above-parent model still fails the walk.
+test("a non-allowlisted edge to a model above the parent is not exempt", () => {
+  const bad = { ...chains, "openai-codex/gpt-5.6-luna": ["anthropic/claude-opus-5-5", ...chains["openai-codex/gpt-5.6-luna"]] }
+  const r = reachable("openai-codex/gpt-5.6-luna", bad)
+  assert.ok(r.models.includes("anthropic/claude-opus-5-5"), "opus must stay checked when luna lists it")
+  assert.ok(r.models.some((m) => tierOf(m) >= tierOf("openai-codex/gpt-6.2-sol")))
+  // the real chain exempts only sonnet
+  assert.deepEqual([...reachable("openai-codex/gpt-5.6-luna").exempt], ["anthropic/claude-sonnet-5-5"])
+})
+
 // Lookups (small workers) fall back to Haiku before any ChatGPT/Codex model, so they spend no Codex quota (JC, 2026-12-20).
-test("lookup chains have the exact order: subq, deepseek, haiku, gpt-5.6-luna", () => {
-  assert.deepEqual(chains["opencode-go/subq-savant-1.4-free"], ["opencode-go/deepseek-v4.1-flash", "anthropic/claude-haiku-5-5", "openai-codex/gpt-5.6-luna"])
-  assert.deepEqual(chains["opencode-go/deepseek-v4.1-flash"], ["anthropic/claude-haiku-5-5", "openai-codex/gpt-5.6-luna"])
+test("lookup chains have the exact order: subq, haiku, deepseek, and never reach Codex", () => {
+  assert.deepEqual(chains["opencode-go/subq-savant-1.4-free"], ["anthropic/claude-haiku-5-5", "opencode-go/deepseek-v4.1-flash"])
+  assert.deepEqual(chains["opencode-go/deepseek-v4.1-flash"], ["anthropic/claude-haiku-5-5"])
 })
 
 // Every agent omp ships (omp agents unpack, 19.7.0) with the model it gets when no override is set.
@@ -174,7 +242,7 @@ test("every bundled agent resolves below default in the default setup and every 
       assert.ok(wanted.length > 0, `${agent} has no model line and no override: it runs on the parent's model`)
       for (const role of wanted) {
         assert.ok(roles[role], `${name}: ${agent} uses role ${role}, which this setup leaves unset (it would run on the parent's model)`)
-        for (const m of reachable(roles[role]))
+        for (const m of reachable(roles[role]).models)
           assert.ok(tierOf(m) < parent, `${name}: ${agent} via ${role} (${roles[role]}) can reach ${m}, not below default ${roles.default}`)
       }
     }

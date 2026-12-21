@@ -306,8 +306,14 @@ Keep these for this session?
   `sub-work`, Low is `sub-small`. A role that is not set shows "not set". The backup is the Claude model the switch
   moves that slot to, chosen by the same function: for Mid, High and Low, the next Claude role on the slot's agent
   line, else the first `anthropic/` entry of the model's `retry.fallbackChains`; for the Orchestrator, the fallback
-  chain. The slot's agent line is read at start from the agent files omp loads (`$PI_CODING_AGENT_DIR` or
-  `~/.omp/agent`, then `agents/*.md`, `model:` line): among agents whose first declared role is the slot's role
+  chain. The slot's agent line is read at start from the agent files, read-only, merged the way omp merges them: project
+  agents (the nearest `.omp/agents` at or above the session's working directory) first, then the user folder
+  (`$PI_CODING_AGENT_DIR` or `~/.omp/agent`, then `agents/`); the first to define a name wins. A file is read as omp
+  reads it: YAML frontmatter that needs a `name` and a `description`, and a `model:` given as a plain, quoted,
+  inline-list (`[a, b]`) or block-list value, with a trailing ` # comment` ignored (a `#` inside quotes or glued to a
+  word is kept); an unreadable value gives that agent no line. Not covered: agents from installed packages or
+  marketplace plugins and omp's bundled agents, which need omp's own plugin resolution (none of the slot agents here
+  comes from them). Among agents whose first declared role is the slot's role
   (`sub-work`, `sub-deep`, `sub-small`) the most common line, ties to the earliest agent name. If no agent declares
   the role, or the files cannot be read, the role's own fallback chain is used, as the switch does. An agent that
   declares a different line can be moved to a different target than the one shown.

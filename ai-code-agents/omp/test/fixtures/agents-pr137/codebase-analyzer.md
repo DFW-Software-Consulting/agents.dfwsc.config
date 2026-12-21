@@ -1,5 +1,6 @@
 ---
 name: codebase-analyzer
+description: fixture
 model: "@sub-work, @claude-work"
 ---
-Fixture: only the frontmatter fields the session-slots screen reads, copied from the agent file of the same name.
+Fixture: the frontmatter fields the session-slots screen reads (name, description, model); the model line is copied from PR #137, where Plan and orchestrator declare "@sub-deep, @claude-opus".

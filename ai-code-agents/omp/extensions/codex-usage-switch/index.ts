@@ -10,8 +10,8 @@
 // - Any error is swallowed: a prompt is never blocked and the model is left as it is.
 // Off switch: OMP_CODEX_USAGE_SWITCH=off in the environment.
 import { homedir } from "node:os"
-import { join } from "node:path"
-import { readdirSync, readFileSync } from "node:fs"
+import { dirname, join } from "node:path"
+import { readdirSync, readFileSync, statSync } from "node:fs"
 import { CODEX_PROVIDER, DEFAULT_THRESHOLDS, expandPatterns, newState, parseSelector, resolveSlotThresholds, slotOf, step, subagentChoice, type Slot, type State, type Thresholds } from "./decide.ts"
 
 export type Deps = {
@@ -48,17 +48,150 @@ export const defaultChains = async (): Promise<unknown> => readConfig()?.retry?.
 
 export const defaultThresholds = async (): Promise<unknown> => readConfig()?.codexUsageSwitch
 
-// The `model:` line of every agent file in `dir` (name -> line), read-only. `dir` defaults to the agents folder omp
-// loads: `<PI_CODING_AGENT_DIR or ~/.omp/agent>/agents`, the same base readConfig uses. Undefined when it cannot
-// be read; a file without a model line is skipped.
-export const readAgentModelLines = (dir?: string): Record<string, string> | undefined => {
+// ---- Reading the agents' `model:` lines (read-only) ----
+// omp reads an agent file as YAML frontmatter, needs a `name` and a `description`, and takes `model` as a string or
+// a list of strings. This reads just those fields; there is no YAML parser in this repo, so the forms omp's own
+// agent files use are handled here: a plain, "double" or 'single' quoted scalar, an inline `[a, b]` list, a block
+// list (`- a` lines), and a trailing ` # comment` (a '#' inside quotes or glued to a word is part of the value).
+// A value it cannot read (an unterminated quote or bracket, no value) gives no line for that agent.
+
+// `text` up to a ` #` comment that sits outside quotes; undefined when a quote is left open.
+function stripComment(text: string): string | undefined {
+  let quote = ""
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]
+    if (quote) {
+      if (c === "\\" && quote === '"') i++
+      else if (c === quote) quote = ""
+    } else if ((c === '"' || c === "'") && (i === 0 || /[\s\[,]/.test(text[i - 1]))) quote = c
+    else if (c === "#" && (i === 0 || /\s/.test(text[i - 1]))) return text.slice(0, i).trim()
+  }
+  return quote ? undefined : text.trim()
+}
+
+// One scalar: quotes removed, or undefined when it is empty or its quote is not closed.
+function scalar(raw: string): string | undefined {
+  const t = raw.trim()
+  const q = t[0]
+  if (q === '"' || q === "'") {
+    if (t.length < 2 || !t.endsWith(q)) return undefined
+    const inner = t.slice(1, -1)
+    return q === '"' ? inner.replace(/\\(["\\])/g, "$1") : inner.replace(/''/g, "'")
+  }
+  return t || undefined
+}
+
+// The items of an inline list `[a, "b, c"]`, split on commas outside quotes; undefined when it is not closed.
+function inlineList(text: string): string[] | undefined {
+  if (!text.endsWith("]")) return undefined
+  const items: string[] = []
+  let cur = ""
+  let quote = ""
+  for (const c of text.slice(1, -1)) {
+    if (quote) {
+      if (c === quote) quote = ""
+      cur += c
+    } else if (c === '"' || c === "'") {
+      quote = c
+      cur += c
+    } else if (c === ",") {
+      items.push(cur)
+      cur = ""
+    } else cur += c
+  }
+  if (quote) return undefined
+  items.push(cur)
+  const out = items.map((i) => (i.trim() ? scalar(i) : "")).filter((i) => i !== "")
+  return out.every((i) => i !== undefined) ? (out as string[]) : undefined
+}
+
+// The value of top-level `key` in a frontmatter block as one comma-joined string, or undefined.
+export function frontmatterValue(front: string, key: string): string | undefined {
+  const rows = front.split("\n")
+  const at = rows.findIndex((r) => r.startsWith(`${key}:`))
+  if (at < 0) return undefined
+  const rest = stripComment(rows[at].slice(key.length + 1))
+  if (rest === undefined) return undefined
+  let items: (string | undefined)[]
+  if (rest.startsWith("[")) items = inlineList(rest) ?? [undefined]
+  else if (rest) items = [scalar(rest)]
+  else {
+    items = []
+    for (const row of rows.slice(at + 1)) {
+      const m = /^\s*-\s+(.*)$/.exec(row)
+      if (!m) break
+      const v = stripComment(m[1])
+      items.push(v === undefined ? undefined : scalar(v))
+    }
+  }
+  if (items.length === 0 || items.some((i) => i === undefined)) return undefined
+  return (items as string[]).map((i) => i.trim()).filter(Boolean).join(", ") || undefined
+}
+
+// name -> `model:` line for the agent files in one folder; a file omp would drop (no frontmatter, no name or
+// description) or one with no readable model line is left out. undefined when the folder cannot be listed.
+// `hidden` names (agents the folder defines, with or without a model line) are returned so a higher-precedence
+// folder can hide a lower one's agent of the same name.
+function folderLines(dir: string): { lines: Record<string, string>; names: string[] } | undefined {
+  let files: string[]
   try {
-    const base = dir ?? join(process.env.PI_CODING_AGENT_DIR || join(homedir(), ".omp", "agent"), "agents")
+    files = readdirSync(dir).filter((f) => f.endsWith(".md")).sort((a, b) => a.localeCompare(b)).slice(0, 500)
+  } catch {
+    return undefined
+  }
+  const lines: Record<string, string> = {}
+  const names: string[] = []
+  for (const file of files) {
+    try {
+      const front = /^---\r?\n([\s\S]*?)\r?\n---/.exec(readFileSync(join(dir, file), "utf8").slice(0, 65536))?.[1]?.replace(/\r\n?/g, "\n")
+      if (front === undefined) continue
+      const name = frontmatterValue(front, "name")
+      if (!name || !frontmatterValue(front, "description") && !/^description:\s*[>|]/m.test(front)) continue
+      names.push(name)
+      const line = frontmatterValue(front, "model")
+      if (line) lines[name] = line
+    } catch {
+      // an unreadable file is skipped
+    }
+  }
+  return { lines, names }
+}
+
+// The nearest `<dir>/.omp/agents` directory at or above `cwd`, the way omp finds its project agents.
+function projectAgentsDir(cwd: string): string | undefined {
+  let dir = cwd
+  for (let i = 0; i < 64; i++) {
+    const candidate = join(dir, ".omp", "agents")
+    try {
+      if (statSync(candidate).isDirectory()) return candidate
+    } catch {}
+    const up = dirname(dir)
+    if (up === dir) return undefined
+    dir = up
+  }
+  return undefined
+}
+
+// Agent name -> `model:` line, merged the way omp merges agent sources: project agents (the nearest
+// `.omp/agents` above `cwd`) first, then the user folder (`dir`, default `<PI_CODING_AGENT_DIR or ~/.omp/agent>/agents`);
+// the first folder to define a name wins. Not covered: agents from installed packages or marketplace plugins and
+// omp's bundled agents, which need omp's own plugin resolution (see omp/README.md, "Session slots"). Never throws;
+// undefined when no folder could be read.
+export const readAgentModelLines = (dir?: string, cwd?: string): Record<string, string> | undefined => {
+  try {
+    const user = dir ?? join(process.env.PI_CODING_AGENT_DIR || join(homedir(), ".omp", "agent"), "agents")
+    const projectDir = cwd ? projectAgentsDir(cwd) : undefined
+    const folders = [projectDir ? folderLines(projectDir) : undefined, folderLines(user)]
+    if (folders.every((f) => f === undefined)) return undefined
     const out: Record<string, string> = {}
-    for (const file of readdirSync(base).filter((f) => f.endsWith(".md")).sort()) {
-      const front = /^---\r?\n([\s\S]*?)\r?\n---/.exec(readFileSync(join(base, file), "utf8"))?.[1] ?? ""
-      const line = /^model:\s*(.+?)\s*$/m.exec(front)?.[1]?.replace(/^(["'])(.*)\1$/, "$2").trim()
-      if (line) out[file.slice(0, -3)] = line
+    const seen = new Set<string>()
+    for (const f of folders) {
+      if (!f) continue
+      for (const name of f.names) {
+        if (seen.has(name)) continue
+        seen.add(name)
+        if (f.lines[name]) out[name] = f.lines[name]
+      }
     }
     return out
   } catch {

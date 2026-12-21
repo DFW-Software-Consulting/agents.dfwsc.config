@@ -599,3 +599,140 @@ test("extension: in print mode (hasUI false) the check runs but the news stays u
   assert.deepEqual(ctx.notes, [])
   assert.equal(W.loadSeen(stateDir).seq, 0)
 })
+
+// ---- automatic switch of sub-small ------------------------------------------------------------------------
+const FREE = (terms, efforts = []) => ({ name: "n", terms, efforts })
+const seedFree = (stateDir, models) => seedState(stateDir, { models })
+const autoSetup = (models, config = CONFIG) => {
+  const s = setup(config)
+  seedFree(s.stateDir, models)
+  return s
+}
+const GONE_CASE = { "zeta-free": FREE("no-training"), "muse-ember-1.1-free": FREE("no-training"), "trainer-free": FREE("trains"), "mystery-free": FREE("unknown") }
+
+test("autoSwitch: the current model gone from the free list -> sub-small moves to the first no-training free model, chain carried, backup made", () => {
+  const s = autoSetup(GONE_CASE)
+  const r = W.autoSwitch({ ...s, now: NOW })
+  assert.deepEqual([r.from, r.to], ["subq-savant-1.4-free", "muse-ember-1.1-free"])
+  const out = readFileSync(s.configPath, "utf8")
+  assert.ok(out.includes("  sub-small: opencode-go/muse-ember-1.1-free"))
+  assert.ok(out.includes("  default: anthropic/claude-opus-5-5:high"), "default untouched")
+  assert.ok(out.includes("    opencode-go/muse-ember-1.1-free: [ opencode-go/deepseek-v4.1-flash ]"), "chain carried over")
+  assert.equal(readFileSync(r.backup, "utf8"), CONFIG)
+})
+
+test("autoSwitch: the current model still free -> no write, no backup", () => {
+  const s = autoSetup({ ...GONE_CASE, "subq-savant-1.4-free": FREE("no-training") })
+  const r = W.autoSwitch({ ...s, now: NOW })
+  assert.equal(r.to, undefined)
+  assert.equal(readFileSync(s.configPath, "utf8"), CONFIG)
+  assert.equal(existsSync(join(s.stateDir, "backups")), false)
+})
+
+test("autoSwitch: no usable free model -> no write and a reason for the warning", () => {
+  const s = autoSetup({ "trainer-free": FREE("trains"), "mystery-free": FREE("unknown") })
+  const r = W.autoSwitch({ ...s, now: NOW })
+  assert.equal(r.to, undefined)
+  assert.match(r.reason, /no/i)
+  assert.equal(readFileSync(s.configPath, "utf8"), CONFIG)
+})
+
+test("autoSwitch: freeModelWatch.autoSwitch false -> no write", () => {
+  const cfg = CONFIG + "freeModelWatch:\n  autoSwitch: false\n"
+  const s = autoSetup(GONE_CASE, cfg)
+  const r = W.autoSwitch({ ...s, now: NOW })
+  assert.equal(r.to, undefined)
+  assert.equal(readFileSync(s.configPath, "utf8"), cfg)
+})
+
+test("autoSwitch: never picks a paid, trains, unknown or non-opencode-go model, even if the saved list holds a bad id", () => {
+  const s = autoSetup({ "deepseek-v4.1-flash": FREE("trains"), "x/../evil": FREE("no-training"), "mystery-free": FREE("unknown") })
+  const r = W.autoSwitch({ ...s, now: NOW })
+  assert.equal(r.to, undefined)
+  assert.equal(readFileSync(s.configPath, "utf8"), CONFIG)
+  const s2 = autoSetup(GONE_CASE, CONFIG.replace("  sub-small: opencode-go/subq-savant-1.4-free", "  sub-small: openai-codex/gpt-6-luna"))
+  assert.equal(W.autoSwitch({ ...s2, now: NOW }).to, undefined, "a non-opencode-go sub-small is not touched")
+})
+
+test("autoSwitch: no successful check yet (empty or failed state) -> nothing happens", () => {
+  const s = setup()
+  assert.equal(W.autoSwitch({ ...s, now: NOW }).to, undefined)
+  seedState(s.stateDir, { checkedAt: null, models: {} })
+  assert.equal(W.autoSwitch({ ...s, now: NOW }).to, undefined)
+  assert.equal(readFileSync(s.configPath, "utf8"), CONFIG)
+})
+
+test("autoSwitch: a second session after the first finds the new model already free and writes nothing more", () => {
+  const s = autoSetup(GONE_CASE)
+  assert.ok(W.autoSwitch({ ...s, now: NOW }).to)
+  const after = readFileSync(s.configPath, "utf8")
+  assert.equal(W.autoSwitch({ ...s, now: NOW + 1 }).to, undefined)
+  assert.equal(readFileSync(s.configPath, "utf8"), after)
+})
+
+test("extension: at session start the switch is made from saved state and the user is told from -> to", async () => {
+  const s = autoSetup(GONE_CASE)
+  const ctx = ctxOf()
+  await start(makeExtension({ stateDir: s.stateDir, configPath: s.configPath, now: () => NOW, check: async () => {} }), ctx)
+  assert.ok(readFileSync(s.configPath, "utf8").includes("  sub-small: opencode-go/muse-ember-1.1-free"))
+  assert.ok(ctx.notes.some(([m]) => /subq-savant-1\.4-free/.test(m) && /muse-ember-1\.1-free/.test(m)), JSON.stringify(ctx.notes))
+})
+
+test("extension: after a background check finds the model gone, the switch is made then", async () => {
+  const s = setup()
+  seedState(s.stateDir, { checkedAt: NOW - 7 * HOUR, models: { "subq-savant-1.4-free": FREE("no-training") } })
+  const ctx = ctxOf()
+  const models = [model("muse-ember-1.1-free", "Muse Ember 1.1", 0, goTraining(false)), model("deepseek-v4.1-flash", "DS", 0.15)]
+  await start(makeExtension({ stateDir: s.stateDir, configPath: s.configPath, now: () => NOW, fetchImpl: fakeFetch({ models }) }), ctx)
+  assert.ok(await waitFor(() => readFileSync(s.configPath, "utf8").includes("sub-small: opencode-go/muse-ember-1.1-free")))
+})
+
+test("extension: with autoSwitch off the extension still only warns", async () => {
+  const cfg = CONFIG + "freeModelWatch:\n  autoSwitch: false\n"
+  const s = autoSetup(GONE_CASE, cfg)
+  const ctx = ctxOf()
+  await start(makeExtension({ stateDir: s.stateDir, configPath: s.configPath, now: () => NOW, check: async () => {} }), ctx)
+  assert.equal(readFileSync(s.configPath, "utf8"), cfg)
+})
+
+// ---- automatic switch of default ------------------------------------------------------------------------
+const DEFAULT_FREE = CONFIG.replace("  default: anthropic/claude-opus-5-5:high", "  default: opencode-go/subq-savant-1.4-free:high")
+const HIGH_CASE = { ...GONE_CASE, "muse-ember-1.1-free": FREE("no-training", ["high"]) }
+
+test("autoSwitch default: a free default that is gone moves to a no-training free model and keeps its :high suffix", () => {
+  const s = autoSetup(HIGH_CASE, DEFAULT_FREE.replace("  sub-small: opencode-go/subq-savant-1.4-free", "  sub-small: openai-codex/gpt-6-luna"))
+  const r = W.autoSwitch({ ...s, now: NOW })
+  assert.equal(r.to, "muse-ember-1.1-free")
+  const out = readFileSync(s.configPath, "utf8")
+  assert.ok(out.includes("  default: opencode-go/muse-ember-1.1-free:high"), out)
+  assert.ok(out.includes("  sub-small: openai-codex/gpt-6-luna"), "a non-opencode-go sub-small is untouched")
+})
+
+test("autoSwitch default: an anthropic default is never touched, even with sub-small switching", () => {
+  const s = autoSetup(HIGH_CASE)
+  const r = W.autoSwitch({ ...s, now: NOW })
+  assert.equal(r.to, "muse-ember-1.1-free")
+  assert.ok(readFileSync(s.configPath, "utf8").includes("  default: anthropic/claude-opus-5-5:high"))
+  const s2 = autoSetup(HIGH_CASE, CONFIG.replace("  sub-small: opencode-go/subq-savant-1.4-free", "  sub-small: openai-codex/gpt-6-luna"))
+  assert.equal(W.autoSwitch({ ...s2, now: NOW }).to, undefined)
+  assert.equal(readFileSync(s2.configPath, "utf8"), CONFIG.replace("  sub-small: opencode-go/subq-savant-1.4-free", "  sub-small: openai-codex/gpt-6-luna"))
+})
+
+test("autoSwitch default: default and sub-small on the same gone model both move in one write, one backup", () => {
+  const s = autoSetup(HIGH_CASE, DEFAULT_FREE)
+  const r = W.autoSwitch({ ...s, now: NOW })
+  assert.equal(r.to, "muse-ember-1.1-free")
+  const out = readFileSync(s.configPath, "utf8")
+  assert.ok(out.includes("  default: opencode-go/muse-ember-1.1-free:high"), out)
+  assert.ok(out.includes("  sub-small: opencode-go/muse-ember-1.1-free\n"), out)
+  assert.equal(readdirSync(join(s.stateDir, "backups")).length, 1)
+  assert.equal(readFileSync(r.backup, "utf8"), DEFAULT_FREE)
+})
+
+test("autoSwitch default: a default that is still free causes no write", () => {
+  const s = autoSetup({ ...HIGH_CASE, "subq-savant-1.4-free": FREE("no-training") }, DEFAULT_FREE)
+  const r = W.autoSwitch({ ...s, now: NOW })
+  assert.equal(r.to, undefined)
+  assert.equal(readFileSync(s.configPath, "utf8"), DEFAULT_FREE)
+  assert.equal(existsSync(join(s.stateDir, "backups")), false)
+})

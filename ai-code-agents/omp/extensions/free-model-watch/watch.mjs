@@ -159,6 +159,19 @@ export function currentSubSmall(configText) {
   }
   return null
 }
+// The bare opencode-go model id (no :level suffix) a role has under the top-level modelRoles: block, else null.
+export function currentRoleModel(configText, role) {
+  let inRoles = false
+  for (const line of String(configText).split("\n")) {
+    if (/^modelRoles:\s*$/.test(line)) inRoles = true
+    else if (/^\S/.test(line)) inRoles = false
+    else if (inRoles) {
+      const m = new RegExp(`^\\s+${esc(role)}:\\s*opencode-go/([^\\s#:]+)`).exec(line)
+      if (m) return m[1]
+    }
+  }
+  return null
+}
 const readConfigCurrent = (configPath) => {
   try {
     return currentSubSmall(readFileSync(configPath, "utf8"))
@@ -324,7 +337,11 @@ const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 // the new model the old one's fallback chain when the old one has a one-line chain. Everything else is left byte for byte.
 // `efforts` are the thinking levels the new model supports; a `:level` suffix on the old value is kept only when
 // the new model supports that level, otherwise it is dropped and a note says so.
-export function rewriteConfig(text, newId, efforts = []) {
+// `opts.roles` (default sub-small) names the roles to rewrite; `opts.fromIds`, when given, limits it to lines whose old
+// model is in that set (so a role still on a free model is left alone).
+export function rewriteConfig(text, newId, efforts = [], opts = {}) {
+  const roles = opts.roles ?? ["sub-small"]
+  const rolesRe = roles.map(esc).join("|")
   if (!validId(newId)) throw new Error("invalid model id")
   const lines = text.split("\n")
   const changed = []
@@ -332,8 +349,9 @@ export function rewriteConfig(text, newId, efforts = []) {
   const chainFor = new Set()
   const indentOf = (l) => /^\s*/.exec(l)[0].length
   lines.forEach((line, i) => {
-    const m = /^(\s+sub-small:\s*)opencode-go\/([^\s#:"']+)(:[a-z]+)?(.*)$/.exec(line)
+    const m = new RegExp(`^(\\s+(?:${rolesRe}):\\s*)opencode-go/([^\\s#:"']+)(:[a-z]+)?(.*)$`).exec(line)
     if (!m) return
+    if (opts.fromIds && !opts.fromIds.has(m[2])) return
     let j = i - 1
     while (j >= 0 && (lines[j].trim() === "" || lines[j].trim().startsWith("#") || indentOf(lines[j]) >= indentOf(line))) j--
     if (j < 0 || !/^\s*modelRoles:\s*$/.test(lines[j])) return
@@ -366,7 +384,7 @@ export function rewriteConfig(text, newId, efforts = []) {
   return { text: lines.join("\n"), changed, chain, notes }
 }
 
-export function useModel({ stateDir, configPath, model, now = Date.now(), allowTrains = false, allowUnknown = false, beforeWrite }) {
+export function useModel({ stateDir, configPath, model, now = Date.now(), allowTrains = false, allowUnknown = false, beforeWrite, roles, fromIds }) {
   const id = String(model ?? "").replace(/^opencode-go\//, "")
   if (!id) throw new Error("usage: use <model> [--allow-trains] [--allow-unknown]")
   if (!validId(id)) throw new Error("invalid model id: letters, digits, '.', '_' and '-' only")
@@ -380,9 +398,9 @@ export function useModel({ stateDir, configPath, model, now = Date.now(), allowT
   const target = realpathSync(configPath)
   for (let attempt = 0; attempt < 3; attempt++) {
     const before = readFileSync(target, "utf8")
-    const out = rewriteConfig(before, id, entry.efforts ?? [])
+    const out = rewriteConfig(before, id, entry.efforts ?? [], { roles, fromIds })
     if (out.changed.length === 0) {
-      if (out.text === before && !before.split("\n").some((l) => /^\s+sub-small:\s*opencode-go\//.test(l))) throw new Error("no sub-small role in the config points at an opencode-go model; nothing to switch")
+      if (out.text === before && !before.split("\n").some((l) => new RegExp(`^\\s+(?:${(roles ?? ["sub-small"]).map(esc).join("|")}):\\s*opencode-go/`).test(l))) throw new Error("no sub-small role in the config points at an opencode-go model; nothing to switch")
       return { changed: [], backup: null, chain: false, notes: ["already using it"] }
     }
     const backup = join(stateDir, "backups", `config-${new Date(now).toISOString().replace(/[:.]/g, "-")}.yml`)
@@ -398,4 +416,46 @@ export function useModel({ stateDir, configPath, model, now = Date.now(), allowT
     return { changed: out.changed, backup, chain: out.chain, notes: out.notes }
   }
   throw new Error("the config kept changing while switching; try again")
+}
+
+// ---- automatic switch ---------------------------------------------------------------------------------------------------
+// `freeModelWatch.autoSwitch` in the config; on unless it is set to false there.
+export function autoSwitchEnabled(configText) {
+  let inBlock = false
+  for (const line of String(configText).split("\n")) {
+    if (/^freeModelWatch:\s*$/.test(line)) inBlock = true
+    else if (/^\S/.test(line)) inBlock = false
+    else if (inBlock && /^\s+autoSwitch:\s*(false|no|off)\s*(#.*)?$/i.test(line)) return false
+  }
+  return true
+}
+
+// When the opencode-go model in sub-small or default (each role on its own) is no longer in the saved free list (gone or paid), moves that role to the
+// first free model (ids sorted) whose terms are no-training. trains/unknown models are never picked. The saved list holds
+// only opencode-go free chat models, so nothing paid or from another provider can be chosen. It reads the saved state
+// only (no network), and the actual write is useModel's: backup, re-read before writing, atomic rename, chain copied.
+// Two sessions at once: the loser re-reads the config, finds the new model already free and writes nothing.
+// Returns { from, to, backup, chain, notes } when it switched, else { reason }.
+const AUTO_ROLES = ["sub-small", "default"]
+export function autoSwitch({ stateDir, configPath, now = Date.now() }) {
+  try {
+    const text = readFileSync(configPath, "utf8")
+    if (!autoSwitchEnabled(text)) return { reason: "autoSwitch is off" }
+    const current = AUTO_ROLES.map((role) => ({ role, id: currentRoleModel(text, role) })).filter((r) => r.id)
+    if (!current.length) return { reason: "neither sub-small nor default is an opencode-go model" }
+    const state = loadState(stateDir)
+    if (!state || state.checkedAt == null || Object.keys(state.models).length === 0) return { reason: "no saved free list yet" }
+    const gone = current.filter((r) => !state.models[r.id])
+    if (!gone.length) return { reason: "current model is still free" }
+    const from = gone[0].id
+    const to = Object.keys(state.models)
+      .filter((id) => validId(id) && id !== from && state.models[id].terms === "no-training")
+      .sort()[0]
+    if (!to) return { from, reason: "no no-training free model is available to switch to" }
+    const r = useModel({ stateDir, configPath, model: to, now, roles: gone.map((g) => g.role), fromIds: new Set(gone.map((g) => g.id)) })
+    if (!r.changed.length) return { reason: "already switched" }
+    return { from, to, roles: gone.map((g) => g.role), backup: r.backup, chain: r.chain, notes: r.notes }
+  } catch (e) {
+    return { reason: `auto switch failed: ${clean(e?.message ?? e)}` }
+  }
 }

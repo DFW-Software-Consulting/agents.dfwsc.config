@@ -711,12 +711,23 @@ unclear or contradictory; never treated as no-training).
   session and recorded in the state file (a failed check in `state.json`, a crashed check or handler in
   `extension-error.json`); `cli.mjs status` shows both. The line is a UI notification: it appears in an interactive
   session (checked in tmux) and is not shown in `omp -p` print mode, where the check still runs and the news stays unseen for the next
-  interactive session. It never switches a model. It goes live when this branch is merged (the
+  interactive session. It goes live when this branch is merged (the
   `extensions` folder is linked into `~/.omp/agent`); there is no timer to install.
 - **Sources, no credential.** `https://opencode.ai/zen/go/v1/models` (prices, type, `go.training`) and
   `https://opencode.ai/docs/go/` (privacy notes), fetched with a generic User-Agent. The page text is parsed as data.
 - **State** in `~/.local/state/omp-free-models/` (`state.json`, `seen.json`, `backups/`), written atomically. A failed
   fetch or parse keeps the last good state. The first run is a baseline (no "new" news).
+
+- **Automatic switch of `sub-small` and `default`.** At session start (from the saved list) and again when the background check
+  finishes, if the `opencode-go/` model in `sub-small` or `default` (each role on its own) is no longer in the free list (gone or paid), the extension
+  moves that role to the first free model, ids sorted, whose terms are `no-training` (never `trains`, `unknown`,
+  paid or another provider), through the same code as `use`: config backed up to
+  `~/.local/state/omp-free-models/backups/`, re-read just before an atomic write, the old model's one-line fallback
+  chain copied. A `:level` suffix such as `:high` is kept when the new model lists that level. The session shows `<roles> switched <from> -> <to>`. Two sessions starting together: the second
+  finds the new model already free and writes nothing. Only a role whose model is an `opencode-go/` free model that is gone changes; a Claude or Codex `default` (or any other role) is never touched. Both roles on the same gone model move together in one write.
+  With no usable free model, or no saved list yet, nothing is written and the existing warning stands (the fallback
+  chain covers requests). Opt out with a top-level block in `~/.omp/agent/config.yml`:
+  `freeModelWatch:` then `  autoSwitch: false` (default on).
 
 Manual commands (`F=~/.omp/agent/extensions/free-model-watch/cli.mjs`):
 

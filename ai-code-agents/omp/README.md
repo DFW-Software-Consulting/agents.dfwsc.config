@@ -155,9 +155,11 @@ checks it for the seed and every preset over `sub-small`, `sub-work`, `claude-sm
 `plan`, `slow` and `advisor` are not checked: no agent file uses them. `sub-small` is the free OpenCode Go
 model: free for a limited time, a daily request limit, requests retained by the provider but not used for
 training (https://opencode.ai/docs/go/). Never use the `*-contributor` models there: their prompts are used
-to train models. Its chain is haiku, then deepseek-v4.1-flash, and ends there: small chains never reach Codex or Sonnet, so lookups spend no ChatGPT quota.
+to train models. Its own chain is haiku, then deepseek-v4.1-flash. omp looks the next fallback up from the model that is active when a failure happens (confirmed from the omp 19.7.0 binary's retry code, not exercised live), so when Haiku also fails, Haiku's own chain applies and reaches `openai-codex/gpt-6-luna`, a small ChatGPT model. A lookup spends ChatGPT quota only after the free model and Haiku have both failed.
 
-Per-tier Claude fallback (JC, 2026-12-20): when a non-Claude tier model fails (error, rate limit, out of usage), its chain tries the matching Claude model first: small (`subq-savant-1.4-free`) to Haiku, work (`gpt-5.6-luna`) to Sonnet, deep (`gpt-6.1-sol`) to Opus. Chains are keyed by model, so every role that uses that model inherits the fallback (`task` and `smol` on luna reach Sonnet). The tier test allows exactly these three model edges to sit at or above the parent's tier (`CLAUDE_TIER_FALLBACK` in `test/config-presets.test.mjs`); the walk stops at the counterpart, and every other model or edge reached must still satisfy the tier rule. A test pins that each tier's first fallback is its Claude counterpart and that a non-allowlisted edge to a higher model still fails.
+Per-tier Claude fallback (JC, 2026-12-20): when a non-Claude tier model fails (error, rate limit, out of usage), its chain tries the matching Claude model first: small (`subq-savant-1.4-free`) to Haiku, work (`gpt-5.6-luna`) to Sonnet, deep (`gpt-6.1-sol`) to Opus. Chains are keyed by model, so every role that uses that model inherits the fallback (`task` and `smol` on luna reach Sonnet). The tier test walks the whole transitive chain, including past each counterpart, and tier-checks every model it reaches. The only models allowed at or above the parent are an explicit exact list keyed by setup, role and model (`TIER_EXCEPTIONS`): the matching Claude model and what its own chain reaches. Today that is `codex-sol` only: `sub-work`, `task` and `smol` (luna) reach Sonnet and then `gpt-6.2-sol`, the parent itself; `sub-deep` (`gpt-6.1-sol`) reaches Opus and then `gpt-6.3-astra`, a tier above the parent. The test fails if a violation is missing from the list or an entry no longer applies.
+
+What happens after the first Claude fallback also fails, per tier: small (free model) goes Haiku, then deepseek-v4.1-flash, then Haiku's chain to `gpt-6-luna`; work (luna) goes Sonnet, then `gpt-6.2-sol` (Sonnet's chain), with `opencode-go/gpt-5.6-luna` and Haiku next in luna's own chain; deep (`gpt-6.1-sol`) goes Opus, then `gpt-6.3-astra` (Opus's chain), with `claude-sonnet-5-5:high` next in sol's own chain. A test pins that each tier's first fallback is its Claude counterpart and that a non-allowlisted edge to a higher model still fails.
 
 `tiny` is not seeded: on this machine it points at a local model (`local/qwen3-1.7b`)
 that another machine would not have. Set it with `omp config set modelRoles.tiny <selector>`.
@@ -241,8 +243,9 @@ How it behaves:
   entry lands on `openai-codex` while Codex is low, it uses the agent's own next `anthropic/` entry (the agent
   author's stated choice, reported as "agent role"), else the model's `fallbackChains` Claude target ("fallback
   chain"). Roles that resolve to `anthropic` or `opencode-go` are never touched. It never changes the parent.
-  Not covered: a chain that falls from `opencode-go` into `openai-codex` at runtime (omp walks it after the
-  free model fails); only omp's 10% reserve guards that.
+  Not covered: a chain that reaches `openai-codex` at runtime after the free model fails (the free model falls
+  to Haiku, and Haiku's own chain then falls to `gpt-6-luna`; omp follows the active model's chain); only
+  omp's 10% reserve guards that.
 - Usage data: omp's own cache (`authStorage.usage.reports`, the call behind `omp usage`), no extra polling.
   A report older than 30 minutes, a window that already reset, a missing window or any read error counts as
   unknown and keeps the current model.

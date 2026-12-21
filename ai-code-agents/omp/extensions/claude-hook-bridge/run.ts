@@ -2,6 +2,7 @@
 import { spawn } from "node:child_process"
 import { accessSync, constants, existsSync, statSync, realpathSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
+import { homedir } from "node:os"
 import { fileURLToPath } from "node:url"
 import { CLAUDE_DIR_ENV, scriptsFor, type BridgedScript } from "./manifest.ts"
 import { buildPayload, type BridgeAgent } from "./payload.ts"
@@ -53,7 +54,20 @@ export type ChainOptions = {
 // Resolves the extension's own real path first, so a symlinked install (the extensions folder
 // links into the repo) still finds ai-code-agents/claude.
 export function defaultClaudeDir(env: Record<string, string | undefined> = process.env, moduleUrl: string = import.meta.url): string {
-  if (env[CLAUDE_DIR_ENV]) return resolve(env[CLAUDE_DIR_ENV] as string)
+  if (env[CLAUDE_DIR_ENV]) return resolve(env[CLAUDE_DIR_ENV])
+
+  const candidates: string[] = []
+  if (env.PI_CODING_AGENT_DIR) {
+    const piRoot = resolve(env.PI_CODING_AGENT_DIR)
+    candidates.push(join(piRoot, "dfwsc-hooks"))
+  }
+  const home = env.HOME ? resolve(env.HOME) : homedir()
+  candidates.push(join(home, ".omp", "agent", "dfwsc-hooks"))
+
+  for (const candidate of candidates) {
+    if (hasHookAssets(candidate)) return candidate
+  }
+
   let self = fileURLToPath(moduleUrl)
   try {
     self = realpathSync(self)
@@ -221,6 +235,9 @@ export async function runChain(opts: ChainOptions): Promise<BridgeResult> {
   return out
 }
 
+function hasHookAssets(root: string): boolean {
+  return existsSync(join(root, "local-hooks")) || existsSync(join(root, "hooks"))
+}
 function isDir(p: string): boolean {
   try {
     return statSync(p).isDirectory()

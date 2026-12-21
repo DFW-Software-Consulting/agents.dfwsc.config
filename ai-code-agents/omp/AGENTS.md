@@ -25,7 +25,7 @@ The imported rules were written for Claude Code. In omp:
   merge gates on file edits, the read-size, shared-database, mail and
   acceptance-criteria gates, and the advisory ones (end-of-turn reply cap and
   completion line, prompt reminders, context docs at session and subagent start,
-  hand-back check on a subagent's final report, Brain schema hints). Not enforced
+  hand-back check on a subagent's final report). Not enforced
   here: tools such as `manage_skill` and `memory_edit` that can write, the per-call
   model gate and the display condenser (`message-display-cap`). Follow those by hand.
   `eval`, `debug`, `ssh` and the write operations of `github` and `gitlab` are

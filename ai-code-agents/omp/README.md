@@ -14,7 +14,7 @@ maintain:
 ./setup-agent-configs.sh omp
 ```
 
-Setup configures only the default agent directory, `~/.omp/agent`. In omp v19.6.0 (`docs/extension-loading.md`), `omp --profile <name>` loads extensions from `~/.omp/profiles/<name>/agent/extensions`, and `PI_CODING_AGENT_DIR` moves the agent directory only for the default profile. A named profile or a relocated agent directory therefore runs without the delegate gate and the hook bridge (and without these rules and settings); it needs its own copy of this setup.
+Setup configures only the default agent directory, `~/.omp/agent`. In omp v19.6.0 (`docs/extension-loading.md`), `omp --profile <name>` loads extensions from `~/.omp/profiles/<name>/agent/extensions`, and `PI_CODING_AGENT_DIR` moves the agent directory only for the default profile. A named profile or relocated agent directory therefore needs its own copy of this setup; the hook bridge resolves its managed `dfwsc-hooks` folder from that agent directory, without colliding with OMP's native `hooks` discovery.
 
 The target is not part of `all`. Existing customized `AGENTS.md`, `RULES.md` and `APPEND_SYSTEM.md` files are refused, not overwritten; move them aside and rerun.
 
@@ -26,8 +26,9 @@ The target is not part of `all`. Existing customized `AGENTS.md`, `RULES.md` and
 | `RULES.md` | `omp/RULES.md` | Hard rules. omp drops every `AGENTS.md` for subagents but keeps `RULES.md`, so shared rules live here. |
 | `APPEND_SYSTEM.md` | `omp/APPEND_SYSTEM.md` | Makes the main session the orchestrator (see Orchestrator mode); omp loads it for the main session only. |
 | `mcp.json` | `omp/mcp.json` | Copied once (below). Maintained separately from OpenCode. Private URLs and credentials are not stored in the seed. |
-| `skills` | `claude/skills` | The same skill folders Claude Code uses (no copies). |
+| `skills` | `omp/skills` | Sanitized copies of shared skills; Claude retains the full skill set. |
 | `commands` | `claude/commands` | Same markdown format. Commands in a subfolder (`ce/`) are not loaded; omp's native scan is not recursive. |
+| `dfwsc-hooks` | `claude` | Managed bridge assets, kept outside OMP's native `hooks` discovery path. |
 | `agents`, `extensions` | `omp/agents`, `omp/extensions` | Linked only when the source folder exists. `extensions` (the delegate gate and hook bridge) is linked first, so a refused `skills`, `commands` or `agents` folder of your own still leaves the gates installed; the refusal still fails the run. |
 | `config.yml` | `omp/config.yml` | Copied once, never replaced (below). |
 
@@ -77,7 +78,7 @@ authorized with `/mcp reauth <name>` inside omp.
   `npx -y @shopify/dev-mcp@latest`.
 
 The omp seed shares some connectors with OpenCode but does not copy its config.
-It does not include OpenCode's `github` or `brain-local` servers (which depend on
+It does not include OpenCode's repository-specific servers (which depend on
 wrapper scripts outside this repo), its disabled `supabase-oauth` entry, or its
 Playwright profile and output directories.
 
@@ -116,8 +117,7 @@ Claude `skills:` became `autoloadSkills`. `general-purpose` declares no tools.
   cannot spawn another. `orchestrator` is the persona of the main session (see
   Orchestrator mode); spawned as a subagent it cannot delegate further because it has
   no `task` tool.
-- `git-workflow` still names a script under `~/.claude/skills`, which omp does not
-  read; make that skill reachable some other way before relying on it.
+- `git-workflow` autoloads the sanitized copies linked under `~/.omp/agent/skills`; its hook helper paths use the separately linked `~/.omp/agent/dfwsc-hooks` folder.
 
 ## Model roles
 
@@ -657,7 +657,11 @@ started (a spawn error), the scripts folder is missing, the working directory do
 directory is not a non-empty string, a bash call has no non-empty string
 `command`, or `bash`, `jq` or `python3` cannot be found on the PATH the scripts get (several
 scripts exit 0 without `jq` or `python3`, which would allow everything), the shell command is blocked and the reason names the problem (and
-`OMP_HOOK_BRIDGE_CLAUDE_DIR`, which overrides where the scripts are looked up). A
+`OMP_HOOK_BRIDGE_CLAUDE_DIR`, which is authoritative when set: an invalid or empty
+directory fails closed instead of falling back. With no explicit override, lookup checks
+`$PI_CODING_AGENT_DIR/dfwsc-hooks` first, then `~/.omp/agent/dfwsc-hooks`, and finally
+the bridge's linked Claude assets. The bare PI agent root is never considered, so OMP's
+native `hooks` or `local-hooks` cannot capture these calls. A
 failure inside the bridge's own code also blocks the call, because shell work happens
 in subagents and failing open would silently switch every git gate off.
 
@@ -714,19 +718,17 @@ Pre-tool behaviour is unchanged.
 
 | Claude hook | Scripts (in order) | omp event | What the bridge sends | What a block or output does | On failure |
 |-------------|--------------------|-----------|-----------------------|-----------------------------|------------|
-| Stop | `enforce-response-cap.sh`, `completion-gate.sh`, `brain-pr-ask-gate.sh` | `session_stop`, main session only | `Stop`, `stop_hook_active` (omp's own value), `last_assistant_message` as plain text (the text parts joined, no thinking), no `transcript_path` | Every blocking reason is joined (each names its script) into one `{ continue: true, additionalContext }`: one hidden continuation turn | Turn ends, warning |
+| Stop | `enforce-response-cap.sh`, `completion-gate.sh` | `session_stop`, main session only | `Stop`, `stop_hook_active` (omp's own value), `last_assistant_message` as plain text (the text parts joined, no thinking), no `transcript_path` | Every blocking reason is joined (each names its script) into one `{ continue: true, additionalContext }`: one hidden continuation turn | Turn ends, warning |
 | UserPromptSubmit | `reply-cap-prompt.sh`, `clock-reminder.sh`, `completion-gate.sh` | `before_agent_start`, main session, `reason: "prompt"` | `UserPromptSubmit` with `prompt` | Output becomes one message: `customType` `claude-hook-context`, `display: false`, `attribution: "agent"` (hidden, never shown as the person's words). A `systemMessage` is shown to the person as a notice | Prompt goes through, warning |
 | SessionStart | `context-docs-start.sh`, `clock-reminder.sh` | the first `before_agent_start` of a session, and the first after `session_clear` | `SessionStart` with `source` `startup` or `clear` | Same message, ahead of the prompt reminders (one handler, one message) | Same |
 | SubagentStart | `context-docs-start.sh` | a subagent's first `before_agent_start` | `SubagentStart` with `agent_id`, `agent_type` | Same message | Same |
 | SubagentStop, SubagentHandback | `handback-gate.sh` | `turn_end` of a subagent's finished turn (the default: omp gives subagents no `yield` while `task.structured` is off), and `tool_call` of its `yield` (tasks with an `outputSchema`) | `PreToolUse` for `SubagentHandback`, `tool_input.message` = the report (the turn's text, or the yield's `data` text) | A sent-back report starts one more turn through a hidden follow-up message (`pi.sendMessage`, `deliverAs: "followUp"`, `triggerTurn`) carrying the script's reason; a sent-back yield is refused with it. The subagent fixes the report and ends again | Report goes through, warning |
-| PostToolUseFailure (`mcp__brain__.*`) | `brain-schema-hint.sh` | `tool_result` with `isError`, tools named `mcp__brain_*` or `mcp__brain__*` | `PostToolUseFailure`, name rewritten to `mcp__brain__<tool>`, `tool_input`, `tool_use_id`, `error` text | Hint returned as `additionalContext` | Result untouched, warning |
 
 Details that matter:
 
 - No endless loops. A Stop block asks omp for a continuation with `continue: true`, never `decision: "block"`:
   omp caps `continue` continuations at 8 per chain (`SESSION_STOP_CONTINUATION_CAP`) and does not cap a
-  block. The scripts' own single retry is the real limit: `enforce-response-cap`, `completion-gate` and
-  `brain-pr-ask-gate` all stay silent when `stop_hook_active` is true. The bridge adds a hard guard: it
+  block. The scripts' own single retry is the real limit: `enforce-response-cap` and `completion-gate` stay silent when `stop_hook_active` is true. The bridge adds a hard guard: it
   passes `stop_hook_active` through truthfully, and if a script blocks anyway while it is true the block is
   dropped with a warning, so one failed check continues the session once and never twice.
 - omp does not emit `session_stop` for an aborted turn, while a background job, child agent or queued
@@ -787,14 +789,6 @@ Evidence for the choices (omp v19.6.0 source, `session/agent-session.ts`, `exten
   subagent (`#agentKind === "sub"` returns early), and a subagent ends its run by calling `yield` (its
   schema is `{ data, error, type }`), so the `tool_call` for `yield` is the last point where the subagent can
   still fix its report. The parent's `task` tool_result is too late: the subagent has finished.
-- hook-router and domain hooks. `local-hooks/domains/` holds one hook, `craft/PostToolUse/brain-task-reminder.sh`
-  (matcher `Bash`, run after `git push` and `gh pr create`); `dfwsc/` is empty. None sits on Stop,
-  UserPromptSubmit, SessionStart, SubagentStart or SubagentStop, or on a Brain tool, so the router has
-  nothing to run for the bridged events and is not bridged. That one hook writes the marker that
-  `brain-pr-ask-gate.sh` looks for, so under omp the PR question stays silent (it is bridged as asked, but no
-  marker is written); a subagent opens the PR, and the marker is keyed by the session id, which differs from
-  the main session's in omp.
-
 Left out on purpose:
 
 | Script | Reason |

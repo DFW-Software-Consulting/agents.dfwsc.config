@@ -1,5 +1,5 @@
 // The bridge on omp's lifecycle events (end of turn, prompt, session start, subagent start and
-// hand-back, brain tool failures), through the handlers makeExtension registers on a fake `pi`, with
+// hand-back), through the handlers makeExtension registers on a fake `pi`, with
 // the real Claude hook scripts under a temp HOME, a temp cache dir and temp git repos. The scripts keep
 // state per session id under the cache dir, so every test uses its own session id and nothing here
 // touches the real ~/.claude or ~/.cache.
@@ -19,9 +19,7 @@ const home = realpathSync(mkdtempSync(join(tmpdir(), "bridge-events-")))
 mkdirSync(join(home, ".claude"))
 const cache = join(home, "cache")
 mkdirSync(cache)
-const card = join(home, "brain-card.md")
-writeFileSync(card, "| wrong | right |\n|---|---|\n| foo_col | use bar_col instead |\n")
-const env = { ...process.env, HOME: home, XDG_CACHE_HOME: cache, BRAIN_SCHEMA_CARD: card, GIT_CONFIG_GLOBAL: join(home, "gitconfig"), GIT_CONFIG_NOSYSTEM: "1", PUBLIC_TEXT_GATE_NO_NETWORK: "1" }
+const env = { ...process.env, HOME: home, XDG_CACHE_HOME: cache, GIT_CONFIG_GLOBAL: join(home, "gitconfig"), GIT_CONFIG_NOSYSTEM: "1", PUBLIC_TEXT_GATE_NO_NETWORK: "1" }
 for (const k of Object.keys(env)) if (/^(CLAUDE_|OMP_|CLOCK_REMINDER)/.test(k)) delete env[k]
 test.after(() => rmSync(home, { recursive: true, force: true }))
 
@@ -327,36 +325,11 @@ test("hand-back check: a crashing script allows the yield with a warning; a repe
   assert.deepEqual(results, [true, true, false], "the script's own cap of two send-backs ends it")
 })
 
-// --- 8. brain schema hint on a failed Brain tool ---
-test("tool_result: a Brain column error gets the schema hint once per tool call", async () => {
-  const t = setup()
-  const event = (over = {}) => ({ type: "tool_result", toolName: "mcp__brain_execute_sql", toolCallId: `call-${t.sid}`, input: { query: "select foo_col from tasks" }, content: [{ type: "text", text: 'ERROR: column "foo_col" does not exist' }], isError: true, ...over })
-  const r = await t.handlers.tool_result(event(), t.ctx)
-  assert.match(r.additionalContext, /Likely correction: foo_col -> use bar_col instead/)
-  assert.equal(await t.handlers.tool_result(event(), t.ctx), undefined, "same call id: one hint")
-  const ran = t.calls.length
-  assert.equal(await t.handlers.tool_result(event({ isError: false, toolCallId: "other" }), t.ctx), undefined)
-  assert.equal(await t.handlers.tool_result(event({ toolName: "mcp__github_search", toolCallId: "other2" }), t.ctx), undefined)
-  assert.equal(await t.handlers.tool_result(event({ toolName: "bash", toolCallId: "other3" }), t.ctx), undefined)
-  assert.equal(t.calls.length, ran, "success, other servers and other tools run no script")
-  const payload = t.calls[0].steps[0].payloads[0]
-  assert.equal(payload.hook_event_name, "PostToolUseFailure")
-  assert.equal(payload.tool_name, "mcp__brain__execute_sql", "Claude's spelling, which the script matches")
-})
-
-test("tool_result: a crashing hint script leaves the tool result alone with a warning", async () => {
-  const t = setup({ claudeDir: fakeClaude({ "brain-schema-hint.sh": "#!/usr/bin/env bash\nexit 3\n" }) })
-  const r = await t.handlers.tool_result({ type: "tool_result", toolName: "mcp__brain__execute_sql", toolCallId: "c9", input: {}, content: [{ type: "text", text: "boom" }], isError: true }, t.ctx)
-  assert.equal(r, undefined)
-  assert.ok(t.notes.some((x) => x.l === "warning" && /brain-schema-hint\.sh/.test(x.m)))
-})
-
-// --- 9. off switch ---
+// --- 8. off switch ---
 test("OMP_HOOK_BRIDGE=off turns the lifecycle hooks off too", async () => {
   const t = setup({ env: { OMP_HOOK_BRIDGE: "off" } }, { agent: { kind: "sub", id: "a-off", name: "executor" } })
   assert.equal(await t.prompt("hello"), undefined)
   assert.equal(await t.stop(long), undefined)
-  assert.equal(await t.handlers.tool_result({ type: "tool_result", toolName: "mcp__brain__execute_sql", toolCallId: "off1", input: {}, content: [{ type: "text", text: 'column "foo_col" does not exist' }], isError: true }, t.ctx), undefined)
   assert.equal(await t.handlers.tool_call({ toolName: "yield", input: { data: "no section" } }, t.ctx)?.block, undefined)
   assert.equal(t.calls.length, 0)
 })

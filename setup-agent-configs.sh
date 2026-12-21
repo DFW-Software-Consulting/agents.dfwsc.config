@@ -149,6 +149,21 @@ seed_file_once() {
   printf 'Seeded %s from %s (a copy; omp owns it from now on)\n' "$target_path" "$source"
 }
 
+# Remove only the two symlinks created by older DFWSC installs. A real directory
+# (or a user symlink to another location) is never touched.
+cleanup_omp_hook_links() {
+  local agent_dir="$1" target_path target
+  for target_path in "$agent_dir/hooks" "$agent_dir/local-hooks"; do
+    [ -L "$target_path" ] || continue
+    target="$(readlink "$target_path")"
+    case "$target" in
+      "$repo_root/ai-code-agents/claude/hooks"|"$repo_root/ai-code-agents/claude/local-hooks"|*/ai-code-agents/claude/hooks|*/ai-code-agents/claude/local-hooks)
+        rm -- "$target_path"
+        ;;
+    esac
+  done
+}
+
 # An existing config.yml is never edited here. Make the settings we need take
 # effect through omp's own settings command, or print the command to run.
 ensure_omp_skill_setting() {
@@ -211,6 +226,7 @@ if out != cur:
 
 link_omp() {
   local agent_dir="$HOME/.omp/agent" omp_src="$repo_root/ai-code-agents/omp" name
+  cleanup_omp_hook_links "$agent_dir"
   mkdir -p "$agent_dir"
 
   link_managed_file "$omp_src/AGENTS.md" "$agent_dir/AGENTS.md"
@@ -228,9 +244,11 @@ link_omp() {
   # extensions first: it holds the delegate gate and the hook bridge, and a refused skills, commands
   # or agents folder (a real directory of the user's) aborts the rest of setup under set -e.
   link_omp_dir "$omp_src/extensions" "$agent_dir/extensions"
-  # Same skill and command files Claude Code uses; omp never reads ~/.claude.
-  link_path "$repo_root/ai-code-agents/claude/skills" "$agent_dir/skills"
+  # OMP gets only the managed, non-Craft subset; Claude keeps the full set.
+  link_path "$repo_root/ai-code-agents/omp/skills" "$agent_dir/skills"
   link_path "$repo_root/ai-code-agents/claude/commands" "$agent_dir/commands"
+  # Keep bridged Claude assets outside OMP's native hooks discovery paths.
+  link_path "$repo_root/ai-code-agents/claude" "$agent_dir/dfwsc-hooks"
   link_omp_dir "$omp_src/agents" "$agent_dir/agents"
 }
 

@@ -10,3 +10,4 @@
 - [history/2026-11-17-live-config-and-hooks.md](history/2026-11-17-live-config-and-hooks.md) : read when you want the reason live skills and agents are served from the main worktree, or the lessons from the headless cap, commit-message check and schema hint
 - [history/2026-11-23-completion-gate.md](history/2026-11-23-completion-gate.md) : read when you want the reason the completion gate exists or its known false positives and negatives
 - [history/2026-12-20-omp-mcp-seed-trim.md](history/2026-12-20-omp-mcp-seed-trim.md) : read when you want the reason five MCP servers were dropped from the OMP seed
+- [history/2026-12-21-task-model-reason.md](history/2026-12-21-task-model-reason.md) : read when you want the reason task model-reason wording was clarified

@@ -165,6 +165,10 @@ test("read gate: internal URLs and web URLs are not files on disk and pass", asy
   }
 })
 
+test("a message to a subagent (write to agent://<id>) is not a disk write and passes every bridged hook", async () => {
+  assert.equal(await call("write", { i: "Requesting handback", path: "agent://UpstreamSources", content: "Please publish the final handback now." }), undefined)
+})
+
 test("read gate: a file:// URL is judged as the file it names", async () => {
   assert.equal(blocked(await call("read", { path: `file://${big}` })), true)
 })

@@ -28,6 +28,24 @@ function isLocalTarget(path: unknown): path is string {
   return typeof path === "string" && path.length <= 200 && LOCAL_TARGET.test(path)
 }
 
+// A message to a live subagent: `write` to exactly `agent://<id>` (tools/write.md; omp's agent:// writer in the binary
+// splits the rest of the URL into path, query and fragment, treats `all`, `peers` and a numeric first part as other
+// targets, and reads `/model` and `/effort` as session controls). The gate takes one plain id only: a letter, then
+// letters, digits, `_` or `-`, at most 64 characters, and not a reserved word in any case. Dotted ids (Parent.Child)
+// are refused: the gate cannot tell whether they are this session's. It cannot tell either whether a plain id is a
+// subagent this session spawned (omp keeps that in its own registry; the extension sees no spawn id), so omp still
+// decides whether the id exists and is reachable.
+const AGENT_TARGET = /^agent:\/\/([A-Za-z][A-Za-z0-9_-]{0,63})$/
+const AGENT_RESERVED = new Set(["all", "peers", "model", "effort"])
+function isAgentMessage(input: Record<string, unknown>): boolean {
+  if (!onlyKeys(input, ["i", "path", "content"])) return false
+  if (input.i !== undefined && typeof input.i !== "string") return false
+  if (typeof input.path !== "string" || typeof input.content !== "string" || !input.content.trim()) return false
+  const id = AGENT_TARGET.exec(input.path)?.[1]
+  // The off file stays out of a message: a subagent must not be told to make it.
+  return id !== undefined && !AGENT_RESERVED.has(id.toLowerCase()) && !namesOffFile(input)
+}
+
 function unquote(text: string): string {
   const t = text.trim()
   if (t.startsWith('"') && t.endsWith('"') && t.length >= 2) {
@@ -70,6 +88,7 @@ export function textTargets(text: string): string[] | undefined {
 function badWriteInput(tool: string, input: unknown): string | undefined {
   if (!isRecord(input)) return "(unrecognised input)"
   if (tool === "write") {
+    if (isAgentMessage(input)) return undefined
     if (!onlyKeys(input, ["path", "content"]) || typeof input.content !== "string") return "(unrecognised write input)"
     return isLocalTarget(input.path) ? undefined : String(input.path)
   }
@@ -267,7 +286,7 @@ export function decideGate(args: {
   else if (LOCAL_ONLY.has(tool)) {
     const bad = badWriteInput(tool, input)
     if (bad === undefined) return { block: false }
-    detail = `Blocked write target: ${bad}. The main agent may write only local:// plan files.`
+    detail = `Blocked write target: ${bad}. The main agent may write only local:// plan files, or plain text to one of its own subagents as agent://<id> (no suffix, query or other target).`
   } else {
     detail = `Blocked tool: ${tool || "(unnamed)"}. The main agent has read, a read-only bash, task, wait, todo, ask, memory and context tools only.`
     if (SEARCH_TOOL.test(tool)) detail += ` ${SEARCH_HELP}`

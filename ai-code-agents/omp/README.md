@@ -440,7 +440,7 @@ every target in the call must be a `local://` path made of plain name segments
 (letters, digits, dot, underscore, hyphen, not starting with a dot, single slashes,
 at most 200 characters). An input shape the gate does not recognise is blocked on
 purpose (fail closed), so a legitimate plan edit carrying an unexpected field would
-be refused; that has not been tried in a live session. Everything else is blocked, including
+be refused; that has not been tried in a live session. One more `write` passes: a message to a running subagent, input keys `path`, `content` and an optional string `i` only, `path` exactly `agent://<id>` and `content` non-empty text (omp's `agent://<id>` messaging). `<id>` is a letter, then letters, digits, `_` or `-` (64 at most); `all`, `peers`, `model` and `effort` in any case, numeric (other omp instances) and dotted ids, any suffix, query, fragment, encoding or space, and text that names the off file are refused. The gate cannot tell whether a plain id is a subagent this session spawned (omp keeps that registry; the extension sees no spawn id, and a resumed session would lose any list it kept), so omp still decides whether the id exists; a sibling's or an ended agent's id passes the gate. Everything else is blocked, including
 `eval`, MCP tools and tools the gate does not know. A blocked call returns a
 reason pointing at the `task` tool. Skills and slash commands that ask the model to
 run a command now mean delegating that command, unless it is one of the quick

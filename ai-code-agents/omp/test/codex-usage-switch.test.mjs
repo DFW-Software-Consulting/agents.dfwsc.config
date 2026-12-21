@@ -8,7 +8,7 @@ import test from "node:test"
 import { fileURLToPath } from "node:url"
 
 const ompRoot = join(dirname(fileURLToPath(import.meta.url)), "..")
-const { assessCodex, assessClaude, chainTarget, expandPatterns, newState, step, subagentChoice, THRESHOLDS } = await import(join(ompRoot, "extensions/codex-usage-switch/decide.ts"))
+const { assessCodex, assessClaude, chainTarget, expandPatterns, newState, step, subagentChoice, resolveThresholds, THRESHOLDS } = await import(join(ompRoot, "extensions/codex-usage-switch/decide.ts"))
 const { makeExtension } = await import(join(ompRoot, "extensions/codex-usage-switch/index.ts"))
 
 const NOW = Date.UTC(2026, 11, 20, 12, 0, 0)
@@ -423,4 +423,92 @@ test("wiring: OMP_CODEX_USAGE_SWITCH=off disables the extension", async () => {
   const handlers = {}
   makeExtension({ env: { OMP_CODEX_USAGE_SWITCH: "off" }, readReports: async () => [], readChains: async () => ({}) })({ on: (e, f) => (handlers[e] = f) })
   assert.deepEqual(Object.keys(handlers), [])
+})
+
+// ---- configurable thresholds ----
+
+test("thresholds: no config gives today's defaults (20/25 and 10/15)", () => {
+  const { thresholds, warning } = resolveThresholds(undefined)
+  assert.equal(warning, undefined)
+  assert.equal(thresholds.fiveHourMinLeft, 20)
+  assert.equal(thresholds.sevenDayMinLeft, 10)
+  assert.equal(thresholds.fiveHourMinLeft + thresholds.fiveHourMargin, 25)
+  assert.equal(thresholds.sevenDayMinLeft + thresholds.sevenDayMargin, 15)
+})
+
+test("thresholds: custom values are honoured by assessCodex and step", () => {
+  const { thresholds, warning } = resolveThresholds({ fiveHourTrigger: 30, fiveHourReturn: 40, sevenDayTrigger: 15, sevenDayReturn: 18 })
+  assert.equal(warning, undefined)
+  assert.equal(assessCodex([codex(25, 50)], NOW).state, "ok")
+  assert.equal(assessCodex([codex(25, 50)], NOW, thresholds).state, "low")
+  assert.equal(assessCodex([codex(50, 12)], NOW).state, "ok")
+  assert.equal(assessCodex([codex(50, 12)], NOW, thresholds).state, "low")
+  // moves back only above 40 (5h), not at 35
+  const out = step(newState(), { model: ASTRA, reports: [codex(25, 80), claude()], chain: CHAINS[ASTRA], now: NOW, thresholds })
+  assert.equal(out.action.type, "switch")
+  assert.match(out.action.line, /40%/)
+  assert.equal(assessCodex([codex(35, 80)], NOW, thresholds).recovered, false)
+  assert.equal(assessCodex([codex(41, 80)], NOW, thresholds).recovered, true)
+})
+
+test("thresholds: invalid values fall back to defaults with one warning", () => {
+  for (const raw of [
+    { fiveHourTrigger: "20" },
+    { fiveHourTrigger: -1 },
+    { sevenDayTrigger: 101 },
+    { fiveHourTrigger: 30, fiveHourReturn: 20 },
+    { sevenDayTrigger: 12, sevenDayReturn: 11 },
+    { fiveHourTrigger: Number.NaN },
+  ]) {
+    const { thresholds, warning } = resolveThresholds(raw)
+    assert.equal(typeof warning, "string", JSON.stringify(raw))
+    assert.equal(thresholds.fiveHourMinLeft, 20, JSON.stringify(raw))
+    assert.equal(thresholds.sevenDayMinLeft, 10, JSON.stringify(raw))
+    assert.equal(thresholds.fiveHourMargin, 5)
+  }
+  assert.equal(resolveThresholds("nope").thresholds.fiveHourMinLeft, 20)
+  assert.equal(typeof resolveThresholds("nope").warning, "string")
+})
+
+test("thresholds: a trigger alone gets a return 5 above it", () => {
+  const { thresholds } = resolveThresholds({ fiveHourTrigger: 30 })
+  assert.equal(thresholds.fiveHourMinLeft, 30)
+  assert.equal(thresholds.fiveHourMargin, 5)
+})
+
+test("wiring: configured thresholds reach the switch; an invalid config warns once and keeps defaults", async () => {
+  const handlers = {}
+  const notify = []
+  const cur = { model: { provider: "openai-codex", id: "gpt-6.3-astra" } }
+  const set = []
+  makeExtension({
+    now: () => NOW,
+    readReports: async (_c, p) => [codex(25, 80), claude()].filter((r) => r.provider === p),
+    readChains: async () => CHAINS,
+    readThresholds: async () => ({ fiveHourTrigger: 30, fiveHourReturn: 40 }),
+  })({
+    on: (e, f) => (handlers[e] = f),
+    setModel: async (m) => (set.push(`${m.provider}/${m.id}`), true),
+    getThinkingLevel: () => "medium",
+    setThinkingLevel() {},
+  })
+  const ctx = { model: cur.model, hasUI: true, ui: { notify: (m) => notify.push(m) }, isIdle: () => true, modelRegistry: { find: (p, i) => ({ provider: p, id: i }) } }
+  await handlers.session_start({}, ctx)
+  assert.deepEqual(set, ["anthropic/claude-opus-5-5"])
+
+  const h2 = {}
+  const n2 = []
+  const set2 = []
+  makeExtension({
+    now: () => NOW,
+    readReports: async (_c, p) => [codex(25, 80), claude()].filter((r) => r.provider === p),
+    readChains: async () => CHAINS,
+    readThresholds: async () => ({ fiveHourTrigger: "bad" }),
+  })({ on: (e, f) => (h2[e] = f), setModel: async (m) => (set2.push(m.id), true), getThinkingLevel: () => "m", setThinkingLevel() {} })
+  const c2 = { model: cur.model, hasUI: true, ui: { notify: (m) => n2.push(m) }, isIdle: () => true, modelRegistry: { find: (p, i) => ({ provider: p, id: i }) } }
+  await h2.session_start({}, c2)
+  await h2.input({}, c2)
+  await h2.input({}, c2)
+  assert.deepEqual(set2, [])
+  assert.equal(n2.filter((m) => /threshold/i.test(m)).length, 1)
 })

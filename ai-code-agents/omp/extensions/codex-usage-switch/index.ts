@@ -1,5 +1,5 @@
 // omp wiring for the codex-usage-switch extension. ChatGPT/Codex stays the default; when Codex has 20% or
-// less left in its 5-hour window or 10% or less in its 7-day window, the main session moves to the Claude
+// less left in its 5-hour window or 10% or less in its 7-day window (staggered per slot: mid 30/20, high 25/15), the main session moves to the Claude
 // model named in retry.fallbackChains and moves back once both windows are above their line plus a margin.
 //
 // - Checks run at session start and before each new prompt (the `input` event), never in the middle of a
@@ -12,7 +12,7 @@
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { readFileSync } from "node:fs"
-import { CODEX_PROVIDER, expandPatterns, newState, parseSelector, step, subagentChoice, type State } from "./decide.ts"
+import { CODEX_PROVIDER, DEFAULT_THRESHOLDS, expandPatterns, newState, parseSelector, resolveSlotThresholds, slotOf, step, subagentChoice, type Slot, type State, type Thresholds } from "./decide.ts"
 
 export type Deps = {
   env?: Record<string, string | undefined>
@@ -20,6 +20,7 @@ export type Deps = {
   readReports?: (ctx: any, provider: string) => Promise<any[]>
   readChains?: (ctx: any) => Promise<unknown>
   readRoles?: (ctx: any) => Promise<Record<string, unknown> | undefined>
+  readThresholds?: (ctx: any) => Promise<unknown> // the raw `codexUsageSwitch` section of config.yml
 }
 
 type Pi = {
@@ -30,20 +31,25 @@ type Pi = {
 }
 
 // Reports come from omp's usage cache; the timeout bounds a cold fetch so a prompt is never held up long.
-const defaultReports = async (ctx: any, provider: string): Promise<any[]> => {
+export const defaultReports = async (ctx: any, provider: string): Promise<any[]> => {
   const out = await ctx?.modelRegistry?.authStorage?.usage?.reports?.({ provider, background: true, signal: AbortSignal.timeout(4000) })
   return Array.isArray(out) ? out.filter((r) => r?.provider === provider) : []
 }
 
-const defaultChains = async (): Promise<unknown> => {
+// Read-only look at the live config.yml (never written here); undefined when it cannot be read.
+const readConfig = (): any => {
   const dir = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".omp", "agent")
   const yaml = (globalThis as any).Bun?.YAML
   if (!yaml) return undefined
-  return yaml.parse(readFileSync(join(dir, "config.yml"), "utf8"))?.retry?.fallbackChains
+  return yaml.parse(readFileSync(join(dir, "config.yml"), "utf8"))
 }
 
+export const defaultChains = async (): Promise<unknown> => readConfig()?.retry?.fallbackChains
+
+export const defaultThresholds = async (): Promise<unknown> => readConfig()?.codexUsageSwitch
+
 // The active modelRoles (a preset included), the same compatibility API the hook bridge uses for routing.
-const defaultRoles = async (ctx: any): Promise<Record<string, unknown> | undefined> => {
+export const defaultRoles = async (ctx: any): Promise<Record<string, unknown> | undefined> => {
   const { SettingsManager } = await import("@oh-my-pi/pi-coding-agent")
   const settings = SettingsManager.create(ctx?.cwd ?? process.cwd())
   await settings.reloadFromDisk()
@@ -68,8 +74,30 @@ export function makeExtension(deps: Deps = {}) {
     const readReports = deps.readReports ?? defaultReports
     const readChains = deps.readChains ?? defaultChains
     const readRoles = deps.readRoles ?? defaultRoles
+    const readThresholds = deps.readThresholds ?? defaultThresholds
     let state: State = newState()
     let savedThinking: string | undefined
+    // Each subagent slot (mid, high, other) keeps its own latch and notices; the parent has `state`.
+    let subStates: Partial<Record<Slot, State>> = {}
+    let loaded: Record<Slot, Thresholds> | undefined
+    let warned = false
+
+    // Thresholds are read once per session; an invalid config warns once and keeps the defaults.
+    const thresholds = async (ctx: any, slot: Slot): Promise<Thresholds> => {
+      if (!loaded) {
+        try {
+          const out = resolveSlotThresholds(await readThresholds(ctx))
+          loaded = out.slots
+          if (out.warning && !warned) {
+            warned = true
+            tell(ctx, out.warning)
+          }
+        } catch {
+          loaded = resolveSlotThresholds(undefined).slots
+        }
+      }
+      return loaded[slot] ?? DEFAULT_THRESHOLDS
+    }
 
     const check = async (ctx: any) => {
       if (ctx?.agent?.kind === "sub") return
@@ -86,7 +114,7 @@ export function makeExtension(deps: Deps = {}) {
         const reports = [...(await readReports(ctx, CODEX_PROVIDER)), ...(isCodex ? await readReports(ctx, "anthropic") : [])]
         const chain = isCodex ? ((await readChains(ctx)) as any)?.[model] : undefined
         const before = state
-        const { state: next, action } = step(state, { model, reports, chain, now: now() })
+        const { state: next, action } = step(state, { model, reports, chain, now: now(), thresholds: await thresholds(ctx, "orchestrator") })
         state = next
         if (action.type === "say") return tell(ctx, action.line)
         if (action.type !== "switch" && action.type !== "back") return
@@ -116,6 +144,9 @@ export function makeExtension(deps: Deps = {}) {
     pi.on("session_start", async (_event, ctx) => {
       state = newState()
       savedThinking = undefined
+      loaded = undefined
+      warned = false
+      subStates = {}
       await check(ctx)
     })
     pi.on("input", async (_event, ctx) => {
@@ -132,8 +163,9 @@ export function makeExtension(deps: Deps = {}) {
         if (!first || !first.startsWith(`${CODEX_PROVIDER}/`)) return undefined
         const reports = [...(await readReports(ctx, CODEX_PROVIDER)), ...(await readReports(ctx, "anthropic"))]
         const chains = await readChains(ctx)
-        const out = subagentChoice(state, { patterns, roles: roles ?? (await readRoles(ctx)), reports, chains, now: now() })
-        state = out.state
+        const slot = slotOf(patterns)
+        const out = subagentChoice(subStates[slot] ?? newState(), { patterns, roles: roles ?? (await readRoles(ctx)), reports, chains, now: now(), thresholds: await thresholds(ctx, slot) })
+        subStates[slot] = out.state
         if (out.line) tell(ctx, out.line)
         if (!out.target) return undefined
         return { model: [out.target.selector], note: `Codex usage is low; routed to the Claude target from the ${out.source}.` }

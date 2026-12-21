@@ -13,6 +13,109 @@ export const THRESHOLDS = Object.freeze({
   maxAgeMs: 30 * 60 * 1000, // an older usage report counts as unknown
 })
 
+// The thresholds in force: THRESHOLDS plus a separate return margin per window. resolveThresholds builds one
+// from the `codexUsageSwitch` section of config.yml; DEFAULT_THRESHOLDS is today's behaviour.
+export type Thresholds = {
+  fiveHourMinLeft: number
+  sevenDayMinLeft: number
+  fiveHourMargin: number
+  sevenDayMargin: number
+  claudeMinLeft: number
+  maxAgeMs: number
+  enabled?: boolean // false: this slot is never switched ahead of time (omp's own fallback chain still applies)
+}
+export const DEFAULT_THRESHOLDS: Thresholds = Object.freeze({
+  fiveHourMinLeft: THRESHOLDS.fiveHourMinLeft,
+  sevenDayMinLeft: THRESHOLDS.sevenDayMinLeft,
+  fiveHourMargin: THRESHOLDS.margin,
+  sevenDayMargin: THRESHOLDS.margin,
+  claudeMinLeft: THRESHOLDS.claudeMinLeft,
+  maxAgeMs: THRESHOLDS.maxAgeMs,
+})
+
+const pct = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 100
+
+// Config keys (percent left, 0-100): fiveHourTrigger / fiveHourReturn and sevenDayTrigger / sevenDayReturn.
+// Codex moves to Claude at or under a trigger and moves back above its return. A missing trigger or return
+// takes the default (a trigger alone gets a return 5 above it). Any invalid pair (not a number, outside
+// 0-100, return below trigger) falls back to the defaults for that window and adds to one warning.
+export function resolveThresholds(raw: unknown): { thresholds: Thresholds; warning?: string } {
+  if (raw === undefined || raw === null) return { thresholds: DEFAULT_THRESHOLDS }
+  if (!isObj(raw)) return { thresholds: DEFAULT_THRESHOLDS, warning: `${TAG} codexUsageSwitch in config.yml is not a mapping; using the default thresholds (20% 5h, 10% 7d).` }
+  const bad: string[] = []
+  const pair = (name: string, trigKey: string, retKey: string, defTrig: number, defMargin: number) => resolvePair(raw, name, trigKey, retKey, defTrig, defMargin, bad)
+  const five = pair("5-hour", "fiveHourTrigger", "fiveHourReturn", DEFAULT_THRESHOLDS.fiveHourMinLeft, DEFAULT_THRESHOLDS.fiveHourMargin)
+  const seven = pair("7-day", "sevenDayTrigger", "sevenDayReturn", DEFAULT_THRESHOLDS.sevenDayMinLeft, DEFAULT_THRESHOLDS.sevenDayMargin)
+  const thresholds: Thresholds = { ...DEFAULT_THRESHOLDS, fiveHourMinLeft: five.min, fiveHourMargin: five.margin, sevenDayMinLeft: seven.min, sevenDayMargin: seven.margin }
+  const warning = bad.length ? `${TAG} invalid ${bad.join(" and ")} threshold in config.yml (codexUsageSwitch: numbers 0-100, return not below trigger); using the defaults for ${bad.length === 2 ? "both" : "it"}.` : undefined
+  return { thresholds, warning }
+}
+
+
+// One window's trigger/return pair from `src`; an invalid pair adds `name` to `bad` and returns the fallback.
+function resolvePair(src: Obj, name: string, trigKey: string, retKey: string, defTrig: number, defMargin: number, bad: string[]) {
+  const t = src[trigKey]
+  const r = src[retKey]
+  if (t === undefined && r === undefined) return { min: defTrig, margin: defMargin }
+  const trig = t === undefined ? defTrig : t
+  const ret = r === undefined ? (pct(trig) ? Math.min(100, trig + defMargin) : undefined) : r
+  if (!pct(trig) || !pct(ret) || ret < trig) {
+    bad.push(name)
+    return { min: defTrig, margin: defMargin }
+  }
+  return { min: trig, margin: round(ret - trig) }
+}
+
+export type Slot = "orchestrator" | "high" | "mid" | "other"
+// Staggered defaults (percent left, 5-hour / 7-day trigger): mid switches first, the orchestrator last. "other"
+// is a Codex subagent with no known slot role and keeps the original 20/10.
+export const SLOT_DEFAULTS: Readonly<Record<Slot, { five: number; seven: number }>> = Object.freeze({
+  mid: { five: 30, seven: 20 },
+  high: { five: 25, seven: 15 },
+  orchestrator: { five: 20, seven: 10 },
+  other: { five: 20, seven: 10 },
+})
+const ROLE_SLOT: Record<string, Slot> = { "sub-work": "mid", "sub-deep": "high" }
+
+// The slot a subagent spawn belongs to, from the role its agent file declares first (`@sub-work`,
+// `pi/sub-deep:high`), never from the resolved model: two roles can share one model.
+export function slotOf(patterns: readonly string[] | undefined): Slot {
+  const first = (Array.isArray(patterns) ? patterns : []).find((p) => typeof p === "string" && p.trim())
+  const head = first?.split(",")[0].trim().split(":", 1)[0] ?? ""
+  const role = head.startsWith("@") ? head.slice(1) : head.startsWith("pi/") ? head.slice(3) : undefined
+  return (role !== undefined && ROLE_SLOT[role]) || "other"
+}
+
+// Thresholds per slot from the `codexUsageSwitch` section. Per window, a slot's own `slots.<slot>` keys win,
+// then the top-level keys (the base), then the staggered default. `slots.<slot>.enabled: false` turns the
+// pre-emptive switch off for that slot. Anything invalid falls back for that window and adds to one warning.
+export function resolveSlotThresholds(raw: unknown): { slots: Record<Slot, Thresholds>; warning?: string } {
+  const base = resolveThresholds(raw)
+  const top: Obj = isObj(raw) ? raw : {}
+  const warnings: string[] = base.warning ? [base.warning] : []
+  const slotsRaw = isObj(raw) ? raw.slots : undefined
+  if (slotsRaw !== undefined && !isObj(slotsRaw)) warnings.push(`${TAG} codexUsageSwitch.slots in config.yml is not a mapping; using the slot defaults.`)
+  const out = {} as Record<Slot, Thresholds>
+  for (const slot of Object.keys(SLOT_DEFAULTS) as Slot[]) {
+    const d = SLOT_DEFAULTS[slot]
+    const own: Obj = isObj(slotsRaw) && slotsRaw[slot] !== undefined ? (isObj(slotsRaw[slot]) ? slotsRaw[slot] : (warnings.push(`${TAG} codexUsageSwitch.slots.${slot} in config.yml is not a mapping; using its defaults.`), {})) : {}
+    const hasTop = (a: string, b: string) => top[a] !== undefined || top[b] !== undefined
+    const five0 = hasTop("fiveHourTrigger", "fiveHourReturn") ? { min: base.thresholds.fiveHourMinLeft, margin: base.thresholds.fiveHourMargin } : { min: d.five, margin: 5 }
+    const seven0 = hasTop("sevenDayTrigger", "sevenDayReturn") ? { min: base.thresholds.sevenDayMinLeft, margin: base.thresholds.sevenDayMargin } : { min: d.seven, margin: 5 }
+    const bad: string[] = []
+    const five = resolvePair(own, "5-hour", "fiveHourTrigger", "fiveHourReturn", five0.min, five0.margin, bad)
+    const seven = resolvePair(own, "7-day", "sevenDayTrigger", "sevenDayReturn", seven0.min, seven0.margin, bad)
+    if (bad.length) warnings.push(`${TAG} invalid ${bad.join(" and ")} threshold for slot ${slot} in config.yml (codexUsageSwitch.slots: numbers 0-100, return not below trigger); using the defaults for ${bad.length === 2 ? "both" : "it"}.`)
+    let enabled = true
+    if (own.enabled !== undefined) {
+      if (typeof own.enabled === "boolean") enabled = own.enabled
+      else warnings.push(`${TAG} invalid enabled for slot ${slot} in config.yml (true or false); keeping it on.`)
+    }
+    out[slot] = { ...DEFAULT_THRESHOLDS, fiveHourMinLeft: five.min, fiveHourMargin: five.margin, sevenDayMinLeft: seven.min, sevenDayMargin: seven.margin, enabled }
+  }
+  return { slots: out, warning: warnings.length ? warnings.join(" ") : undefined }
+}
+
 export const CODEX_PROVIDER = "openai-codex"
 export const TARGET_PROVIDERS = ["anthropic"] // only subscription logins; never an API-key provider
 const TAG = "[codex-usage-switch]"
@@ -64,33 +167,33 @@ function windowLeft(report: Obj, windowId: string, now: number): number | undefi
   return best
 }
 
-const fresh = (r: Obj, now: number) => isObj(r) && typeof r.fetchedAt === "number" && now - r.fetchedAt <= THRESHOLDS.maxAgeMs
+const fresh = (r: Obj, now: number, th: Thresholds = DEFAULT_THRESHOLDS) => isObj(r) && typeof r.fetchedAt === "number" && now - r.fetchedAt <= th.maxAgeMs
 
-export function assessCodex(reports: readonly Obj[] | undefined, now: number): Assessment {
+export function assessCodex(reports: readonly Obj[] | undefined, now: number, th: Thresholds = DEFAULT_THRESHOLDS): Assessment {
   const rows = (Array.isArray(reports) ? reports : []).filter((r) => isObj(r) && r.provider === CODEX_PROVIDER).map((r) => {
-    if (!fresh(r, now)) return { state: "unknown" as const, l5: undefined, l7: undefined }
+    if (!fresh(r, now, th)) return { state: "unknown" as const, l5: undefined, l7: undefined }
     const l5 = windowLeft(r, "5h", now)
     const l7 = windowLeft(r, "7d", now)
-    const low = (l5 !== undefined && l5 <= THRESHOLDS.fiveHourMinLeft) || (l7 !== undefined && l7 <= THRESHOLDS.sevenDayMinLeft)
+    const low = (l5 !== undefined && l5 <= th.fiveHourMinLeft) || (l7 !== undefined && l7 <= th.sevenDayMinLeft)
     const state = low ? ("low" as const) : l5 !== undefined && l7 !== undefined ? ("ok" as const) : ("unknown" as const)
     return { state, l5, l7 }
   })
   const text = (r: { l5?: number; l7?: number }, only?: "low") =>
     [
-      r.l5 !== undefined && (!only || r.l5 <= THRESHOLDS.fiveHourMinLeft) ? `5h ${show(r.l5)} left` : undefined,
-      r.l7 !== undefined && (!only || r.l7 <= THRESHOLDS.sevenDayMinLeft) ? `7d ${show(r.l7)} left` : undefined,
+      r.l5 !== undefined && (!only || r.l5 <= th.fiveHourMinLeft) ? `5h ${show(r.l5)} left` : undefined,
+      r.l7 !== undefined && (!only || r.l7 <= th.sevenDayMinLeft) ? `7d ${show(r.l7)} left` : undefined,
     ].filter(Boolean).join(", ")
   const ok = rows.find((r) => r.state === "ok")
   if (ok) {
-    const recovered = rows.some((r) => r.state === "ok" && r.l5! > THRESHOLDS.fiveHourMinLeft + THRESHOLDS.margin && r.l7! > THRESHOLDS.sevenDayMinLeft + THRESHOLDS.margin)
+    const recovered = rows.some((r) => r.state === "ok" && r.l5! > th.fiveHourMinLeft + th.fiveHourMargin && r.l7! > th.sevenDayMinLeft + th.sevenDayMargin)
     return { state: "ok", detail: text(ok), recovered }
   }
   if (rows.length === 0 || rows.some((r) => r.state === "unknown")) return { state: "unknown", detail: "" }
   return { state: "low", detail: text(rows[0], "low") }
 }
 
-export function assessClaude(reports: readonly Obj[] | undefined, now: number): Assessment {
-  const rows = (Array.isArray(reports) ? reports : []).filter((r) => isObj(r) && r.provider === "anthropic" && fresh(r, now)).map((r) => {
+export function assessClaude(reports: readonly Obj[] | undefined, now: number, th: Thresholds = DEFAULT_THRESHOLDS): Assessment {
+  const rows = (Array.isArray(reports) ? reports : []).filter((r) => isObj(r) && r.provider === "anthropic" && fresh(r, now, th)).map((r) => {
     const lefts: string[] = []
     let known = false
     let low = false
@@ -101,7 +204,7 @@ export function assessClaude(reports: readonly Obj[] | undefined, now: number): 
       const left = leftPct(limit)
       if (left === undefined) continue
       known = true
-      if (left <= THRESHOLDS.claudeMinLeft) {
+      if (left <= th.claudeMinLeft) {
         low = true
         lefts.push(`${windowOf(limit) ?? "window"} ${show(left)} left`)
       }
@@ -139,9 +242,9 @@ const withSaid = (s: State, key: string): State => ({ ...s, said: [...s.said, ke
 
 // Updates the "Codex is low" latch from fresh reports. It sets on low and clears only once Codex is above
 // threshold + margin in both windows, so a value hovering at the line cannot flap.
-export function evaluate(state: State, reports: readonly Obj[], now: number) {
-  const codex = assessCodex(reports, now)
-  const claude = assessClaude(reports, now)
+export function evaluate(state: State, reports: readonly Obj[], now: number, th: Thresholds = DEFAULT_THRESHOLDS) {
+  const codex = assessCodex(reports, now, th)
+  const claude = assessClaude(reports, now, th)
   let latched = state.latched
   if (codex.state === "low") latched = true
   else if (codex.state === "ok" && codex.recovered) latched = false
@@ -151,15 +254,17 @@ export function evaluate(state: State, reports: readonly Obj[], now: number) {
 // One check at a prompt boundary. `model` is "provider/id" without a thinking level; `chain` is that model's
 // configured fallback list. Returns the next state and what the wiring should do. After a successful switch
 // the wiring sets `lastModel` to the model it set; on failure it keeps the previous state.
-export function step(state: State, input: { model: string; reports: readonly Obj[]; chain?: unknown; now: number }): { state: State; action: Action } {
+export function step(state: State, input: { model: string; reports: readonly Obj[]; chain?: unknown; now: number; thresholds?: Thresholds }): { state: State; action: Action } {
   const { model, reports, now } = input
+  const th = input.thresholds ?? DEFAULT_THRESHOLDS
   let s: State = state
   if (s.lastModel !== undefined && model !== s.lastModel) s = { ...s, manual: true, switched: undefined }
   s = { ...s, lastModel: s.lastModel ?? model }
-  const ev = evaluate(s, reports, now)
+  const ev = evaluate(s, reports, now, th)
   s = ev.state
   const isCodex = model.startsWith(`${CODEX_PROVIDER}/`)
 
+  if (th.enabled === false && !(s.switched && model === s.switched.to)) return { state: s, action: { type: "none" } }
   if (s.manual) {
     if (isCodex && s.latched && ev.codex.state === "low" && !said(s, "manual")) {
       return { state: withSaid(s, "manual"), action: { type: "say", line: `${TAG} Codex is low (${ev.codex.detail}); keeping ${model} because you picked it.` } }
@@ -186,7 +291,7 @@ export function step(state: State, input: { model: string; reports: readonly Obj
     if (said(s, "no-target")) return { state: s, action: { type: "none" } }
     return { state: withSaid(s, "no-target"), action: { type: "say", line: `${TAG} Codex is low (${ev.codex.detail}) but ${model} has no Claude fallback in retry.fallbackChains; staying on Codex.` } }
   }
-  const line = `${TAG} Codex is low (${ev.codex.detail}): moved to ${target.selector}. Moves back above ${THRESHOLDS.fiveHourMinLeft + THRESHOLDS.margin}% (5h) and ${THRESHOLDS.sevenDayMinLeft + THRESHOLDS.margin}% (7d).`
+  const line = `${TAG} Codex is low (${ev.codex.detail}): moved to ${target.selector}. Moves back above ${th.fiveHourMinLeft + th.fiveHourMargin}% (5h) and ${th.sevenDayMinLeft + th.sevenDayMargin}% (7d).`
   return { state: { ...s, switched: { from: model, to: `${target.provider}/${target.id}` } }, action: { type: "switch", target, line } }
 }
 
@@ -216,12 +321,14 @@ export function expandPatterns(patterns: readonly string[], roles: Record<string
 // For a subagent about to start: when its first model (roles resolved through the active modelRoles) is a
 // Codex model and Codex is low, the Claude target to use instead, or undefined to keep it. The agent's own
 // next Claude entry wins (the agent author's stated choice); the model's fallback chain is the backup.
-export function subagentChoice(state: State, input: { patterns: readonly string[]; roles?: Record<string, unknown>; reports: readonly Obj[]; chains: unknown; now: number }): { state: State; target?: Target; source?: "agent role" | "fallback chain"; line?: string } {
+export function subagentChoice(state: State, input: { patterns: readonly string[]; roles?: Record<string, unknown>; reports: readonly Obj[]; chains: unknown; now: number; thresholds?: Thresholds }): { state: State; target?: Target; source?: "agent role" | "fallback chain"; line?: string } {
   const list = expandPatterns(input.patterns ?? [], input.roles)
   const parsed = list[0] ? parseSelector(list[0]) : undefined
   if (!parsed || parsed.provider !== CODEX_PROVIDER) return { state }
   const key = `${parsed.provider}/${parsed.id}`
-  const ev = evaluate(state, input.reports, input.now)
+  const th = input.thresholds ?? DEFAULT_THRESHOLDS
+  if (th.enabled === false) return { state }
+  const ev = evaluate(state, input.reports, input.now, th)
   if (!ev.state.latched || ev.claude.state !== "ok") return { state: ev.state }
   const own = list.slice(1).map(parseSelector).find((t) => t && TARGET_PROVIDERS.includes(t.provider))
   const target = own ?? chainTarget(input.chains, key)

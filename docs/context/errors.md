@@ -2,6 +2,22 @@
 
 Newest first. Before proposing a fix, search here for the failure's signature; an entry whose Status is not fixed, or with a `Tried and failed` line, changes the theory before another attempt. Entry fields: Signature (optional, the stable searchable part of the message or symptom), Cause, Fix, Tried and failed (optional, what was attempted that did not work and why), Guard (optional, the test, check or hook that now prevents a repeat), Status (optional: open, fixed or worked around; none means fixed), Date.
 
+## OMP parent could not message its own subagents (delegate gate refused `write agent://<id>`)
+- Signature: `[delegate-gate] ... Blocked write target: agent://UpstreamSources. The main agent may write only local:// plan files.` (2026-12-21T04:09:59Z; the call input was `i`, `path`, `content`).
+- Cause: the main agent's `write` was allowed for `local://` plan files only, and its input keys were `path`/`content`; omp's `write agent://<id>` is the way to message a live subagent.
+- Fix: `decide.ts` allows one more `write` shape: keys `path`, `content`, optional string `i`; `path` exactly `agent://<id>` (letter, then letters/digits/`_`/`-`, 64 max, not `all`/`peers`/`model`/`effort`/`parent`/`main` in any case); `content` non-empty text not naming the off file. Everything else stays refused (suffix, query, dotted or numeric ids, other tools). Tests: `test/delegate-gate-agent-message.test.mjs`.
+- Limits: the gate does not track spawned ids (a resumed session would lose the list and block real messages), so a sibling's or ended agent's id passes and omp decides. A message to an ended or parked subagent of this session is queued and revives it, which spends model usage; another omp process needs a numeric pid, which is refused. Message text is unchecked; the subagent's own hand-back gates apply. Separate, not changed: a `local://` write carrying the `i` key is still refused by the gate's old key list.
+- Status: fixed
+- Date: 2026-12-21
+
+## OMP parent's first `task` call refused for a missing `Model reason:` line
+- Signature: `[claude-hook-bridge] Task call: item N for agent `executor` needs a `Model reason:` line`; the retry fixes it, sometimes a second refusal (`needs non-empty `task` text or non-empty `steps`, not both`) shows only then.
+- Cause: from the omp session logs, 5 of the 10 `task` calls of gpt-6.3-astra since 2026-12-21T00:00Z were refused: 4 had no `Model reason` text anywhere (git-workflow, codebase-analyzer, executor, general-purpose; the line was absent, not misplaced), 1 was a flat call that omitted `task`/`steps` altogether (the message said "not both"). The only JSON example in `APPEND_SYSTEM.md` used the small agent `sonic`, which needs no reason, and the guard stopped at the first problem.
+- Fix: the example is an `executor` call with the reason and `Done when:` on their own lines (a test runs every documented example through the real validators); the instructions say `task` or `steps`, never both; `planTask` collects every problem into one refusal and the reason refusal shows the line to add. The refused/accepted set is unchanged and pinned by a table test.
+- Tried and failed: none. Not covered: a missing `Done when:` is judged by `require-acceptance-criteria.sh` after planning, so it still appears only once the TS-side problems are fixed.
+- Status: fixed
+- Date: 2026-12-21
+
 ## OMP spawn hook tested on a hand-written event shape; real spawns never matched the slot
 - Signature: per-slot (mid 30/20, high 25/15) thresholds never applied to real subagent spawns although the unit tests passed; every real spawn was judged at 20/10 ("other").
 - Cause: `slotOf` read the role from `event.patterns` as `@sub-work`, and the tests fed hand-written aliases. The installed omp resolves every configured `@role` into concrete model ids before it emits `before_subagent_spawn`; the declared role arrives bare in `event.modelRole` (`sub-work`).

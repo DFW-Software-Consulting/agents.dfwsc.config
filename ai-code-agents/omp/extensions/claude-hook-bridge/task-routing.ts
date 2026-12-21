@@ -92,5 +92,5 @@ export function taskRoutingProblem(routing: TaskRouting, agentName: string, cont
   if ((context && hasModelReason(context, candidates.models, agentName)) || (typeof text === "string"
     ? hasModelReason(text, candidates.models, agentName)
     : text.some((step) => hasModelReason(step, candidates.models, agentName)))) return undefined
-  return `for agent \`${agentName}\` needs a \`Model reason:\` line explaining why a small agent is insufficient. Put it on its own line, not at the end of another sentence (at least four words; no placeholders or fenced examples).`
+  return `for agent \`${agentName}\` needs a \`Model reason:\` line explaining why a small agent is insufficient. Add it on its own line, not at the end of another sentence, in that item's \`task\` or the shared \`context\`: \`Model reason: <why a small agent cannot do this>\` (replace the placeholder with a real reason of at least four words; no placeholders or fenced examples).`
 }

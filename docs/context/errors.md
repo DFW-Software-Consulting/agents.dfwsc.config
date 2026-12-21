@@ -2,6 +2,14 @@
 
 Newest first. Before proposing a fix, search here for the failure's signature; an entry whose Status is not fixed, or with a `Tried and failed` line, changes the theory before another attempt. Entry fields: Signature (optional, the stable searchable part of the message or symptom), Cause, Fix, Tried and failed (optional, what was attempted that did not work and why), Guard (optional, the test, check or hook that now prevents a repeat), Status (optional: open, fixed or worked around; none means fixed), Date.
 
+## OMP spawn hook tested on a hand-written event shape; real spawns never matched the slot
+- Signature: per-slot (mid 30/20, high 25/15) thresholds never applied to real subagent spawns although the unit tests passed; every real spawn was judged at 20/10 ("other").
+- Cause: `slotOf` read the role from `event.patterns` as `@sub-work`, and the tests fed hand-written aliases. The installed omp resolves every configured `@role` into concrete model ids before it emits `before_subagent_spawn`; the declared role arrives bare in `event.modelRole` (`sub-work`).
+- Fix: `slotOf(event)` reads `modelRole` first, the alias in `patterns` only as a fallback. The tests build events with `test/spawn-event.mjs`, which documents the real shape and where it was read (strings of `~/.local/bin/omp`: `BA()`, `Yje()`, `Nm()`, `Ea()`).
+- Lesson: pin an extension event's shape from the installed binary before writing fixtures for it, and keep one shared fixture builder that cites the evidence. A shape confirmed only from source is not a live spawn; none was run.
+- Status: fixed
+- Date: 2026-12-20
+
 ## OMP task routing could not import the host package at tool-call time
 - Signature: `Cannot find package '@oh-my-pi/pi-coding-agent' imported from` the task-routing adapter in the compiled CLI.
 - Cause: the compiled extension loader resolves host modules within the relative extension import graph, not from a separately lazy-loaded adapter.

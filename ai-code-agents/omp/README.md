@@ -253,11 +253,139 @@ How it behaves:
 - A model you pick by hand (`/model`, a role switch, omp's own fallback) is respected for the rest of the
   session: if it clashes with the threshold one line says so and the model is left alone.
 - Any error is silent; a prompt is never blocked. Off switch: `OMP_CODEX_USAGE_SWITCH=off`.
+- Thresholds are configurable from a top-level `codexUsageSwitch` section of the live `config.yml` (read-only
+  here, read once per session; absent means today's values). Keys, percent left 0-100: `fiveHourTrigger: 20`,
+  `fiveHourReturn: 25`, `sevenDayTrigger: 10`, `sevenDayReturn: 15`. Codex moves to Claude at or under a
+  trigger and back above both returns. A trigger given alone gets a return 5 above it. A pair that is not a
+  number, is outside 0-100 or has a return below its trigger falls back to the defaults for that window, with one
+  warning per session. omp rewrites `config.yml`; whether it keeps an unknown section on its own rewrite has not
+  been checked live, so re-check the section after changing settings in omp. The seed `config.yml` does not
+  carry the section.
+- Per-slot thresholds, so the slots switch one at a time instead of together. Codex usage is one account-wide
+  figure (the lowest shared row per window, rows for a single model tier ignored), so every slot sees the same
+  percent left and the stagger comes from each slot's own line. Percent left, 5-hour / 7-day trigger, return 5
+  above each: mid (`sub-work`) 30 / 20 switches first, high (`sub-deep`) 25 / 15, the orchestrator (the
+  session's own model) 20 / 10 last. A Codex subagent whose agent file does not start with `@sub-work` or
+  `@sub-deep` keeps 20 / 10. The slot is read from the spawn event's `modelRole`: omp resolves every configured
+  `@role` into concrete model ids before calling `before_subagent_spawn`, so `patterns` holds ids, and the role the
+  agent declared first (and that is set) arrives bare in `modelRole` (`sub-work`; also for a
+  `task.agentModelOverrides` or request model, taken from whichever source won). The alias in `patterns` is only a
+  fallback for a role that is not set. A per-call model has no role, so it runs at 20 / 10. The slot is never
+  inferred from the model id, so two roles on one model are decided separately. (Contract read from the installed
+  omp binary on 2026-12-20, not from a live spawn.) Each slot has its own latch and notices: one switching or recovering never moves another.
+  Config, per slot and per window, under `codexUsageSwitch`:
+
+  ```yaml
+  codexUsageSwitch:
+    slots:
+      mid: { fiveHourTrigger: 30, fiveHourReturn: 35, sevenDayTrigger: 20, sevenDayReturn: 25 }
+      high: { fiveHourTrigger: 25, sevenDayTrigger: 15 }
+      orchestrator: { enabled: false } # never pre-emptively switched; omp's own fallback still applies
+  ```
+
+  A key under `slots.<slot>` wins for that slot; otherwise a top-level key above is the base for every slot not
+  set explicitly (so a top-level `fiveHourTrigger` replaces the staggered default for that window); otherwise
+  the default above. An invalid top-level value falls back to each slot's own staggered default for that window
+  (not the plain 20 / 10), and the warning says so. `enabled: false` excludes a slot from the switch (omp's own fallback chain still applies if
+  a request fails). Invalid values fall back for that window with one warning per session that names the value used.
 
 It lives in the repo's `extensions/` folder, so the live `~/.omp/agent/extensions` link picks it up once this
 is merged and pulled in the primary checkout; no config line is needed. Checked live on 2026-12-20 with a temp copy whose 5h threshold was raised so current usage counted as low
 (`omp -p -e <copy>`): the parent moved to Claude before its first request and an `executor` worker ran on
 `anthropic/claude-sonnet-5-5` (session log). Switching back is only tested with fixtures.
+
+### Turning the ChatGPT guard off (`/codex-guard`)
+
+Two guards keep ChatGPT/Codex from being used to the end: ours (the early switch above, at each slot's limit) and
+omp's own usage reserve (`retry.usageAwareFallback` with `usageReservePct`, which leaves a Codex model once it is
+inside the reserve, before any request). `omp/extensions/codex-guard/` adds one command for both:
+
+- `/codex-guard off` turns the guard off for 5 hours from when it is typed, then it is on again by itself. Typing
+  `off` again restarts the 5 hours. `/codex-guard on` ends it early. `/codex-guard` shows the status: on or off
+  (with the time it comes back, local), the percent left when readable, and each slot's limit. Anything else
+  prints the usage line and changes nothing.
+- While off, nothing moves a Codex model to Claude early, for the parent or any subagent: guard A does nothing,
+  and omp's reserve is lifted **for `openai-codex` only** (the same way `free-model-reserve` wraps
+  `authStorage.health.model`, a `reserve` result is reported healthy). Claude, OpenCode Go and every other
+  provider keep their reserve. When a request then fails for being out of usage, or omp reports Codex depleted,
+  the existing fallback chains take over (Opus, Sonnet).
+- A parent the guard had already moved to Claude goes back to its Codex model at the next prompt, unless a fresh
+  report shows Codex really out (0% left). A model picked by hand is never changed.
+- The expiry is stored in `~/.local/state/omp-codex-guard/state.json` (`XDG_STATE_HOME`, or `OMP_CODEX_GUARD_STATE`
+  for a full path), shared by all sessions and surviving restarts; it is never in `config.yml`. No timers run:
+  every prompt, subagent spawn, startup screen and status read compares the clock to the stored time, so a
+  running session returns to the normal limits at its next prompt or spawn (one line "ChatGPT guard is back on",
+  once per session, for any parent model, a hand-picked one included, which is never changed) and the reserve comes back at the same moment. A missing, corrupt or non-numeric file, or an
+  expiry further ahead than the duration (the clock was changed), means the guard is on. Writes are atomic.
+- The duration is `codexUsageSwitch.guardOffHours` in `config.yml` (default 5, a number above 0 up to 336);
+  an invalid value uses 5 and adds to the usual single threshold warning.
+- `OMP_CODEX_USAGE_SWITCH=off` at launch still works as before: it removes the early switch (guard A) for that
+  session for good. It does not touch omp's reserve; `/codex-guard off` does both for a time. The status says
+  when the variable is set.
+- The startup screen shows `ChatGPT guard: off until 9:40 PM, using it until it runs out` first when off, and its
+  rows show what will really run (Codex, unless a report shows it out).
+- Limits (from the installed omp's source, not run live):
+  - Startup order: this applies only to a session launched with a model pattern (`--model` / `--models`). omp's
+    creation-time reserve preflight for those patterns runs before any extension can reach the auth storage (a
+    factory gets no registry or storage handle), and the wrap is installed at `session_start`, so such a launch can
+    start on Claude because of omp's reserve even with the guard off. A plain launch on the configured `default`
+    role is not affected: its checks run at prompt time, after the wrap is in place. A model you chose on purpose
+    looks the same as a fallback from here, so nothing is switched; when the guard is off and a fresh session is on
+    Claude while the default is Codex, one notice says so without naming a cause and points to `/model`. A resumed
+    session is not touched. `free-model-reserve` has the same ordering limit (not changed here).
+  - Subagents: the task executor hands its child session the parent's `modelRegistry` and `authStorage`, so the
+    parent's wrap should reach them; that is read from source and unproven live.
+  - When `health.model` is missing or renamed the wrap is not installed. Then `off`, the status and the startup
+    screen say omp's own 10% reserve is not lifted, instead of claiming Codex is used to the end.
+  - Guard off with usage unreadable or stale: a parent the guard had moved to Claude returns to Codex (only a fresh
+    report showing 0% keeps it there); omp's chain still handles a real depletion.
+  - omp ranks accounts with its own `inReserve` flag; with several ChatGPT accounts it still prefers one outside the
+    reserve. Only the `health.model` result is lifted.
+  - The duration is read from `config.yml` each time the state is read, so editing `guardOffHours` mid-session does
+    not make a valid expiry look too far ahead.
+- Not tested live: a real omp session with the command typed, and omp's reserve against a real Codex plan.
+
+## Session slots
+
+`omp/extensions/session-slots/` shows, at the start of a fresh interactive session, what each of four slots runs
+on now and its Claude backup, then asks one Yes/No confirm (Yes is the default). Example:
+
+```
+Orchestrator  openai-codex/gpt-6.3-astra  [backup anthropic/claude-opus-5-5:high]
+High          anthropic/claude-opus-5-5:high  [Claude already]
+Mid           openai-codex/gpt-5.6-luna  [backup anthropic/claude-haiku-5-5]  - usage unknown
+Low           opencode-go/subq-savant-1.4-free  [backup anthropic/claude-haiku-5-5]
+
+Keep these for this session?
+```
+
+- Slots: Orchestrator is the session's actual model (so `--model` and `--preset` count), High is `sub-deep`, Mid is
+  `sub-work`, Low is `sub-small`. A role that is not set shows "not set". The backup is the Claude model the switch
+  moves that slot to, chosen by the same function: for Mid, High and Low, the next Claude role on the slot's agent
+  line, else the first `anthropic/` entry of the model's `retry.fallbackChains`; for the Orchestrator, the fallback
+  chain. The slot's agent line is read at start from the agent files, read-only, merged the way omp merges them: project
+  agents (the nearest `.omp/agents` at or above the session's working directory) first, then the user folder
+  (`$PI_CODING_AGENT_DIR` or `~/.omp/agent`, then `agents/`); the first to define a name wins. A file is read as omp
+  reads it: YAML frontmatter that needs a `name` and a `description`, and a `model:` given as a plain, quoted,
+  inline-list (`[a, b]`), block-list or block-scalar (`>-`, `|`) value, with a trailing ` # comment` ignored (a `#` inside quotes or glued to a
+  word is kept); an unreadable value gives that agent no line. Files load in omp's order (`localeCompare` on the file name), the first agent of a name wins, and the names `main` and `sub` are not agents. Only regular files (symlinks followed) of at most 64 KB are read, at most 300 per folder, read from a listing that stops after 5000 directory entries (a folder with more counts as unreadable and gives no agent lines, because a partly read folder cannot give omp's first 300 by name), opened non-blocking and checked on the open descriptor, so a FIFO, a device or an oversized file in a cloned repo's `.omp/agents` is skipped (that agent has no line) and never stalls startup. Not covered: agents from installed packages or
+  marketplace plugins and omp's bundled agents, which need omp's own plugin resolution (none of the slot agents here
+  comes from them). Among agents whose first declared role is the slot's role
+  (`sub-work`, `sub-deep`, `sub-small`) the most common line, ties to the earliest agent name. If no agent declares
+  the role, or the files cannot be read, the role's own fallback chain is used, as the switch does. An agent that
+  declares a different line can be moved to a different target than the one shown.
+- A Codex slot at or under its own line (the same decision and per-slot thresholds as the Codex usage switch, same usage
+  cache, no extra requests) shows its Claude model as the current one, with the reason, so a partly switched state
+  reads correctly (for example Mid on Claude while High and Orchestrator are still on Codex). Unreadable or stale usage
+  shows "usage unknown" and the configured model.
+- It only displays. Yes and No both change nothing and write nothing (never `config.yml`); No adds a note naming
+  `/model` and `omp --preset <name>`. The `session_start` handler returns at once; the usage, config and role reads
+  (in parallel, errors swallowed) and the dialog run in the background, and nothing is shown if the session got a
+  message or a newer start in the meantime. omp 19.8.6 has
+  `ctx.ui.confirm(title, message)` (a Yes/No selector, Yes first); if a build lacks it the text goes out as a
+  notification.
+- No prompt in print/RPC (no UI), in subagents, or when the session already has messages (resume, reload). Errors
+  are swallowed. Off switch: `OMP_SESSION_SLOTS=off`.
 
 ## Free OpenCode Go models skip the usage reserve
 

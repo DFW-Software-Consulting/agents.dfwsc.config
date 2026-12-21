@@ -209,3 +209,56 @@ test("wiring: OMP_SESSION_SLOTS=off registers nothing", () => {
   makeExtension({ env: { OMP_SESSION_SLOTS: "off" } })({ on: (e, f) => (handlers[e] = f) })
   assert.deepEqual(Object.keys(handlers), [])
 })
+
+const settle = (ms = 30) => new Promise((r) => setTimeout(r, ms))
+
+test("wiring: session_start returns at once while usage reads are still pending, and the screen appears when they land", async () => {
+  const handlers = {}
+  const confirm = []
+  const gates = []
+  const pending = (value) => new Promise((resolve) => gates.push(() => resolve(value)))
+  const tracked = []
+  const ctx = { hasUI: true, model: { provider: "openai-codex", id: "gpt-6.3-astra" }, sessionManager: { getEntries: () => [] }, ui: { confirm: async (t, m) => (confirm.push(m), true), notify() {} } }
+  makeExtension({ env: {}, now: () => NOW, readReports: (_c, p) => pending(FINE.filter((r) => r.provider === p)), readChains: () => pending(CHAINS), readRoles: () => pending(ROLES), readThresholds: () => pending(undefined), track: (p) => tracked.push(p) })({ on: (e, f) => (handlers[e] = f) })
+  const done = await Promise.race([Promise.resolve(handlers.session_start({}, ctx)).then(() => "returned"), settle(200).then(() => "held")])
+  assert.equal(done, "returned")
+  assert.equal(confirm.length, 0)
+  for (const open of gates) open()
+  await Promise.all(tracked)
+  assert.equal(confirm.length, 1)
+})
+
+test("wiring: reads run in parallel, not one after another", async () => {
+  const handlers = {}
+  let inFlight = 0
+  let peak = 0
+  const slow = (value) => async () => {
+    inFlight++
+    peak = Math.max(peak, inFlight)
+    await settle(20)
+    inFlight--
+    return value
+  }
+  const tracked = []
+  const ctx = { hasUI: true, model: { provider: "openai-codex", id: "gpt-6.3-astra" }, sessionManager: { getEntries: () => [] }, ui: { confirm: async () => true, notify() {} } }
+  makeExtension({ env: {}, now: () => NOW, readReports: async (_c, p) => slow(FINE.filter((r) => r.provider === p))(), readChains: slow(CHAINS), readRoles: slow(ROLES), readThresholds: slow(undefined), track: (p) => tracked.push(p) })({ on: (e, f) => (handlers[e] = f) })
+  await handlers.session_start({}, ctx)
+  await Promise.all(tracked)
+  assert.ok(peak >= 4, `peak concurrency ${peak}`)
+})
+
+test("wiring: nothing is shown when the session has moved on before the reads land", async () => {
+  const entries = []
+  let release
+  const gate = new Promise((r) => (release = r))
+  const handlers = {}
+  const confirm = []
+  const tracked = []
+  const ctx = { hasUI: true, model: { provider: "openai-codex", id: "gpt-6.3-astra" }, sessionManager: { getEntries: () => entries }, ui: { confirm: async (t, m) => (confirm.push(m), true), notify() {} } }
+  makeExtension({ env: {}, now: () => NOW, readReports: async (_c, p) => (await gate, FINE.filter((r) => r.provider === p)), readChains: async () => CHAINS, readRoles: async () => ROLES, track: (p) => tracked.push(p) })({ on: (e, f) => (handlers[e] = f) })
+  await handlers.session_start({}, ctx)
+  entries.push({ type: "message" }) // the user has already typed
+  release()
+  await Promise.all(tracked)
+  assert.equal(confirm.length, 0)
+})

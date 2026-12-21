@@ -10,16 +10,19 @@ const ompRoot = join(dirname(fileURLToPath(import.meta.url)), "..")
 const { resolveSlotThresholds, slotOf } = await import(join(ompRoot, "extensions/codex-usage-switch/decide.ts"))
 const { makeExtension } = await import(join(ompRoot, "extensions/codex-usage-switch/index.ts"))
 const { buildRows } = await import(join(ompRoot, "extensions/session-slots/decide.ts"))
+const { spawnEvent } = await import(join(ompRoot, "test/spawn-event.mjs"))
 
 const NOW = Date.UTC(2026, 11, 20, 12, 0, 0)
 const MIN = 60 * 1000
 const SOL = "openai-codex/gpt-6.2-sol"
 const ASTRA = "openai-codex/gpt-6.3-astra"
-const CHAINS = { [SOL]: ["anthropic/claude-sonnet-5-5"], [ASTRA]: ["anthropic/claude-opus-5-5:high"] }
+const LUNA = "openai-codex/gpt-5.6-luna"
+const CHAINS = { [SOL]: ["anthropic/claude-sonnet-5-5"], [ASTRA]: ["anthropic/claude-opus-5-5:high"], [LUNA]: ["anthropic/claude-haiku-5-5"] }
 // sub-work and sub-deep share one model on purpose: the role, not the model id, picks the slot.
-const ROLES = { "sub-work": SOL, "sub-deep": SOL, "claude-work": "anthropic/claude-sonnet-5-5", "claude-deep": "anthropic/claude-opus-5-5:high", default: ASTRA }
-const WORK = ["@sub-work", "@claude-work"]
-const DEEP = ["@sub-deep", "@claude-deep"]
+const ROLES = { "sub-work": SOL, "sub-deep": SOL, "claude-work": "anthropic/claude-sonnet-5-5", "claude-deep": "anthropic/claude-opus-5-5:high", "sub-small": LUNA, "claude-small": "anthropic/claude-haiku-5-5", default: ASTRA }
+const WORK = "@sub-work, @claude-work" // what an agent file declares; spawn() turns it into the real event
+const DEEP = "@sub-deep, @claude-deep"
+const SMALL = "@sub-small, @claude-small"
 
 const limit = (windowId, left) => ({
   id: `x:${windowId}`,
@@ -46,18 +49,37 @@ function harness({ config, left5 = 80, left7 = 80, model = ASTRA } = {}) {
   const ctx = { model: { provider, id }, hasUI: true, ui: { notify: (m) => notify.push(m) }, isIdle: () => true, modelRegistry: { find: (p, i) => ({ provider: p, id: i }) } }
   return { handlers, notify, set, usage, ctx }
 }
-const spawn = async (h, patterns) => (await h.handlers.before_subagent_spawn({ patterns }, h.ctx))?.model?.[0]
+// A string is an agent's declared model line, sent in the real event shape; an object is a raw event.
+const spawn = async (h, declared) => (await h.handlers.before_subagent_spawn(typeof declared === "string" ? spawnEvent({ declared, roles: ROLES }) : declared, h.ctx))?.model?.[0]
 const SONNET = "anthropic/claude-sonnet-5-5"
 const OPUS = "anthropic/claude-opus-5-5:high"
 
-test("slotOf reads the declared role of the first pattern, not the model", () => {
-  assert.equal(slotOf(["@sub-work", "@claude-work"]), "mid")
-  assert.equal(slotOf(["pi/sub-work:high"]), "mid")
-  assert.equal(slotOf(["@sub-work, @claude-work"]), "mid")
-  assert.equal(slotOf(["@sub-deep"]), "high")
-  assert.equal(slotOf([SOL]), "other")
-  assert.equal(slotOf(["@claude-work"]), "other")
-  assert.equal(slotOf([]), "other")
+test("slotOf reads the event's modelRole, never the resolved model", () => {
+  const ev = (declared, roles = ROLES) => spawnEvent({ declared, roles })
+  assert.equal(slotOf(ev("@sub-work, @claude-work")), "mid")
+  assert.equal(slotOf(ev("pi/sub-work:high")), "mid")
+  assert.equal(slotOf(ev("@sub-deep")), "high")
+  assert.equal(slotOf(ev("@sub-deep, @claude-deep")), "high")
+  assert.equal(slotOf(ev("@claude-work")), "other")
+  assert.equal(slotOf(ev("@sub-small, @claude-small")), "other")
+  assert.equal(slotOf(spawnEvent({ perCall: SOL })), "other") // a per-call model has no role
+  // sub-work and sub-deep resolve to the same model here; only modelRole tells them apart
+  assert.deepEqual(ev(WORK).patterns[0], ev(DEEP).patterns[0])
+  assert.notEqual(slotOf(ev(WORK)), slotOf(ev(DEEP)))
+  assert.equal(slotOf({ modelRole: "sub-work", patterns: [SOL] }), "mid")
+  assert.equal(slotOf({ patterns: [SOL] }), "other")
+  assert.equal(slotOf(undefined), "other")
+  assert.equal(slotOf({}), "other")
+})
+
+test("slotOf falls back to the alias in patterns when there is no modelRole (role not set, so the alias survives)", () => {
+  assert.equal(slotOf({ patterns: ["@sub-work", "@claude-work"] }), "mid")
+  assert.equal(slotOf({ patterns: ["pi/sub-work:high"] }), "mid")
+  assert.equal(slotOf({ modelRole: undefined, patterns: ["@sub-deep"] }), "high")
+  assert.equal(slotOf({ patterns: ["@claude-work"] }), "other")
+  assert.equal(slotOf({ patterns: [] }), "other")
+  // modelRole wins over a conflicting alias
+  assert.equal(slotOf({ modelRole: "claude-work", patterns: ["@sub-work"] }), "other")
 })
 
 test("defaults: mid 30/20, high 25/15, orchestrator 20/10, return 5 above, other 20/10", () => {
@@ -100,8 +122,8 @@ test("the 7-day window is staggered too: 18% mid only, 12% mid and high", async 
 
 test("same model on two roles gets different decisions", async () => {
   const h = harness({ left5: 28 })
-  assert.equal(await spawn(h, ["@sub-work"].concat(["@claude-work"])), SONNET)
-  assert.equal(await spawn(h, ["@sub-deep", "@claude-deep"]), undefined)
+  assert.equal(await spawn(h, "@sub-work, @claude-work"), SONNET)
+  assert.equal(await spawn(h, "@sub-deep, @claude-deep"), undefined)
 })
 
 test("recovery is independent: mid returns above 35 while high stays switched until above 30", async () => {
@@ -139,10 +161,64 @@ test("enabled:false: that slot is never switched ahead of time; the others still
 
 test("a Codex subagent with no known slot role keeps 20/10", async () => {
   const h = harness({ left5: 25 })
-  assert.equal(await spawn(h, [SOL, "anthropic/claude-sonnet-5-5"]), undefined)
-  assert.equal(await spawn(h, ["@claude-work"]), undefined)
+  const bare = { type: "before_subagent_spawn", patterns: [SOL, "anthropic/claude-sonnet-5-5"] } // no modelRole
+  assert.equal(await spawn(h, bare), undefined)
+  assert.equal(await spawn(h, "@claude-work"), undefined)
+  assert.equal(await spawn(h, SMALL), undefined) // modelRole sub-small is not a slot role
   h.usage.left5 = 20
-  assert.equal(await spawn(h, [SOL, "anthropic/claude-sonnet-5-5"]), SONNET)
+  assert.equal(await spawn(h, bare), SONNET)
+  assert.equal(await spawn(h, SMALL), "anthropic/claude-haiku-5-5")
+})
+
+test("real event: a sub-work spawn at 28% switches; sub-deep does not at 28% but does at 23%", async () => {
+  const h = harness({ left5: 28 })
+  assert.equal(await spawn(h, WORK), SONNET)
+  assert.equal(await spawn(h, DEEP), undefined)
+  const g = harness({ left5: 23 })
+  assert.equal(await spawn(g, DEEP), OPUS)
+})
+
+test("real event: an unknown role stays at 20/10 (no switch at 28% or 21%, switch at 20%)", async () => {
+  const h = harness({ left5: 28 })
+  const other = spawnEvent({ declared: SMALL, roles: ROLES })
+  assert.equal(await spawn(h, other), undefined)
+  h.usage.left5 = 21
+  assert.equal(await spawn(h, other), undefined)
+  h.usage.left5 = 20
+  assert.equal(await spawn(h, other), "anthropic/claude-haiku-5-5")
+})
+
+test("real event: override and per-request model sources; a per-call model has no role", async () => {
+  // task.agentModelOverrides and a request model are just other sources of the declared string: modelRole is taken
+  // from the one that won, so an override of "@sub-deep, @claude-deep" is judged on the high line (25), not mid (30).
+  const h = harness({ left5: 28 })
+  assert.equal(await spawn(h, spawnEvent({ declared: DEEP, roles: ROLES, agent: "reviewer" })), undefined)
+  assert.equal(await spawn(h, spawnEvent({ declared: WORK, roles: ROLES, agent: "reviewer" })), SONNET)
+  // A concrete per-call model carries no role: it is judged at 20/10 whatever model it names.
+  assert.equal(await spawn(h, spawnEvent({ perCall: SOL })), undefined)
+  const g = harness({ left5: 20 })
+  assert.equal(await spawn(g, spawnEvent({ perCall: SOL })), SONNET) // SOL's retry.fallbackChains target
+  // sub-work is not set: its alias survives in patterns, and modelRole is the first role that is set (claude-work).
+  const unset = harness({ left5: 28 })
+  const ev = spawnEvent({ declared: WORK, roles: { "claude-work": SONNET } })
+  assert.equal(ev.modelRole, "claude-work")
+  assert.equal(await spawn(unset, ev), undefined) // slot "other" (20/10): not switched at 28%
+})
+
+test("the screen and the switch agree for every slot at 28 / 23 / 19 / 50", async () => {
+  const { slots } = resolveSlotThresholds(undefined)
+  const bare = (m) => m.replace(/:(off|minimal|low|medium|high|xhigh|max|auto)$/, "")
+  for (const left5 of [28, 23, 19, 50]) {
+    const h = harness({ left5 })
+    const rows = buildRows({ model: ASTRA, roles: ROLES, chains: CHAINS, reports: [report("openai-codex", left5, 80), report("anthropic", 90, 90)], now: NOW, slotThresholds: slots })
+    const cur = Object.fromEntries(rows.map((r) => [r.slot, bare(r.current)]))
+    await h.handlers.session_start({}, h.ctx)
+    assert.equal(cur.Orchestrator, h.set[0] ?? ASTRA, `orchestrator at ${left5}`)
+    for (const [slot, declared, configured] of [["Mid", WORK, SOL], ["High", DEEP, SOL], ["Low", SMALL, LUNA]]) {
+      const moved = await spawn(h, declared)
+      assert.equal(cur[slot], bare(moved ?? configured), `${slot} at ${left5}`)
+    }
+  }
 })
 
 test("config: a slot's own keys apply to it only; top-level keys are the base for slots not set", async () => {
@@ -189,4 +265,25 @@ test("session-slots screen shows a partly switched state by each slot's own thre
   assert.equal(cur.Mid, "anthropic/claude-haiku-5-5")
   assert.equal(cur.High, SOL)
   assert.equal(cur.Orchestrator, ASTRA)
+})
+
+test("an invalid top-level value falls back to each slot's staggered default, and the warning says so", () => {
+  const { slots, warning } = resolveSlotThresholds({ fiveHourTrigger: 150 })
+  assert.equal(slots.mid.fiveHourMinLeft, 30)
+  assert.equal(slots.high.fiveHourMinLeft, 25)
+  assert.equal(slots.orchestrator.fiveHourMinLeft, 20)
+  assert.equal(slots.other.fiveHourMinLeft, 20)
+  assert.equal(slots.mid.sevenDayMinLeft, 20) // the other window is untouched
+  assert.match(warning, /5-hour/)
+  assert.doesNotMatch(warning, /20% 5h, 10% 7d/)
+  assert.match(warning, /each slot's own default/)
+  // a valid top-level window still applies to every slot
+  assert.equal(resolveSlotThresholds({ fiveHourTrigger: 40, sevenDayTrigger: 150 }).slots.mid.fiveHourMinLeft, 40)
+  // a non-mapping section also leaves the staggered defaults and does not claim 20/10
+  const bad = resolveSlotThresholds("nope")
+  assert.equal(bad.slots.mid.fiveHourMinLeft, 30)
+  assert.doesNotMatch(bad.warning, /20% 5h, 10% 7d/)
+  // an invalid slot value names the value actually used
+  const own = resolveSlotThresholds({ slots: { mid: { fiveHourTrigger: "x" } } })
+  assert.match(own.warning, /using 5-hour trigger 30%/)
 })

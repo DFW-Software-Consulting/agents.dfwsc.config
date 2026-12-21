@@ -77,35 +77,59 @@ export const SLOT_DEFAULTS: Readonly<Record<Slot, { five: number; seven: number 
 })
 const ROLE_SLOT: Record<string, Slot> = { "sub-work": "mid", "sub-deep": "high" }
 
-// The slot a subagent spawn belongs to, from the role its agent file declares first (`@sub-work`,
-// `pi/sub-deep:high`), never from the resolved model: two roles can share one model.
-export function slotOf(patterns: readonly string[] | undefined): Slot {
-  const first = (Array.isArray(patterns) ? patterns : []).find((p) => typeof p === "string" && p.trim())
+const bareRole = (v: string): string | undefined => {
+  const head = v.split(",")[0].trim().split(":", 1)[0]
+  return head.startsWith("@") ? head.slice(1) : head.startsWith("pi/") ? head.slice(3) : head || undefined
+}
+
+// The slot a subagent spawn belongs to. omp's before_subagent_spawn event carries the declared role, bare, in
+// `modelRole` ("sub-work"; the first role of the winning model source that is set), while `patterns` already
+// holds the resolved model ids, so the role is read from `modelRole` first. `patterns` is only a fallback for
+// the one case where an alias survives in it (the role is not set). The slot is never inferred from the model id:
+// two roles can share one model, and a per-call model has no role (modelRole undefined, patterns a concrete id).
+export function slotOf(event: { modelRole?: unknown; patterns?: unknown } | undefined): Slot {
+  const declared = typeof event?.modelRole === "string" ? bareRole(event.modelRole) : undefined
+  if (declared !== undefined) return ROLE_SLOT[declared] ?? "other"
+  const first = (Array.isArray(event?.patterns) ? (event!.patterns as unknown[]) : []).find((p): p is string => typeof p === "string" && !!p.trim())
   const head = first?.split(",")[0].trim().split(":", 1)[0] ?? ""
   const role = head.startsWith("@") ? head.slice(1) : head.startsWith("pi/") ? head.slice(3) : undefined
   return (role !== undefined && ROLE_SLOT[role]) || "other"
 }
 
+// The model line a normal agent of each slot declares (agents/*.md): its Codex role, then its Claude role. The
+// session-slots screen uses these so it shows the Claude target the switch really picks for that slot. An agent
+// that declares something else gets its own target; the screen shows the slot's normal one.
+export const SLOT_AGENT_MODELS: Readonly<Partial<Record<Slot, readonly string[]>>> = Object.freeze({
+  mid: ["@sub-work", "@claude-work"],
+  high: ["@sub-deep", "@claude-deep"],
+  other: ["@sub-small", "@claude-small"],
+})
+
 // Thresholds per slot from the `codexUsageSwitch` section. Per window, a slot's own `slots.<slot>` keys win,
 // then the top-level keys (the base), then the staggered default. `slots.<slot>.enabled: false` turns the
 // pre-emptive switch off for that slot. Anything invalid falls back for that window and adds to one warning.
 export function resolveSlotThresholds(raw: unknown): { slots: Record<Slot, Thresholds>; warning?: string } {
-  const base = resolveThresholds(raw)
   const top: Obj = isObj(raw) ? raw : {}
-  const warnings: string[] = base.warning ? [base.warning] : []
+  const warnings: string[] = []
+  if (raw !== undefined && raw !== null && !isObj(raw)) warnings.push(`${TAG} codexUsageSwitch in config.yml is not a mapping; using each slot's own default (mid 30%/20%, high 25%/15%, orchestrator and others 20%/10%).`)
   const slotsRaw = isObj(raw) ? raw.slots : undefined
   if (slotsRaw !== undefined && !isObj(slotsRaw)) warnings.push(`${TAG} codexUsageSwitch.slots in config.yml is not a mapping; using the slot defaults.`)
+  const topBad: string[] = []
   const out = {} as Record<Slot, Thresholds>
   for (const slot of Object.keys(SLOT_DEFAULTS) as Slot[]) {
     const d = SLOT_DEFAULTS[slot]
     const own: Obj = isObj(slotsRaw) && slotsRaw[slot] !== undefined ? (isObj(slotsRaw[slot]) ? slotsRaw[slot] : (warnings.push(`${TAG} codexUsageSwitch.slots.${slot} in config.yml is not a mapping; using its defaults.`), {})) : {}
-    const hasTop = (a: string, b: string) => top[a] !== undefined || top[b] !== undefined
-    const five0 = hasTop("fiveHourTrigger", "fiveHourReturn") ? { min: base.thresholds.fiveHourMinLeft, margin: base.thresholds.fiveHourMargin } : { min: d.five, margin: 5 }
-    const seven0 = hasTop("sevenDayTrigger", "sevenDayReturn") ? { min: base.thresholds.sevenDayMinLeft, margin: base.thresholds.sevenDayMargin } : { min: d.seven, margin: 5 }
+    // The base for this slot: a valid top-level pair, else the slot's own staggered default. An invalid top-level
+    // pair never drops the slot to the plain 20/10.
+    const five0 = resolvePair(top, "5-hour", "fiveHourTrigger", "fiveHourReturn", d.five, 5, topBad)
+    const seven0 = resolvePair(top, "7-day", "sevenDayTrigger", "sevenDayReturn", d.seven, 5, topBad)
     const bad: string[] = []
     const five = resolvePair(own, "5-hour", "fiveHourTrigger", "fiveHourReturn", five0.min, five0.margin, bad)
     const seven = resolvePair(own, "7-day", "sevenDayTrigger", "sevenDayReturn", seven0.min, seven0.margin, bad)
-    if (bad.length) warnings.push(`${TAG} invalid ${bad.join(" and ")} threshold for slot ${slot} in config.yml (codexUsageSwitch.slots: numbers 0-100, return not below trigger); using the defaults for ${bad.length === 2 ? "both" : "it"}.`)
+    if (bad.length) {
+      const used = [bad.includes("5-hour") ? `5-hour trigger ${five.min}% (back above ${round(five.min + five.margin)}%)` : "", bad.includes("7-day") ? `7-day trigger ${seven.min}% (back above ${round(seven.min + seven.margin)}%)` : ""].filter(Boolean).join(" and ")
+      warnings.push(`${TAG} invalid ${bad.join(" and ")} threshold for slot ${slot} in config.yml (codexUsageSwitch.slots: numbers 0-100, return not below trigger); using ${used}.`)
+    }
     let enabled = true
     if (own.enabled !== undefined) {
       if (typeof own.enabled === "boolean") enabled = own.enabled
@@ -113,6 +137,7 @@ export function resolveSlotThresholds(raw: unknown): { slots: Record<Slot, Thres
     }
     out[slot] = { ...DEFAULT_THRESHOLDS, fiveHourMinLeft: five.min, fiveHourMargin: five.margin, sevenDayMinLeft: seven.min, sevenDayMargin: seven.margin, enabled }
   }
+  if (topBad.length) warnings.unshift(`${TAG} invalid ${[...new Set(topBad)].join(" and ")} threshold at the top level of codexUsageSwitch in config.yml (numbers 0-100, return not below trigger); using each slot's own default for it (mid 30%/20%, high 25%/15%, orchestrator and others 20%/10%).`)
   return { slots: out, warning: warnings.length ? warnings.join(" ") : undefined }
 }
 
@@ -318,6 +343,18 @@ export function expandPatterns(patterns: readonly string[], roles: Record<string
   return out
 }
 
+// The Claude target a Codex subagent moves to: the agent's own next Claude entry wins (the agent author's stated
+// choice), the first Claude entry of the model's retry.fallbackChains is the backup. `list` is the agent's
+// expanded model list, Codex model first. The spawn hook and the session-slots screen both choose through this.
+export function pickTarget(list: readonly string[], chains: unknown): { target?: Target; source?: "agent role" | "fallback chain" } {
+  const first = list[0] ? parseSelector(list[0]) : undefined
+  if (!first) return {}
+  const own = list.slice(1).map(parseSelector).find((t): t is Target => !!t && TARGET_PROVIDERS.includes(t.provider))
+  if (own) return { target: own, source: "agent role" }
+  const target = chainTarget(chains, `${first.provider}/${first.id}`)
+  return target ? { target, source: "fallback chain" } : {}
+}
+
 // For a subagent about to start: when its first model (roles resolved through the active modelRoles) is a
 // Codex model and Codex is low, the Claude target to use instead, or undefined to keep it. The agent's own
 // next Claude entry wins (the agent author's stated choice); the model's fallback chain is the backup.
@@ -330,10 +367,8 @@ export function subagentChoice(state: State, input: { patterns: readonly string[
   if (th.enabled === false) return { state }
   const ev = evaluate(state, input.reports, input.now, th)
   if (!ev.state.latched || ev.claude.state !== "ok") return { state: ev.state }
-  const own = list.slice(1).map(parseSelector).find((t) => t && TARGET_PROVIDERS.includes(t.provider))
-  const target = own ?? chainTarget(input.chains, key)
-  if (!target) return { state: ev.state }
-  const source = own ? "agent role" : "fallback chain"
+  const { target, source } = pickTarget(list, input.chains)
+  if (!target || !source) return { state: ev.state }
   if (said(ev.state, "subagent")) return { state: ev.state, target, source }
   return {
     state: withSaid(ev.state, "subagent"),

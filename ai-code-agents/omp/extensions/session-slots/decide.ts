@@ -1,8 +1,8 @@
 // Pure logic for the session-slots extension: what each of the four slots runs on right now and its Claude
 // backup, as plain rows and one block of screen text. Nothing here reads files, the network or omp state; the
 // wiring in index.ts passes the roles, fallback chains, usage reports and clock in. The Codex-reserve decision
-// and the Claude-target lookup are codex-usage-switch's own (evaluate, chainTarget), not a second copy.
-import { CODEX_PROVIDER, DEFAULT_THRESHOLDS, chainTarget, evaluate, newState, parseSelector, type Slot, type Thresholds } from "../codex-usage-switch/decide.ts"
+// and the Claude-target choice are codex-usage-switch's own (evaluate, pickTarget, SLOT_AGENT_MODELS), not a second copy.
+import { CODEX_PROVIDER, DEFAULT_THRESHOLDS, SLOT_AGENT_MODELS, chainTarget, evaluate, expandPatterns, newState, parseSelector, pickTarget, type Slot, type Thresholds } from "../codex-usage-switch/decide.ts"
 
 type Obj = Record<string, any>
 export type Row = {
@@ -10,7 +10,7 @@ export type Row = {
   role: string
   configured?: string // what the slot is set to (the session's actual model for the orchestrator)
   current?: string // what it runs on now; undefined when the slot is not set
-  backup?: string // first anthropic/ entry in the model's retry.fallbackChains
+  backup?: string // the Claude model the switch moves this slot to: a normal agent's own next Claude role, else the first anthropic/ entry in the model's retry.fallbackChains
   note?: string
 }
 
@@ -34,8 +34,11 @@ export function buildRows(input: { model?: string; roles?: Record<string, unknow
     if (!first) return { slot, role }
     const sel = parseSelector(first)
     if (!sel) return { slot, role, configured: first, current: first }
-    const key = `${sel.provider}/${sel.id}`
-    const target = chainTarget(input.chains, key)
+    // The same choice the spawn hook makes (pickTarget over the agent's expanded model list). An agent of that
+    // slot that declares other roles may get a different target; this shows the slot's normal agent.
+    const declared = SLOT_AGENT_MODELS[slotKey]
+    const expanded = declared ? expandPatterns(declared, roles) : []
+    const target = sel.provider === CODEX_PROVIDER ? pickTarget(expanded.length ? expanded : [first], input.chains).target : chainTarget(input.chains, `${sel.provider}/${sel.id}`)
     const row: Row = { slot, role, configured: first, current: first, backup: target?.selector }
     if (sel.provider !== CODEX_PROVIDER) return row
     if (th.enabled === false) return { ...row, note: "pre-emptive switch is off for this slot" }

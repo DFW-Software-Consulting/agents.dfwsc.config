@@ -163,7 +163,7 @@ export function makeExtension(deps: Deps = {}) {
         if (!first || !first.startsWith(`${CODEX_PROVIDER}/`)) return undefined
         const reports = [...(await readReports(ctx, CODEX_PROVIDER)), ...(await readReports(ctx, "anthropic"))]
         const chains = await readChains(ctx)
-        const slot = slotOf(patterns)
+        const slot = slotOf(event) // the declared role (event.modelRole); patterns are already resolved ids
         const out = subagentChoice(subStates[slot] ?? newState(), { patterns, roles: roles ?? (await readRoles(ctx)), reports, chains, now: now(), thresholds: await thresholds(ctx, slot) })
         subStates[slot] = out.state
         if (out.line) tell(ctx, out.line)

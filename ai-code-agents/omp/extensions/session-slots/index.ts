@@ -5,7 +5,8 @@
 // says how to change models (/model, omp --preset). This extension never writes config.yml or sets a model.
 //
 // - No prompt in print/RPC (no UI), in subagents, or on a resumed or reloaded session; any error is swallowed
-//   and startup is never held up (the dialog is not awaited). Unreadable quota shows "usage unknown".
+//   and startup is never held up (the handler returns at once; the usage reads, run in parallel, and the dialog
+//   follow in the background, and nothing is shown if the session has moved on). Unreadable quota shows "usage unknown".
 // - If omp has no ui.confirm, the same text goes out as a notification.
 // Off switch: OMP_SESSION_SLOTS=off in the environment.
 import { resolveSlotThresholds } from "../codex-usage-switch/decide.ts"
@@ -51,14 +52,21 @@ export function makeExtension(deps: Deps = {}) {
     const readRoles = deps.readRoles ?? defaultRoles
     const readThresholds = deps.readThresholds ?? defaultThresholds
 
-    pi.on("session_start", async (_event, ctx) => {
+    let generation = 0 // bumped on every session_start, so a late result for an earlier session is dropped
+
+    // Everything slow happens here, off the handler: the reads run in parallel, errors are swallowed, and nothing
+    // is shown if the session has already moved on (a newer start, or a message already in the session).
+    const show = async (ctx: any, mine: number) => {
       try {
-        if (skipReason({ hasUI: !!ctx?.hasUI, isSub: ctx?.agent?.kind === "sub", hasHistory: hasHistory(ctx), env })) return
-        const roles = await safe(() => readRoles(ctx))
-        const chains = await safe(() => readChains(ctx))
-        const codex = await safe(() => readReports(ctx, "openai-codex"))
-        const claude = await safe(() => readReports(ctx, "anthropic"))
-        const slotThresholds = resolveSlotThresholds(await safe(() => readThresholds(ctx))).slots
+        const [roles, chains, codex, claude, rawThresholds] = await Promise.all([
+          safe(() => readRoles(ctx)),
+          safe(() => readChains(ctx)),
+          safe(() => readReports(ctx, "openai-codex")),
+          safe(() => readReports(ctx, "anthropic")),
+          safe(() => readThresholds(ctx)),
+        ])
+        if (mine !== generation || hasHistory(ctx)) return
+        const slotThresholds = resolveSlotThresholds(rawThresholds).slots
         const model = ctx?.model?.provider && ctx?.model?.id ? `${ctx.model.provider}/${ctx.model.id}` : undefined
         const reports = codex && claude ? [...codex, ...claude] : []
         const text = formatScreen(buildRows({ model, roles, chains, reports, now: now(), slotThresholds }))
@@ -67,15 +75,20 @@ export function makeExtension(deps: Deps = {}) {
           ui?.notify?.(`Session slots\n${text.replace(/\n\nKeep these.*$/, "")}`, "info")
           return
         }
-        // Not awaited: the dialog must not hold up session startup.
-        const pending = Promise.resolve(ui.confirm("Session slots", text))
-          .then((accepted) => {
-            if (accepted === false) ui.notify?.("Nothing changed. To use other models, run /model in this session, or restart with omp --preset <name>.", "info")
-          })
-          .catch(() => {})
-        deps.track?.(pending)
+        const accepted = await ui.confirm("Session slots", text)
+        if (accepted === false) ui.notify?.("Nothing changed. To use other models, run /model in this session, or restart with omp --preset <name>.", "info")
       } catch {
         // silent by design: startup is never blocked
+      }
+    }
+
+    pi.on("session_start", (_event, ctx) => {
+      try {
+        const mine = ++generation
+        if (skipReason({ hasUI: !!ctx?.hasUI, isSub: ctx?.agent?.kind === "sub", hasHistory: hasHistory(ctx), env })) return
+        deps.track?.(show(ctx, mine)) // not awaited: the handler returns at once
+      } catch {
+        // silent by design
       }
     })
   }

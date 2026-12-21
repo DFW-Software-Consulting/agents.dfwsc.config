@@ -260,9 +260,13 @@ How it behaves:
   percent left and the stagger comes from each slot's own line. Percent left, 5-hour / 7-day trigger, return 5
   above each: mid (`sub-work`) 30 / 20 switches first, high (`sub-deep`) 25 / 15, the orchestrator (the
   session's own model) 20 / 10 last. A Codex subagent whose agent file does not start with `@sub-work` or
-  `@sub-deep` keeps 20 / 10. The slot is read from the role the agent file declares first (the spawn event's
-  `patterns`, e.g. `@sub-work, @claude-work`), not from the model, so two roles on one model are decided
-  separately. Each slot has its own latch and notices: one switching or recovering never moves another.
+  `@sub-deep` keeps 20 / 10. The slot is read from the spawn event's `modelRole`: omp resolves every configured
+  `@role` into concrete model ids before calling `before_subagent_spawn`, so `patterns` holds ids, and the role the
+  agent declared first (and that is set) arrives bare in `modelRole` (`sub-work`; also for a
+  `task.agentModelOverrides` or request model, taken from whichever source won). The alias in `patterns` is only a
+  fallback for a role that is not set. A per-call model has no role, so it runs at 20 / 10. The slot is never
+  inferred from the model id, so two roles on one model are decided separately. (Contract read from the installed
+  omp binary on 2026-12-20, not from a live spawn.) Each slot has its own latch and notices: one switching or recovering never moves another.
   Config, per slot and per window, under `codexUsageSwitch`:
 
   ```yaml
@@ -275,8 +279,9 @@ How it behaves:
 
   A key under `slots.<slot>` wins for that slot; otherwise a top-level key above is the base for every slot not
   set explicitly (so a top-level `fiveHourTrigger` replaces the staggered default for that window); otherwise
-  the default above. `enabled: false` excludes a slot from the switch (omp's own fallback chain still applies if
-  a request fails). Invalid values fall back for that window with one warning per session.
+  the default above. An invalid top-level value falls back to each slot's own staggered default for that window
+  (not the plain 20 / 10), and the warning says so. `enabled: false` excludes a slot from the switch (omp's own fallback chain still applies if
+  a request fails). Invalid values fall back for that window with one warning per session that names the value used.
 
 It lives in the repo's `extensions/` folder, so the live `~/.omp/agent/extensions` link picks it up once this
 is merged and pulled in the primary checkout; no config line is needed. Checked live on 2026-12-20 with a temp copy whose 5h threshold was raised so current usage counted as low
@@ -298,14 +303,19 @@ Keep these for this session?
 ```
 
 - Slots: Orchestrator is the session's actual model (so `--model` and `--preset` count), High is `sub-deep`, Mid is
-  `sub-work`, Low is `sub-small`. A role that is not set shows "not set". The backup is the first `anthropic/` entry
-  of that model's `retry.fallbackChains`.
+  `sub-work`, Low is `sub-small`. A role that is not set shows "not set". The backup is the Claude model the switch
+  moves that slot to, chosen by the same function: for Mid, High and Low, the next Claude role of a normal agent of
+  the slot (`@claude-work`, `@claude-deep`, `@claude-small`), else the first `anthropic/` entry of the model's
+  `retry.fallbackChains`; for the Orchestrator, the fallback chain. An agent that declares different roles can be
+  moved to a different target than the one shown.
 - A Codex slot at or under its own line (the same decision and per-slot thresholds as the Codex usage switch, same usage
   cache, no extra requests) shows its Claude model as the current one, with the reason, so a partly switched state
   reads correctly (for example Mid on Claude while High and Orchestrator are still on Codex). Unreadable or stale usage
   shows "usage unknown" and the configured model.
 - It only displays. Yes and No both change nothing and write nothing (never `config.yml`); No adds a note naming
-  `/model` and `omp --preset <name>`. The dialog is not awaited, so startup is not held up. omp 19.8.6 has
+  `/model` and `omp --preset <name>`. The `session_start` handler returns at once; the usage, config and role reads
+  (in parallel, errors swallowed) and the dialog run in the background, and nothing is shown if the session got a
+  message or a newer start in the meantime. omp 19.8.6 has
   `ctx.ui.confirm(title, message)` (a Yes/No selector, Yes first); if a build lacks it the text goes out as a
   notification.
 - No prompt in print/RPC (no UI), in subagents, or when the session already has messages (resume, reload). Errors

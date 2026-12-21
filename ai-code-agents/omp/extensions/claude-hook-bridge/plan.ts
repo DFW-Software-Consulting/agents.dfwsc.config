@@ -347,9 +347,11 @@ function planTask(a: PlanArgs): { block: string } | { payloads: Record<string, u
   const input = a.input as Record<string, unknown>
   const batch = input.tasks !== undefined
   if (batch && (input.task !== undefined || input.steps !== undefined)) return { block: "mixes flat `task` or `steps` with `tasks`; put the brief in each item" }
-  if (batch && !isText(input.context)) return { block: "needs non-empty shared `context` in a batch" }
-  if (batch && input.model != null && (typeof input.model !== "string" || input.model.trim())) return { block: "uses a top-level `model` in a batch; select an explicit agent per item instead" }
-  if (input.context !== undefined && typeof input.context !== "string") return { block: "has a `context` that is not a string" }
+  // Every problem of the call is collected, so one refusal names them all; the same calls are refused as before.
+  const problems: string[] = []
+  if (batch && !isText(input.context)) problems.push("needs non-empty shared `context` in a batch")
+  if (batch && input.model != null && (typeof input.model !== "string" || input.model.trim())) problems.push("uses a top-level `model` in a batch; select an explicit agent per item instead")
+  if (input.context !== undefined && typeof input.context !== "string") problems.push("has a `context` that is not a string")
   const context = typeof input.context === "string" ? input.context.trim() : undefined
   if (!a.taskRouting) return { block: "could not read the effective OMP task routing settings and agent definitions" }
   const units = batch ? input.tasks as Record<string, unknown>[] : [input]
@@ -358,18 +360,27 @@ function planTask(a: PlanArgs): { block: string } | { payloads: Record<string, u
     const prefix = batch ? `item ${index + 1} ` : ""
     const agent = (item.agent as string).trim()
     if (item.model != null && (typeof item.model !== "string" || item.model.trim())) {
-      return { block: `${prefix}supplies a per-call \`model\`; this guard checks agent-configured routing only. Omit \`model\`.` }
+      problems.push(`${prefix}supplies a per-call \`model\`; this guard checks agent-configured routing only. Omit \`model\`.`)
+      continue
     }
     let brief: string | string[]
     if (item.steps === undefined && isText(item.task)) brief = item.task
     else if (item.task === undefined && Array.isArray(item.steps) && item.steps.length && item.steps.every(isText)) brief = item.steps
-    else return { block: `${prefix}needs non-empty \`task\` text or non-empty \`steps\`, not both` }
+    else {
+      problems.push(`${prefix}needs exactly one of non-empty \`task\` text or a non-empty \`steps\` list, not both and not neither.`)
+      continue
+    }
     const problem = taskRoutingProblem(a.taskRouting, agent, context, brief)
-    if (problem) return { block: prefix + problem }
+    if (problem) {
+      problems.push(prefix + problem)
+      continue
+    }
     const text = typeof brief === "string" ? brief : brief.join("\n")
     const toolInput = { prompt: context ? `${context}\n\n${text}` : text, subagent_type: agent }
     payloads.push(buildToolPayload({ toolName: "Task", toolInput, sessionId: a.sessionId, agent: a.agent }))
   }
+  if (problems.length === 1) return { block: problems[0] }
+  if (problems.length) return { block: `has ${problems.length} problems, fix all before retrying: ${problems.map((p, i) => `(${i + 1}) ${p}`).join(" ")}` }
   return { payloads }
 }
 

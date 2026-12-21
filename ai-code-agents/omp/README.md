@@ -635,6 +635,8 @@ four words explaining why a small agent is insufficient. A placeholder or model
 name alone does not count. The line can be in the item's brief or the shared
 batch context. For example: `Model reason: Reconcile competing constraints across three subsystems.`
 
+A refused `task` call lists every problem it has in one message (the `tasks[]`/`context` shape, `task` versus `steps`, a per-call `model`, a missing `Model reason:`), and a missing reason comes with the line to add: `Model reason: <why a small agent cannot do this>`. The bridge never fills in a reason. `APPEND_SYSTEM.md` carries a valid `executor` example (reason and `Done when:` on their own lines) that a test runs through the real validators.
+
 The guard checks configured routing, not provider availability, final model selection,
 later routing hooks, or retries. OMP still runs native preflight. The bridge can see
 discovered agent definitions and current-branch model tags; host-only agent definitions

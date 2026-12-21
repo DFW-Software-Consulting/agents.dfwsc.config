@@ -68,9 +68,9 @@ export function makeExtension(deps: Deps = {}) {
       } catch {}
     }
 
-    // omp's first model choice (a --model pattern, the startup preflight) happens before any extension can reach the
-    // auth storage, so omp's own reserve can have put a fresh session on Claude. A model JC chose (--model, a
-    // preset, a manual pick) looks the same from here, so nothing is switched: one notice says what to do.
+    // For a launch with a model pattern (--model/--models), omp's creation-time preflight runs before any extension
+    // can reach the auth storage, so its reserve can have put a fresh session on Claude. A model JC chose on purpose
+    // looks the same from here, so nothing is switched and the cause is not asserted: one notice says what to do.
     const startupNotice = async (ctx: any) => {
       if (ctx?.agent?.kind === "sub" || !ctx?.model || ctx.model.provider === CODEX_PROVIDER) return
       const entries = ctx?.sessionManager?.getEntries?.()
@@ -80,7 +80,7 @@ export function makeExtension(deps: Deps = {}) {
       const first = expandPatterns([typeof roles?.default === "string" ? roles.default.split(",")[0].trim() : ""], roles)[0]
       const sel = first ? parseSelector(first) : undefined
       if (sel?.provider !== CODEX_PROVIDER) return
-      say(ctx, `ChatGPT guard is off, but this session started on ${ctx.model.provider}/${ctx.model.id}. If omp's own reserve moved it off ${sel.provider}/${sel.id}, run /model to go back; nothing was changed because a model you chose looks the same.`)
+      say(ctx, `ChatGPT guard is off, but this session started on ${ctx.model.provider}/${ctx.model.id}, not ${sel.provider}/${sel.id}. If you did not choose that (a --model launch can fall back under omp's own reserve), run /model to switch. Nothing was changed.`)
     }
 
     pi.on("session_start", async (_event, ctx) => {

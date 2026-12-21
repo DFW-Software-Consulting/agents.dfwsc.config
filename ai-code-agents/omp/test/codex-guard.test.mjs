@@ -569,9 +569,12 @@ test("startup: guard off and a fresh session that began on Claude while the defa
   const h = startHarness({ model: CLAUDE_MODEL })
   await h.start()
   assert.equal(h.notes.length, 1)
-  assert.match(h.notes[0], /started on anthropic\/claude-opus-5-5/)
-  assert.match(h.notes[0], /openai-codex\/gpt-6\.3-astra/)
-  assert.match(h.notes[0], /\/model/)
+  assert.match(h.notes[0], /started on anthropic\/claude-opus-5-5, not openai-codex\/gpt-6\.3-astra/)
+  assert.match(h.notes[0], /If you did not choose that/)
+  assert.match(h.notes[0], /--model/)
+  assert.match(h.notes[0], /run \/model/)
+  assert.match(h.notes[0], /Nothing was changed/)
+  assert.doesNotMatch(h.notes[0], /moved it|because of/)
 })
 
 test("startup: no notice with the guard on, on a Codex model, on a resumed or subagent session, or when the default is not Codex", async () => {

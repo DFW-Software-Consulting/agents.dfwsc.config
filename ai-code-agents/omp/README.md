@@ -325,13 +325,14 @@ inside the reserve, before any request). `omp/extensions/codex-guard/` adds one 
 - The startup screen shows `ChatGPT guard: off until 9:40 PM, using it until it runs out` first when off, and its
   rows show what will really run (Codex, unless a report shows it out).
 - Limits (from the installed omp's source, not run live):
-  - Startup order: omp's first model choice (a `--model` pattern, the startup preflight) runs before any extension
-    can reach the auth storage, and an extension's factory gets no registry or storage handle, so the wrap is
-    installed at `session_start`. A fresh session can therefore start on Claude because of omp's own reserve even
-    with the guard off. Whether that was omp's reserve or a model you chose (`--model`, a preset, a manual pick) cannot
-    be told apart, so nothing is switched; one notice names the model and says to run `/model`. A resumed session is
-    not touched. `free-model-reserve` has the same ordering limit (not changed here). From the first prompt on, the
-    wrap applies.
+  - Startup order: this applies only to a session launched with a model pattern (`--model` / `--models`). omp's
+    creation-time reserve preflight for those patterns runs before any extension can reach the auth storage (a
+    factory gets no registry or storage handle), and the wrap is installed at `session_start`, so such a launch can
+    start on Claude because of omp's reserve even with the guard off. A plain launch on the configured `default`
+    role is not affected: its checks run at prompt time, after the wrap is in place. A model you chose on purpose
+    looks the same as a fallback from here, so nothing is switched; when the guard is off and a fresh session is on
+    Claude while the default is Codex, one notice says so without naming a cause and points to `/model`. A resumed
+    session is not touched. `free-model-reserve` has the same ordering limit (not changed here).
   - Subagents: the task executor hands its child session the parent's `modelRegistry` and `authStorage`, so the
     parent's wrap should reach them; that is read from source and unproven live.
   - When `health.model` is missing or renamed the wrap is not installed. Then `off`, the status and the startup

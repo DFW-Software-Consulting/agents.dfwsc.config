@@ -280,7 +280,6 @@ export function makeExtension(deps: Deps = {}) {
     let subStates: Partial<Record<Slot, State>> = {}
     let loaded: Record<Slot, Thresholds> | undefined
     let warned = false
-    let guardMs = resolveGuardMs(undefined).ms
     let sawOff = false // this session saw the guard off, so an expiry gets one "back on" line
     const guardPath = deps.guardPath ?? defaultGuardPath(env)
 
@@ -291,7 +290,6 @@ export function makeExtension(deps: Deps = {}) {
           const raw = await readThresholds(ctx)
           const out = resolveSlotThresholds(raw)
           const hours = resolveGuardMs(raw)
-          guardMs = hours.ms
           loaded = out.slots
           const warning = [out.warning, hours.warning].filter(Boolean).join(" ")
           if (warning && !warned) {
@@ -308,7 +306,12 @@ export function makeExtension(deps: Deps = {}) {
     // The guard switch right now. Needs the configured duration, so thresholds are loaded first.
     const guardNow = async (ctx: any, say: boolean) => {
       await thresholds(ctx, "orchestrator")
-      const g = readGuard(guardPath, now(), guardMs)
+      // The duration is re-read with the state, so a config edit during a session cannot make a valid expiry too far ahead.
+      let ms = resolveGuardMs(undefined).ms
+      try {
+        ms = resolveGuardMs(await readThresholds(ctx)).ms
+      } catch {}
+      const g = readGuard(guardPath, now(), ms)
       if (g.off) sawOff = true
       else if (sawOff && say) {
         sawOff = false

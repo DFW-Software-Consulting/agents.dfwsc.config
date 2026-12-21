@@ -48,6 +48,10 @@ function readRegularFile(path: string): string | undefined {
   }
 }
 
+// Set by the codex-guard extension on authStorage.health once it has wrapped health.model.
+export const WRAP_MARK = Symbol.for("omp.codexGuard.wrapped")
+export const reserveLifted = (ctx: any): boolean => !!ctx?.modelRegistry?.authStorage?.health?.[WRAP_MARK]
+
 export type Guard = { off: boolean; until?: number; expired?: boolean }
 
 // off: the guard is off right now (until = when it comes back). expired: the file held a valid-looking expiry that

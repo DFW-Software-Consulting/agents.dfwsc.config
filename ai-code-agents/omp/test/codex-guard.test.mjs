@@ -551,3 +551,116 @@ test("state read: /dev/zero (a symlink), a directory and an oversized file mean 
   writeOff(ok, T0, FIVE)
   assert.deepEqual(readInChild(ok), { off: true, until: T0 + FIVE })
 })
+
+// ---- review follow-ups: startup order, honest wrap state, config changes, one Codex-only check ----
+
+const startHarness = ({ model, roles = ROLES, entries = [], kind, off = true, path = dir(), clock = clockOf(), hasUI = true } = {}) => {
+  const handlers = {}
+  const notes = []
+  const health = { async model() { return { state: "reserve", accounts: [] } } }
+  guardExt.makeExtension({ now: () => clock.now(), guardPath: path, readThresholds: async () => undefined, readReports: async () => [], readRoles: async () => roles })({ on: (e, f) => (handlers[e] = f), registerCommand() {} })
+  if (off) writeOff(path, clock.now(), FIVE)
+  const ctx = { hasUI, model, agent: kind ? { kind } : undefined, sessionManager: { getEntries: () => entries }, ui: { notify: (m) => notes.push(m) }, modelRegistry: { authStorage: { health, limits: {} } } }
+  return { start: () => handlers.session_start({}, ctx), notes, health, ctx }
+}
+const CLAUDE_MODEL = { provider: "anthropic", id: "claude-opus-5-5" }
+
+test("startup: guard off and a fresh session that began on Claude while the default is Codex gets one notice and no model change", async () => {
+  const h = startHarness({ model: CLAUDE_MODEL })
+  await h.start()
+  assert.equal(h.notes.length, 1)
+  assert.match(h.notes[0], /started on anthropic\/claude-opus-5-5/)
+  assert.match(h.notes[0], /openai-codex\/gpt-6\.3-astra/)
+  assert.match(h.notes[0], /\/model/)
+})
+
+test("startup: no notice with the guard on, on a Codex model, on a resumed or subagent session, or when the default is not Codex", async () => {
+  const cases = [
+    { off: false, model: CLAUDE_MODEL },
+    { model: { provider: "openai-codex", id: "gpt-6.3-astra" } },
+    { model: CLAUDE_MODEL, entries: [{ type: "message" }] },
+    { model: CLAUDE_MODEL, kind: "sub" },
+    { model: CLAUDE_MODEL, roles: { ...ROLES, default: "anthropic/claude-opus-5-5" } }, // a preset
+    { model: undefined },
+  ]
+  for (const c of cases) {
+    const h = startHarness(c)
+    await h.start()
+    assert.equal(h.notes.length, 0, JSON.stringify(c))
+  }
+})
+
+test("wrap state: off and status say omp's reserve is not lifted when health.model is missing, and lifted when the wrap is installed", async () => {
+  const bare = commandHarness()
+  assert.match(await bare.run("off"), /not lifted/)
+  assert.match(await bare.run(""), /not lifted/)
+  const h = commandHarness()
+  const health = { async model() { return { state: "reserve" } } }
+  const cmds = {}
+  const handlers = {}
+  const clock = clockOf()
+  const path = dir()
+  guardExt.makeExtension({ now: () => clock.now(), guardPath: path, readThresholds: async () => undefined, readReports: async () => [] })({ on: (e, f) => (handlers[e] = f), registerCommand: (n, d) => (cmds[n] = d) })
+  const notes = []
+  const ctx = (hasHealth) => ({ hasUI: true, ui: { notify: (m) => notes.push(m) }, modelRegistry: { authStorage: { health: hasHealth ? health : { renamed() {} }, limits: {} } } })
+  await handlers.session_start({}, ctx(false))
+  await cmds["codex-guard"].handler("off", ctx(false))
+  assert.match(notes.at(-1), /not lifted/)
+  const ok = {}
+  const handlers2 = {}
+  guardExt.makeExtension({ now: () => clock.now(), guardPath: path, readThresholds: async () => undefined, readReports: async () => [] })({ on: (e, f) => (handlers2[e] = f), registerCommand: (n, d) => (ok[n] = d) })
+  await handlers2.session_start({}, ctx(true))
+  await ok["codex-guard"].handler("off", ctx(true))
+  assert.doesNotMatch(notes.at(-1), /not lifted/)
+  assert.match(notes.at(-1), /using it until it runs out/)
+  await ok["codex-guard"].handler("", ctx(true))
+  assert.doesNotMatch(notes.at(-1), /not lifted/)
+  assert.match(notes.at(-1), /Codex is used until it runs out/)
+  void h
+})
+
+test("wrap state: the startup screen header says the reserve still applies when the wrap is not installed", () => {
+  const rows = slotRows({ guardOff: true })
+  assert.match(formatScreen(rows, { guardOffUntil: T0 + FIVE, reserveLifted: false }), /omp's own 10% reserve is not lifted/)
+  assert.doesNotMatch(formatScreen(rows, { guardOffUntil: T0 + FIVE, reserveLifted: true }), /not lifted/)
+})
+
+test("config change: a running session still honours an expiry written under a longer guardOffHours", async () => {
+  const cfg = { guardOffHours: 5 }
+  const clock = clockOf()
+  const path = dir()
+  const handlers = {}
+  const models = { "anthropic/claude-opus-5-5": { provider: "anthropic", id: "claude-opus-5-5" } }
+  const calls = []
+  const u = usage(clock, [19, 80])
+  makeSwitch({ now: () => clock.now(), guardPath: path, readReports: async (_c, p) => u.reports.filter((r) => r.provider === p), readChains: async () => CHAINS, readRoles: async () => ROLES, readThresholds: async () => cfg })({ on: (e, f) => (handlers[e] = f), setModel: async (m) => (calls.push(m.id), true), getThinkingLevel: () => "medium", setThinkingLevel() {} })
+  const ctx = { cwd: "/x", hasUI: true, ui: { notify() {} }, isIdle: () => true, model: { provider: "openai-codex", id: "gpt-6.3-astra" }, modelRegistry: { find: (p, i) => models[`${p}/${i}`] } }
+  writeOff(path, T0, FIVE)
+  await handlers.session_start({}, ctx)
+  assert.deepEqual(calls, [])
+  cfg.guardOffHours = 8 // edited while this session runs; another session types off under the new value
+  writeOff(path, T0, 8 * HOUR)
+  await handlers.input({ text: "x" }, ctx)
+  assert.deepEqual(calls, [], "the longer expiry must not read as too far ahead")
+  // the reserve wrap follows the same rule
+  const b = reserveHarness({ path, clock, thresholds: undefined })
+  const ths = { guardOffHours: 5 }
+  const hh = { async model() { return { state: "reserve", accounts: [] } } }
+  const hs = {}
+  guardExt.makeExtension({ now: () => clock.now(), guardPath: path, readThresholds: async () => ths, readReports: async () => [] })({ on: (e, f) => (hs[e] = f), registerCommand() {} })
+  await hs.session_start({}, { hasUI: true, ui: { notify() {} }, modelRegistry: { authStorage: { health: hh, limits: {} } } })
+  ths.guardOffHours = 8
+  assert.equal((await hh.model("openai-codex", { modelId: "x" })).state, "healthy")
+  void b
+})
+
+test("one Codex-only check: guardOffResult alone keeps Claude, OpenCode Go and other providers' reserve, and only reads the state for Codex reserve", () => {
+  let reads = 0
+  const off = () => (reads++, true)
+  const r = { state: "reserve", accounts: [{ state: "reserve" }] }
+  for (const p of ["anthropic", "opencode-go", "google"]) assert.equal(guardExt.guardOffResult(p, r, off).state, "reserve", p)
+  assert.equal(reads, 0)
+  assert.equal(guardExt.guardOffResult("openai-codex", r, off).state, "healthy")
+  assert.equal(guardExt.guardOffResult("openai-codex", { state: "depleted" }, off).state, "depleted")
+  assert.equal(guardExt.guardOffResult("openai-codex", r, () => false).state, "reserve")
+})

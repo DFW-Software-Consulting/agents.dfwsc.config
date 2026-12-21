@@ -57,7 +57,7 @@ export function buildRows(input: { model?: string; agentLines?: Record<string, s
   })
 }
 
-export function formatScreen(rows: readonly Row[], opts: { guardOffUntil?: number } = {}): string {
+export function formatScreen(rows: readonly Row[], opts: { guardOffUntil?: number; reserveLifted?: boolean } = {}): string {
   const width = Math.max(...rows.map((r) => r.slot.length))
   const lines = rows.map((r) => {
     const head = `${r.slot.padEnd(width)}  `
@@ -65,7 +65,7 @@ export function formatScreen(rows: readonly Row[], opts: { guardOffUntil?: numbe
     const backup = r.backup ? `backup ${r.backup}` : r.current.startsWith("anthropic/") ? "Claude already" : "no Claude backup"
     return `${head}${r.current}  [${backup}]${r.note ? `  - ${r.note}` : ""}`
   })
-  const header = opts.guardOffUntil === undefined ? [] : [`ChatGPT guard: off until ${formatLocalTime(opts.guardOffUntil)}, using it until it runs out`, ""]
+  const header = opts.guardOffUntil === undefined ? [] : [`ChatGPT guard: off until ${formatLocalTime(opts.guardOffUntil)}, ${opts.reserveLifted === false ? "but omp's own 10% reserve is not lifted in this session and can still move ChatGPT early" : "using it until it runs out"}`, ""]
   return [...header, ...lines, "", "Keep these for this session?"].join("\n")
 }
 

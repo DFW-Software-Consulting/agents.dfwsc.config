@@ -324,8 +324,25 @@ inside the reserve, before any request). `omp/extensions/codex-guard/` adds one 
   when the variable is set.
 - The startup screen shows `ChatGPT guard: off until 9:40 PM, using it until it runs out` first when off, and its
   rows show what will really run (Codex, unless a report shows it out).
-- Not tested live: a real omp session with the command typed, and omp's own reserve against a real Codex plan.
-  The command shape and the `health.model` wrap are checked against the installed binary's source and fakes.
+- Limits (from the installed omp's source, not run live):
+  - Startup order: omp's first model choice (a `--model` pattern, the startup preflight) runs before any extension
+    can reach the auth storage, and an extension's factory gets no registry or storage handle, so the wrap is
+    installed at `session_start`. A fresh session can therefore start on Claude because of omp's own reserve even
+    with the guard off. Whether that was omp's reserve or a model you chose (`--model`, a preset, a manual pick) cannot
+    be told apart, so nothing is switched; one notice names the model and says to run `/model`. A resumed session is
+    not touched. `free-model-reserve` has the same ordering limit (not changed here). From the first prompt on, the
+    wrap applies.
+  - Subagents: the task executor hands its child session the parent's `modelRegistry` and `authStorage`, so the
+    parent's wrap should reach them; that is read from source and unproven live.
+  - When `health.model` is missing or renamed the wrap is not installed. Then `off`, the status and the startup
+    screen say omp's own 10% reserve is not lifted, instead of claiming Codex is used to the end.
+  - Guard off with usage unreadable or stale: a parent the guard had moved to Claude returns to Codex (only a fresh
+    report showing 0% keeps it there); omp's chain still handles a real depletion.
+  - omp ranks accounts with its own `inReserve` flag; with several ChatGPT accounts it still prefers one outside the
+    reserve. Only the `health.model` result is lifted.
+  - The duration is read from `config.yml` each time the state is read, so editing `guardOffHours` mid-session does
+    not make a valid expiry look too far ahead.
+- Not tested live: a real omp session with the command typed, and omp's reserve against a real Codex plan.
 
 ## Session slots
 

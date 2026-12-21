@@ -12,9 +12,9 @@
 // does for free OpenCode Go models): a "reserve" result is reported healthy while the guard is off. "depleted",
 // "unknown" and every other provider pass through unchanged.
 // Command shape, from the installed omp: pi.registerCommand(name, { description, handler(args, ctx) }).
-import { assessCodex, CODEX_PROVIDER, resolveSlotThresholds, type Slot } from "../codex-usage-switch/decide.ts"
-import { defaultReports, defaultThresholds } from "../codex-usage-switch/index.ts"
-import { clearOff, defaultGuardPath, formatLocalTime, readGuard, resolveGuardMs, writeOff } from "./state.ts"
+import { assessCodex, CODEX_PROVIDER, expandPatterns, parseSelector, resolveSlotThresholds, type Slot } from "../codex-usage-switch/decide.ts"
+import { defaultReports, defaultRoles, defaultThresholds } from "../codex-usage-switch/index.ts"
+import { clearOff, defaultGuardPath, formatLocalTime, readGuard, reserveLifted, resolveGuardMs, WRAP_MARK, writeOff } from "./state.ts"
 
 export type Deps = {
   env?: Record<string, string | undefined>
@@ -22,18 +22,19 @@ export type Deps = {
   guardPath?: string
   readReports?: (ctx: any, provider: string) => Promise<any[]>
   readThresholds?: (ctx: any) => Promise<unknown>
+  readRoles?: (ctx: any) => Promise<Record<string, unknown> | undefined>
 }
 
 type Pi = {
   on: (event: string, handler: (event: any, ctx: any) => unknown) => void
   registerCommand?: (name: string, def: { description: string; handler: (args: string, ctx: any) => unknown }) => void
 }
-const MARK = Symbol.for("omp.codexGuard.wrapped")
 const USAGE = "Usage: /codex-guard [on|off]   (no argument shows the status)"
 
-// B: a Codex model inside omp's reserve is healthy while the guard is off; nothing else changes.
-export function guardOffResult<T extends { state?: string; accounts?: { state?: string }[] } | undefined>(provider: unknown, result: T, off: boolean): T {
-  if (!off || provider !== CODEX_PROVIDER || !result || result.state !== "reserve") return result
+// B: a Codex model inside omp's reserve is healthy while the guard is off; nothing else changes. This is the one
+// Codex-only check; `isOff` is only asked for a Codex "reserve" result, so other providers never read the state.
+export function guardOffResult<T extends { state?: string; accounts?: { state?: string }[] } | undefined>(provider: unknown, result: T, isOff: () => boolean): T {
+  if (provider !== CODEX_PROVIDER || !result || result.state !== "reserve" || !isOff()) return result
   const accounts = Array.isArray(result.accounts) ? result.accounts.map((a) => (a?.state === "reserve" ? { ...a, state: "healthy" } : a)) : result.accounts
   return { ...result, state: "healthy", ...(accounts === undefined ? {} : { accounts }) } as T
 }
@@ -47,15 +48,19 @@ export function makeExtension(deps: Deps = {}) {
     const path = deps.guardPath ?? defaultGuardPath(env)
     const readReports = deps.readReports ?? defaultReports
     const readThresholds = deps.readThresholds ?? defaultThresholds
-    let guardMs = resolveGuardMs(undefined).ms
-
-    const loadMs = async (ctx: any) => {
+    const readRoles = deps.readRoles ?? defaultRoles
+    let wrapped = false // this extension has wrapped (or found wrapped) health.model in this process
+    // The duration is read from config.yml each time the state is read, so an edit made while a session runs
+    // cannot make a valid expiry look too far ahead. Unreadable config means the default 5 hours.
+    const guardMsNow = async (ctx: any): Promise<number> => {
       try {
-        guardMs = resolveGuardMs(await readThresholds(ctx)).ms
+        return resolveGuardMs(await readThresholds(ctx)).ms
       } catch {
-        guardMs = resolveGuardMs(undefined).ms
+        return resolveGuardMs(undefined).ms
       }
     }
+    const lifted = (ctx: any) => wrapped || reserveLifted(ctx)
+    const LIFT_NO = "omp's own 10% reserve is not lifted in this session (the hook could not be installed), so omp can still move ChatGPT before it runs out"
     const say = (ctx: any, text: string) => {
       try {
         if (ctx?.ui?.notify) ctx.ui.notify(text, "info")
@@ -63,18 +68,36 @@ export function makeExtension(deps: Deps = {}) {
       } catch {}
     }
 
+    // omp's first model choice (a --model pattern, the startup preflight) happens before any extension can reach the
+    // auth storage, so omp's own reserve can have put a fresh session on Claude. A model JC chose (--model, a
+    // preset, a manual pick) looks the same from here, so nothing is switched: one notice says what to do.
+    const startupNotice = async (ctx: any) => {
+      if (ctx?.agent?.kind === "sub" || !ctx?.model || ctx.model.provider === CODEX_PROVIDER) return
+      const entries = ctx?.sessionManager?.getEntries?.()
+      if (!Array.isArray(entries) || entries.some((e: any) => e?.type === "message")) return
+      if (!readGuard(path, now(), await guardMsNow(ctx)).off) return
+      const roles = await readRoles(ctx)
+      const first = expandPatterns([typeof roles?.default === "string" ? roles.default.split(",")[0].trim() : ""], roles)[0]
+      const sel = first ? parseSelector(first) : undefined
+      if (sel?.provider !== CODEX_PROVIDER) return
+      say(ctx, `ChatGPT guard is off, but this session started on ${ctx.model.provider}/${ctx.model.id}. If omp's own reserve moved it off ${sel.provider}/${sel.id}, run /model to go back; nothing was changed because a model you chose looks the same.`)
+    }
+
     pi.on("session_start", async (_event, ctx) => {
       try {
-        await loadMs(ctx)
         const health = ctx?.modelRegistry?.authStorage?.health
-        if (!health || typeof health.model !== "function" || health[MARK]) return
-        const original = health.model.bind(health)
-        health.model = async (provider: string, options: any) => {
-          const result = await original(provider, options)
-          if (provider !== CODEX_PROVIDER) return result
-          return guardOffResult(provider, result, readGuard(path, now(), guardMs).off)
+        if (health && typeof health.model === "function" && !health[WRAP_MARK]) {
+          const original = health.model.bind(health)
+          health.model = async (provider: string, options: any) => {
+            const result = await original(provider, options)
+            if (provider !== CODEX_PROVIDER || result?.state !== "reserve") return result
+            const ms = await guardMsNow(ctx)
+            return guardOffResult(provider, result, () => readGuard(path, now(), ms).off)
+          }
+          Object.defineProperty(health, WRAP_MARK, { value: true, enumerable: false })
         }
-        Object.defineProperty(health, MARK, { value: true, enumerable: false })
+        wrapped = !!health?.[WRAP_MARK]
+        await startupNotice(ctx)
       } catch {
         // silent: omp keeps its own preflight
       }
@@ -82,9 +105,8 @@ export function makeExtension(deps: Deps = {}) {
 
     const status = async (ctx: any): Promise<string> => {
       const raw = await readThresholds(ctx).catch(() => undefined)
-      guardMs = resolveGuardMs(raw).ms
-      const g = readGuard(path, now(), guardMs)
-      const lines = [g.off ? `ChatGPT guard: off until ${formatLocalTime(g.until!)} (Codex is used until it runs out; Claude and the other providers keep their reserve)` : "ChatGPT guard: on"]
+      const g = readGuard(path, now(), resolveGuardMs(raw).ms)
+      const lines = [g.off ? `ChatGPT guard: off until ${formatLocalTime(g.until!)} (${lifted(ctx) ? "Codex is used until it runs out; Claude and the other providers keep their reserve" : LIFT_NO})` : "ChatGPT guard: on"]
       const reports = await readReports(ctx, CODEX_PROVIDER).catch(() => [])
       const a = assessCodex(reports, now())
       lines.push(a.state === "unknown" ? "ChatGPT usage: not readable right now" : `ChatGPT usage: ${a.detail}`)
@@ -106,9 +128,8 @@ export function makeExtension(deps: Deps = {}) {
             clearOff(path)
             return say(ctx, "ChatGPT guard: on. The normal limits apply from the next prompt.")
           }
-          guardMs = resolveGuardMs(await readThresholds(ctx).catch(() => undefined)).ms
-          const until = writeOff(path, now(), guardMs)
-          say(ctx, `ChatGPT guard: off until ${formatLocalTime(until)}, using it until it runs out. It comes back on by itself; /codex-guard on ends it early.`)
+          const until = writeOff(path, now(), await guardMsNow(ctx))
+          say(ctx, `ChatGPT guard: off until ${formatLocalTime(until)}${lifted(ctx) ? ", using it until it runs out" : `; ${LIFT_NO}`}. It comes back on by itself; /codex-guard on ends it early.`)
         } catch (e) {
           say(ctx, `codex-guard: could not change the setting (${e instanceof Error ? e.message : String(e)}).`)
         }

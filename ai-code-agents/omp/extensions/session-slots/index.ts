@@ -9,7 +9,7 @@
 //   follow in the background, and nothing is shown if the session has moved on). Unreadable quota shows "usage unknown".
 // - If omp has no ui.confirm, the same text goes out as a notification.
 // Off switch: OMP_SESSION_SLOTS=off in the environment.
-import { defaultGuardPath, readGuard, resolveGuardMs } from "../codex-guard/state.ts"
+import { defaultGuardPath, readGuard, reserveLifted, resolveGuardMs } from "../codex-guard/state.ts"
 import { resolveSlotThresholds } from "../codex-usage-switch/decide.ts"
 import { defaultChains, defaultReports, defaultRoles, defaultThresholds, readAgentModelLines } from "../codex-usage-switch/index.ts"
 import { buildRows, formatScreen, skipReason } from "./decide.ts"
@@ -76,7 +76,7 @@ export function makeExtension(deps: Deps = {}) {
         const model = ctx?.model?.provider && ctx?.model?.id ? `${ctx.model.provider}/${ctx.model.id}` : undefined
         const reports = codex && claude ? [...codex, ...claude] : []
         const guard = readGuard(guardPath, now(), resolveGuardMs(rawThresholds).ms)
-        const text = formatScreen(buildRows({ model, agentLines, roles, chains, reports, now: now(), slotThresholds, guardOff: guard.off }), { guardOffUntil: guard.off ? guard.until : undefined })
+        const text = formatScreen(buildRows({ model, agentLines, roles, chains, reports, now: now(), slotThresholds, guardOff: guard.off }), { guardOffUntil: guard.off ? guard.until : undefined, reserveLifted: reserveLifted(ctx) })
         const ui = ctx.ui
         if (typeof ui?.confirm !== "function") {
           ui?.notify?.(`Session slots\n${text.replace(/\n\nKeep these.*$/, "")}`, "info")

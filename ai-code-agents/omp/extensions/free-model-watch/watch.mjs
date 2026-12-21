@@ -21,6 +21,8 @@ export const LOCK_STALE_MS = 2 * 60 * 1000
 const NEWS_KEEP = 50
 const EVER_FREE_KEEP = 500
 export const MISSING_CHECKS = 2
+// Two checks closer than this count as one for the missing count (a person forcing `check` twice must not fake the second).
+export const MISSING_GAP_MS = 60 * 60 * 1000
 
 export const defaultStateDir = (env = process.env) =>
   env.OMP_FREE_MODELS_STATE_DIR || join(env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "omp-free-models")
@@ -68,11 +70,12 @@ export function loadState(stateDir) {
   const everFree = (Array.isArray(raw.everFree) ? raw.everFree : []).filter(validId).slice(-EVER_FREE_KEEP)
   const missing = {}
   for (const [id, n] of Object.entries(raw.missing && typeof raw.missing === "object" ? raw.missing : {})) if (validId(id) && Number.isInteger(n) && n > 0) missing[id] = Math.min(n, 1000)
+  const countedAt = num(raw.countedAt)
   const current = raw.current && validId(raw.current.id) && STATUSES.has(raw.current.status) ? { id: raw.current.id, status: raw.current.status } : null
   return {
     version: 1, checkedAt: num(raw.checkedAt), lastAttemptAt: num(raw.lastAttemptAt), nextTryAfter: num(raw.nextTryAfter),
     lastFailure: raw.lastFailure ? { at: num(raw.lastFailure.at), message: clean(raw.lastFailure.message) } : null,
-    models, news, newsSeq: Number.isFinite(raw.newsSeq) ? raw.newsSeq : 0, current, everFree, missing,
+    models, news, newsSeq: Number.isFinite(raw.newsSeq) ? raw.newsSeq : 0, current, everFree, missing, countedAt,
   }
 }
 // Startup problems of the extension (a handler that threw, a check that crashed) are kept here, so `status` can show
@@ -267,7 +270,7 @@ export function shouldCheck(state, now) {
 }
 
 // ---- the check ------------------------------------------------------------------------------------------------------
-const emptyState = () => ({ version: 1, checkedAt: null, lastAttemptAt: null, nextTryAfter: null, lastFailure: null, models: {}, news: [], newsSeq: 0, current: null, everFree: [], missing: {} })
+const emptyState = () => ({ version: 1, checkedAt: null, lastAttemptAt: null, nextTryAfter: null, lastFailure: null, models: {}, news: [], newsSeq: 0, current: null, everFree: [], missing: {}, countedAt: null })
 
 export async function runCheck({ stateDir, configPath, fetchImpl = globalThis.fetch, now = Date.now(), timeoutMs = CHECK_TIMEOUT_MS, lockStaleMs = LOCK_STALE_MS }) {
   const lock = acquireLock(stateDir, now, lockStaleMs)
@@ -342,14 +345,18 @@ function buildState(prev, all, terms, roleIds, now) {
   // Evidence for the auto switch: every id seen free, and for each one that is (or a -free role id that is) missing from this
   // successful list, how many checks in a row it has been missing. Reappearing clears it; a failed check never gets here.
   const everFree = [...new Set([...(prev?.everFree ?? []), ...Object.keys(prev?.models ?? {}), ...Object.keys(free)])].slice(-EVER_FREE_KEEP)
+  // A check less than MISSING_GAP_MS after the last counted one keeps the counts as they are (reappearing still clears).
+  const counts = !Number.isFinite(prev?.countedAt) || now - prev.countedAt >= MISSING_GAP_MS
   const missing = {}
   for (const id of new Set([...everFree, ...roleIds])) {
     if (free[id] || !(/-free$/.test(id) || everFree.includes(id))) continue
-    missing[id] = Math.min((prev?.missing?.[id] ?? 0) + 1, 1000)
+    const before = prev?.missing?.[id] ?? 0
+    if (counts) missing[id] = Math.min(before + 1, 1000)
+    else if (before > 0) missing[id] = before
   }
   return {
     version: 1, checkedAt: now, lastAttemptAt: now, nextTryAfter: null, lastFailure: null,
-    models: free, news: [...(prev?.news ?? []), ...fresh].slice(-NEWS_KEEP), newsSeq: seq, current, everFree, missing,
+    models: free, news: [...(prev?.news ?? []), ...fresh].slice(-NEWS_KEEP), newsSeq: seq, current, everFree, missing, countedAt: counts ? now : prev.countedAt,
   }
 }
 
@@ -483,7 +490,7 @@ export function autoSwitchEnabled(configText) {
 // one with no such history, is never touched. Reads saved state only (no network); the write is useModel's (backup,
 // re-read, atomic rename, chain copied). A lock makes one of several sessions starting together do the switch; one that
 // cannot get the lock skips quietly. Returns { from, to, roles, presets, backup, chain, notes } when it switched, else { reason }.
-export function autoSwitch({ stateDir, configPath, now = Date.now(), lockStaleMs = LOCK_STALE_MS }) {
+export function autoSwitch({ stateDir, configPath, now = Date.now(), lockStaleMs = LOCK_STALE_MS, beforeWrite }) {
   let lock = null
   try {
     lock = acquireLock(stateDir, now, lockStaleMs, "switch.lock")
@@ -501,7 +508,7 @@ export function autoSwitch({ stateDir, configPath, now = Date.now(), lockStaleMs
       .filter((id) => validId(id) && !goneIds.has(id) && state.models[id].terms === "no-training")
       .sort()[0]
     if (!to) return { from, reason: "no no-training free model is available to switch to" }
-    const r = useModel({ stateDir, configPath, model: to, now, roles: AUTO_ROLES, fromIds: goneIds })
+    const r = useModel({ stateDir, configPath, model: to, now, roles: AUTO_ROLES, fromIds: goneIds, beforeWrite })
     if (!r.changed.length) return { reason: "already switched" }
     return {
       from, to, roles: [...new Set(r.changed.map((c) => c.role))], presets: [...new Set(r.changed.map((c) => c.preset).filter(Boolean))],

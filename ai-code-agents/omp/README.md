@@ -722,7 +722,9 @@ unclear or contradictory; never treated as no-training).
   finishes, a model counts as gone only when there is positive evidence it was free (its id ends in `-free`, or the
   saved state recorded it free earlier) and it was missing from two successful checks in a row. A paid model, or one
   with no such history, is never moved. The state file keeps `everFree` (ids seen free) and `missing` (consecutive
-  missing checks per id); old state files without them still load. A failed, empty or unparsable check neither counts nor
+  missing checks per id, plus `countedAt`); old state files without them still load. Two checks less than one hour apart
+  count as one (`cli.mjs check` run twice by hand cannot fake the second check; the 6-hour background check always
+  counts). A failed, empty or unparsable check neither counts nor
   resets the count; the model reappearing clears it. The low tier is meant to stay on a working free model, so
   `sub-small` and `default` move wherever they hold that exact gone model, at the top level and in presets, in one
   write, to the first free model (ids sorted) whose terms are `no-training` (never `trains`, `unknown`, paid or

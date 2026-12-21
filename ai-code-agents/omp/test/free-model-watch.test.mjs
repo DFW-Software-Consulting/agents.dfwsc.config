@@ -899,3 +899,81 @@ test("useModel: a default-role refusal names the roles asked for", () => {
   seedState(s.stateDir, { models: { "zeta-free": FREE("no-training") } })
   assert.throws(() => W.useModel({ ...s, model: "zeta-free", roles: ["default"] }), /default role/)
 })
+
+// ---- review gaps: failed check keeps the count, role id never listed, lock overlap -------------------------------
+test("autoSwitch hysteresis: missing once, then a failed check, then missing again switches (a failed check does not reset the count)", async () => {
+  const s = setup(CFG_A)
+  await run(s, fakeFetch({ models: listWithout(), html: ZDOCS }), NOW)
+  await run(s, fakeFetch({ models: listWithout("a-free"), html: ZDOCS }), NOW + HOUR * 7)
+  assert.equal(W.autoSwitch({ ...s, now: NOW }).to, undefined, "one missing check")
+  await run(s, fakeFetch({ fail: "down" }), NOW + HOUR * 14)
+  assert.equal(state(s).missing["a-free"], 1, "the failed check left the count alone")
+  await run(s, fakeFetch({ models: listWithout("a-free"), html: ZDOCS }), NOW + HOUR * 21)
+  const r = W.autoSwitch({ ...s, now: NOW })
+  assert.deepEqual([r.from, r.to], ["a-free", "zeta-free"])
+})
+
+test("autoSwitch evidence: a -free role id that was never in any list is counted from the config, one check does nothing, the second moves it", async () => {
+  const cfg = "modelRoles:\n  sub-small: opencode-go/ghost-free\n"
+  const s = setup(cfg)
+  const only = fakeFetch({ models: listWithout("a-free"), html: ZDOCS })
+  await run(s, only, NOW)
+  assert.equal(W.autoSwitch({ ...s, now: NOW }).to, undefined, "one counted check (the first run counts; ghost-free is in no list)")
+  assert.equal(readFileSync(s.configPath, "utf8"), cfg)
+  await run(s, only, NOW + HOUR * 7)
+  const r = W.autoSwitch({ ...s, now: NOW })
+  assert.deepEqual([r.from, r.to], ["ghost-free", "zeta-free"])
+  assert.equal(readFileSync(s.configPath, "utf8"), "modelRoles:\n  sub-small: opencode-go/zeta-free\n")
+})
+
+// Deterministic overlap: one real process takes the switch lock and stops inside the write step (after the backup,
+// before the rewrite) until released; seven more real processes start meanwhile. With a working lock all seven skip
+// and there is one backup. Without it they switch on their own and add backups. No sleeps decide the outcome.
+test("autoSwitch lock: seven processes started while another holds the lock all skip, and only one backup exists", async () => {
+  const { spawn } = await import("node:child_process")
+  const s = setup(ROLES_CONFIG)
+  seedGone(s.stateDir, NEWFREE)
+  const gate = tmp()
+  const holding = join(gate, "holding")
+  const release = join(gate, "release")
+  const script = (hold) => `const W = await import(${JSON.stringify(SW)})
+${hold ? `const { existsSync, writeFileSync } = await import("node:fs")
+const beforeWrite = () => { writeFileSync(${JSON.stringify(holding)}, "1"); const a = new Int32Array(new SharedArrayBuffer(4)); while (!existsSync(${JSON.stringify(release)})) Atomics.wait(a, 0, 0, 5) }` : "const beforeWrite = undefined"}
+process.stdout.write(JSON.stringify(W.autoSwitch({ stateDir: ${JSON.stringify(s.stateDir)}, configPath: ${JSON.stringify(s.configPath)}, now: ${NOW}, beforeWrite })))`
+  const go = (hold) => new Promise((res, rej) => {
+    let out = ""
+    const c = spawn(process.execPath, ["--input-type=module", "-e", script(hold)])
+    c.stdout.on("data", (d) => (out += d))
+    c.on("error", rej)
+    c.on("close", () => res(JSON.parse(out)))
+  })
+  const holder = go(true)
+  assert.equal(await waitFor(() => existsSync(holding), 20000), true, "the holder reached the write step with the lock held")
+  const others = await Promise.all(Array.from({ length: 7 }, () => go(false)))
+  writeFileSync(release, "1")
+  const first = await holder
+  assert.ok(first.to, JSON.stringify(first))
+  assert.deepEqual(others.map((o) => o.reason), Array(7).fill("another session is switching"))
+  assert.equal(readdirSync(join(s.stateDir, "backups")).length, 1)
+})
+
+test("autoSwitch hysteresis: checks run back to back (a person forcing `check`) count once; one MISSING_GAP_MS later it counts again", async () => {
+  const s = setup(CFG_A)
+  const gone = fakeFetch({ models: listWithout("a-free"), html: ZDOCS })
+  await run(s, fakeFetch({ models: listWithout(), html: ZDOCS }), NOW)
+  await run(s, gone, NOW + HOUR * 7)
+  await run(s, gone, NOW + HOUR * 7 + 1000)
+  await run(s, gone, NOW + HOUR * 7 + 60 * 1000)
+  assert.equal(state(s).missing["a-free"], 1, "three checks within a minute count as one")
+  assert.equal(W.autoSwitch({ ...s, now: NOW }).to, undefined)
+  await run(s, gone, NOW + HOUR * 7 + W.MISSING_GAP_MS)
+  assert.equal(state(s).missing["a-free"], 2)
+  assert.equal(W.autoSwitch({ ...s, now: NOW }).to, "zeta-free")
+})
+
+test("autoSwitch hysteresis: a model that reappears in a back-to-back check still clears its count", async () => {
+  const s = setup(CFG_A)
+  await run(s, fakeFetch({ models: listWithout("a-free"), html: ZDOCS }), NOW)
+  await run(s, fakeFetch({ models: listWithout(), html: ZDOCS }), NOW + 1000)
+  assert.equal(state(s).missing["a-free"], undefined)
+})

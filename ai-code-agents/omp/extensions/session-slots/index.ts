@@ -54,7 +54,7 @@ export function makeExtension(deps: Deps = {}) {
     const readChains = deps.readChains ?? defaultChains
     const readRoles = deps.readRoles ?? defaultRoles
     const readThresholds = deps.readThresholds ?? defaultThresholds
-    const readAgentLines = deps.readAgentLines ?? (async () => readAgentModelLines())
+    const readAgentLines = deps.readAgentLines ?? (async (ctx: any) => readAgentModelLines(undefined, typeof ctx?.cwd === "string" ? ctx.cwd : process.cwd()))
 
     const guardPath = deps.guardPath ?? defaultGuardPath(env)
     let generation = 0 // bumped on every session_start, so a late result for an earlier session is dropped

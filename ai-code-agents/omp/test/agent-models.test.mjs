@@ -13,10 +13,11 @@ const frontmatter = (f) => /^---\n([\s\S]*?)\n---\n/.exec(read(f))[1]
 const modelOf = (f) => /^model:\s*(.*)$/m.exec(frontmatter(f))?.[1]
 const rolesOf = (f) => (modelOf(f) ?? "").replace(/^"|"$/g, "").split(",").map((r) => r.trim())
 
-const PINNED = { Plan: ["@claude-deep"], "antipattern-sniffer": ["@claude-work"], orchestrator: ["@claude-deep"] }
+const PINNED = { Plan: ["@sub-deep", "@claude-opus"], "antipattern-sniffer": ["@claude-work"], orchestrator: ["@sub-deep", "@claude-opus"] }
 const TIER = {
   small: ["Explore", "check", "codebase-locator"],
   deep: [],
+  opus: [],
   // everything else is work tier
 }
 
@@ -33,7 +34,7 @@ test("every agent has a model made only of role aliases", () => {
   }
 })
 
-test("pinned agents use only Claude roles, all others try a subagent role first and fall back to Claude", () => {
+test("pinned agents use their fixed roles (antipattern-sniffer Claude only, Plan and orchestrator deep tier), all others try a subagent role first and fall back to Claude", () => {
   for (const f of files) {
     const name = f.replace(/\.md$/, "")
     const roles = rolesOf(f)

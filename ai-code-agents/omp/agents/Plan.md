@@ -3,7 +3,7 @@ name: Plan
 description: 'Software architect agent for designing implementation plans. Use this when you need to plan the implementation strategy for a task. Returns step-by-step plans, identifies critical files, and considers architectural trade-offs.'
 tools: read, glob, grep
 mcp: none
-model: "@claude-deep"
+model: "@sub-deep, @claude-opus"
 thinking-level: high
 ---
 

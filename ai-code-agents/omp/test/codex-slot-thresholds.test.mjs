@@ -291,34 +291,64 @@ test("an invalid top-level value falls back to each slot's staggered default, an
   assert.match(own.warning, /using 5-hour trigger 30%/)
 })
 
-// Agent files as they are on main (no agent declares @sub-deep) and as in PR #137 (Plan and orchestrator declare
-// "@sub-deep, @claude-opus"). The fixtures hold the real model lines.
-const AGENTS_MAIN = readAgentModelLines(join(ompRoot, "test/fixtures/agents-main"))
-const AGENTS_137 = readAgentModelLines(join(ompRoot, "test/fixtures/agents-pr137"))
+// The agent files this repo ships (Plan and orchestrator declare "@sub-deep, @claude-opus"). SLOT_AGENTS_DIR points
+// the real-folder test at another agents folder, read-only.
+const AGENTS_REAL = readAgentModelLines(join(ompRoot, "agents"))
+const NO_HIGH = { executor: WORK, Explore: SMALL } // agents of two slots; none declares @sub-deep
 const screenCurrent = (agentLines, left5, slot) => {
   const { slots } = resolveSlotThresholds(undefined)
   const rows = buildRows({ model: ASTRA, roles: ROLES, chains: CHAINS, agentLines, reports: [report("openai-codex", left5, 80), report("anthropic", 90, 90)], now: NOW, slotThresholds: slots })
   return rows.find((r) => r.slot === slot)
 }
 
-test("the reader returns each agent's model line from the files omp loads, and undefined when it cannot read", () => {
-  assert.equal(AGENTS_MAIN.executor, "@sub-work, @claude-work")
-  assert.equal(AGENTS_MAIN.Plan, "@claude-deep")
-  assert.equal(AGENTS_137.Plan, "@sub-deep, @claude-opus")
-  assert.equal(AGENTS_137["general-purpose"], "@sub-work, @claude-work")
+test("the reader returns each agent's model line from the files omp loads, and undefined when it cannot read", async () => {
+  const { readdirSync, readFileSync } = await import("node:fs")
+  const dir = join(ompRoot, "agents")
+  const files = readdirSync(dir).filter((f) => f.endsWith(".md"))
+  assert.ok(files.length > 0)
+  for (const f of files) {
+    const raw = /^model:\s*"([^"]*)"\s*$/m.exec(readFileSync(join(dir, f), "utf8"))[1] // an independent, strict read of the same line
+    assert.equal(AGENTS_REAL[f.slice(0, -3)], raw, f)
+  }
+  assert.equal(AGENTS_REAL.Plan, "@sub-deep, @claude-opus")
+  assert.equal(AGENTS_REAL["general-purpose"], "@sub-work, @claude-work")
   assert.equal(readAgentModelLines(join(ompRoot, "test/fixtures/nope")), undefined)
 })
 
-test("High: screen and switch pick the same Claude target for the agent files on main and in PR #137", async () => {
+test("High: screen and switch pick the same Claude target when no agent declares @sub-deep and when agents do", async () => {
   for (const [label, lines, declared, expected] of [
-    ["main (no agent declares @sub-deep: the role's fallback chain)", AGENTS_MAIN, "@sub-deep", SONNET],
-    ["PR #137 (Plan and orchestrator declare @claude-opus)", AGENTS_137, AGENTS_137.Plan, "anthropic/claude-opus-5-5:max"],
+    ["no agent declares @sub-deep: the role's fallback chain", NO_HIGH, "@sub-deep", SONNET],
+    ["the shipped agents (Plan and orchestrator declare @claude-opus)", AGENTS_REAL, AGENTS_REAL.Plan, "anthropic/claude-opus-5-5:max"],
   ]) {
     const h = harness({ left5: 23 })
     const moved = await spawn(h, declared)
     assert.equal(moved, expected, `switch, ${label}`)
     assert.equal(screenCurrent(lines, 23, "High").current, moved, `screen, ${label}`)
     assert.equal(screenCurrent(lines, 23, "High").backup, moved, `backup, ${label}`)
+  }
+})
+
+// Reader, screen and switch on a real agents folder: for each slot, the screen's backup is the Claude model a spawn
+// of the slot's agents moves to. It reads the folders as they are, so it keeps holding as agent files change
+// (they changed when the opus tier landed); it fails if the screen's idea of a slot's agent line drifts from them.
+test("real agent folders: reader, screen and switch agree for every slot", async () => {
+  const { slotAgentLine } = await import(join(ompRoot, "extensions/codex-usage-switch/decide.ts"))
+  const dirs = [join(ompRoot, "agents"), ...(process.env.SLOT_AGENTS_DIR ? [process.env.SLOT_AGENTS_DIR] : [])]
+  for (const dir of dirs) {
+    const lines = readAgentModelLines(dir)
+    assert.ok(lines && Object.keys(lines).length > 0, dir)
+    for (const [slot, key, role] of [["Mid", "mid", "sub-work"], ["High", "high", "sub-deep"], ["Low", "other", "sub-small"]]) {
+      const names = Object.keys(lines).filter((n) => lines[n].split(",")[0].trim().replace(/^(@|pi\/)/, "") === role)
+      const chosen = slotAgentLine(key, lines)
+      assert.equal(chosen === undefined, names.length === 0, `${dir}: ${slot}`)
+      const declared = names.length ? lines[names.find((n) => lines[n].split(",").map((p) => p.trim()).join(",") === chosen.join(","))] : `@${role}`
+      for (const left5 of [28, 23, 19, 50]) {
+        const moved = await spawn(harness({ left5 }), declared)
+        const row = screenCurrent(lines, left5, slot)
+        assert.equal(row.current, moved ?? row.configured, `${dir}: ${slot} at ${left5}`)
+        if (moved) assert.equal(row.backup, moved, `${dir}: ${slot} backup at ${left5}`)
+      }
+    }
   }
 })
 
@@ -340,7 +370,7 @@ test("a parent model switch at startup leaves the Orchestrator row accurate in e
     const ctx = { model: { provider: "openai-codex", id: "gpt-6.3-astra" }, hasUI: true, isIdle: () => true, sessionManager: { getEntries: () => [] }, ui: { notify() {}, confirm: async (t, m) => (confirm.push(m), true) }, modelRegistry: { find: (p, i) => ({ provider: p, id: i }) } }
     const pi = { on: (e, f) => (handlers[e] ??= []).push(f), setModel: async (m) => ((ctx.model = { provider: m.provider, id: m.id }), true), getThinkingLevel: () => "medium", setThinkingLevel() {} }
     const common = { guardPath: NO_GUARD, now: () => NOW, readReports: async (_c, p) => [report("openai-codex", 19, 80), report("anthropic", 90, 90)].filter((r) => r.provider === p), readChains: async () => CHAINS, readRoles: async () => ROLES, readThresholds: async () => undefined }
-    const install = { "switch-first": [() => makeExtension(common)(pi), () => makeSlots({ ...common, readAgentLines: async () => AGENTS_MAIN, track: (p) => tracked.push(p) })(pi)], "screen-first": [() => makeSlots({ ...common, readAgentLines: async () => AGENTS_MAIN, track: (p) => tracked.push(p) })(pi), () => makeExtension(common)(pi)] }[order]
+    const install = { "switch-first": [() => makeExtension(common)(pi), () => makeSlots({ ...common, readAgentLines: async () => AGENTS_REAL, track: (p) => tracked.push(p) })(pi)], "screen-first": [() => makeSlots({ ...common, readAgentLines: async () => AGENTS_REAL, track: (p) => tracked.push(p) })(pi), () => makeExtension(common)(pi)] }[order]
     for (const f of install) f()
     for (const f of handlers.session_start) await f({}, ctx)
     await Promise.all(tracked)

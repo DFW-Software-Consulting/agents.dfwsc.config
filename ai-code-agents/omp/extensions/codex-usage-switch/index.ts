@@ -11,8 +11,8 @@
 // Off switches: OMP_CODEX_USAGE_SWITCH=off in the environment (this extension is not loaded at all), and the
 // /codex-guard command (off for a set time, then on again; read at every prompt and spawn, see ../codex-guard/).
 import { homedir } from "node:os"
-import { join } from "node:path"
-import { readdirSync, readFileSync } from "node:fs"
+import { dirname, join } from "node:path"
+import { closeSync, constants, fstatSync, openSync, readdirSync, readSync, statSync } from "node:fs"
 import { defaultGuardPath, readGuard, resolveGuardMs } from "../codex-guard/state.ts"
 import { CODEX_PROVIDER, DEFAULT_THRESHOLDS, expandPatterns, newState, parseSelector, resolveSlotThresholds, slotOf, step, subagentChoice, type Slot, type State, type Thresholds } from "./decide.ts"
 
@@ -51,17 +51,195 @@ export const defaultChains = async (): Promise<unknown> => readConfig()?.retry?.
 
 export const defaultThresholds = async (): Promise<unknown> => readConfig()?.codexUsageSwitch
 
-// The `model:` line of every agent file in `dir` (name -> line), read-only. `dir` defaults to the agents folder omp
-// loads: `<PI_CODING_AGENT_DIR or ~/.omp/agent>/agents`, the same base readConfig uses. Undefined when it cannot
-// be read; a file without a model line is skipped.
-export const readAgentModelLines = (dir?: string): Record<string, string> | undefined => {
+// ---- Reading the agents' `model:` lines (read-only) ----
+// omp reads an agent file as YAML frontmatter, needs a `name` and a `description`, and takes `model` as a string or
+// a list of strings. This reads just those fields; there is no YAML parser in this repo, so the forms omp's own
+// agent files use are handled here: a plain, "double" or 'single' quoted scalar, an inline `[a, b]` list, a block
+// list (`- a` lines), and a trailing ` # comment` (a '#' inside quotes or glued to a word is part of the value).
+// A value it cannot read (an unterminated quote or bracket, no value) gives no line for that agent.
+
+// `text` up to a ` #` comment that sits outside quotes; undefined when a quote is left open.
+function stripComment(text: string): string | undefined {
+  let quote = ""
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]
+    if (quote) {
+      if (c === "\\" && quote === '"') i++
+      else if (c === quote) quote = ""
+    } else if ((c === '"' || c === "'") && (i === 0 || /[\s\[,]/.test(text[i - 1]))) quote = c
+    else if (c === "#" && (i === 0 || /\s/.test(text[i - 1]))) return text.slice(0, i).trim()
+  }
+  return quote ? undefined : text.trim()
+}
+
+// One scalar: quotes removed, or undefined when it is empty or its quote is not closed.
+function scalar(raw: string): string | undefined {
+  const t = raw.trim()
+  const q = t[0]
+  if (q === '"' || q === "'") {
+    if (t.length < 2 || !t.endsWith(q)) return undefined
+    const inner = t.slice(1, -1)
+    return q === '"' ? inner.replace(/\\(["\\])/g, "$1") : inner.replace(/''/g, "'")
+  }
+  return t || undefined
+}
+
+// The items of an inline list `[a, "b, c"]`, split on commas outside quotes; undefined when it is not closed.
+function inlineList(text: string): string[] | undefined {
+  if (!text.endsWith("]")) return undefined
+  const items: string[] = []
+  let cur = ""
+  let quote = ""
+  for (const c of text.slice(1, -1)) {
+    if (quote) {
+      if (c === quote) quote = ""
+      cur += c
+    } else if (c === '"' || c === "'") {
+      quote = c
+      cur += c
+    } else if (c === ",") {
+      items.push(cur)
+      cur = ""
+    } else cur += c
+  }
+  if (quote) return undefined
+  items.push(cur)
+  const out = items.map((i) => (i.trim() ? scalar(i) : "")).filter((i) => i !== "")
+  return out.every((i) => i !== undefined) ? (out as string[]) : undefined
+}
+
+// The value of top-level `key` in a frontmatter block as one comma-joined string, or undefined.
+export function frontmatterValue(front: string, key: string): string | undefined {
+  const rows = front.split("\n")
+  const at = rows.findIndex((r) => r.startsWith(`${key}:`))
+  if (at < 0) return undefined
+  const rest = stripComment(rows[at].slice(key.length + 1))
+  if (rest === undefined) return undefined
+  let items: (string | undefined)[]
+  if (/^[>|][+-]?\d*$/.test(rest)) {
+    // A folded (>) or literal (|) block scalar: the indented lines that follow, as one string.
+    const body: string[] = []
+    for (const row of rows.slice(at + 1)) {
+      if (row.trim() && !/^\s/.test(row)) break
+      body.push(row.trim())
+    }
+    const text = (rest.startsWith(">") ? body.join(" ") : body.join("\n")).trim()
+    return text.split(",").map((p) => p.trim()).filter(Boolean).join(", ") || undefined
+  }
+  if (rest.startsWith("[")) items = inlineList(rest) ?? [undefined]
+  else if (rest) items = [scalar(rest)]
+  else {
+    items = []
+    for (const row of rows.slice(at + 1)) {
+      const m = /^\s*-\s+(.*)$/.exec(row)
+      if (!m) break
+      const v = stripComment(m[1])
+      items.push(v === undefined ? undefined : scalar(v))
+    }
+  }
+  if (items.length === 0 || items.some((i) => i === undefined)) return undefined
+  return (items as string[]).map((i) => i.trim()).filter(Boolean).join(", ") || undefined
+}
+
+// Limits on what is read from one agents folder: file size, and how many files. A file over the size limit, or
+// beyond the count, is skipped and its agent has no line.
+export const MAX_AGENT_FILE_BYTES = 65536
+export const MAX_AGENT_FILES = 300
+
+// The text of a regular file of at most MAX_AGENT_FILE_BYTES, or undefined. The file is opened non-blocking and
+// checked through the open descriptor (after symlinks are followed), so a FIFO, a device such as /dev/zero or a
+// directory is never read and a swap between check and open cannot make the read wait. Always closes.
+function readRegularFile(path: string): string | undefined {
+  let fd: number | undefined
   try {
-    const base = dir ?? join(process.env.PI_CODING_AGENT_DIR || join(homedir(), ".omp", "agent"), "agents")
+    fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK)
+    const st = fstatSync(fd)
+    if (!st.isFile() || st.size > MAX_AGENT_FILE_BYTES) return undefined
+    const buf = Buffer.alloc(Math.min(st.size, MAX_AGENT_FILE_BYTES))
+    let got = 0
+    while (got < buf.length) {
+      const n = readSync(fd, buf, got, buf.length - got, got)
+      if (n <= 0) break
+      got += n
+    }
+    return buf.subarray(0, got).toString("utf8")
+  } catch {
+    return undefined
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd)
+      } catch {}
+    }
+  }
+}
+
+// name -> `model:` line for the agent files in one folder, as omp loads them: files in localeCompare order, the
+// first agent of a name wins, and a file omp would drop (no frontmatter, no name or description, or the reserved
+// names `main` and `sub`) is left out; so is an agent with no readable model line, but `names` still lists it so a
+// higher-precedence folder hides a lower one's agent of that name. undefined when the folder cannot be listed.
+function folderLines(dir: string): { lines: Record<string, string>; names: string[] } | undefined {
+  let files: string[]
+  try {
+    files = readdirSync(dir).filter((f) => f.endsWith(".md")).sort((a, b) => a.localeCompare(b)).slice(0, MAX_AGENT_FILES)
+  } catch {
+    return undefined
+  }
+  const lines: Record<string, string> = {}
+  const names: string[] = []
+  for (const file of files) {
+    try {
+      const front = /^---\r?\n([\s\S]*?)\r?\n---/.exec(readRegularFile(join(dir, file)) ?? "")?.[1]?.replace(/\r\n?/g, "\n")
+      if (front === undefined) continue
+      const name = frontmatterValue(front, "name")
+      if (!name || ["main", "sub"].includes(name.trim().toLowerCase())) continue
+      if (!frontmatterValue(front, "description") && !/^description:\s*[>|]/m.test(front)) continue
+      if (names.includes(name)) continue
+      names.push(name)
+      const line = frontmatterValue(front, "model")
+      if (line) lines[name] = line
+    } catch {
+      // an unreadable file is skipped
+    }
+  }
+  return { lines, names }
+}
+
+// The nearest `<dir>/.omp/agents` directory at or above `cwd`, the way omp finds its project agents.
+function projectAgentsDir(cwd: string): string | undefined {
+  let dir = cwd
+  for (let i = 0; i < 64; i++) {
+    const candidate = join(dir, ".omp", "agents")
+    try {
+      if (statSync(candidate).isDirectory()) return candidate
+    } catch {}
+    const up = dirname(dir)
+    if (up === dir) return undefined
+    dir = up
+  }
+  return undefined
+}
+
+// Agent name -> `model:` line, merged the way omp merges agent sources: project agents (the nearest
+// `.omp/agents` above `cwd`) first, then the user folder (`dir`, default `<PI_CODING_AGENT_DIR or ~/.omp/agent>/agents`);
+// the first folder to define a name wins. Not covered: agents from installed packages or marketplace plugins and
+// omp's bundled agents, which need omp's own plugin resolution (see omp/README.md, "Session slots"). Never throws;
+// undefined when no folder could be read.
+export const readAgentModelLines = (dir?: string, cwd?: string): Record<string, string> | undefined => {
+  try {
+    const user = dir ?? join(process.env.PI_CODING_AGENT_DIR || join(homedir(), ".omp", "agent"), "agents")
+    const projectDir = cwd ? projectAgentsDir(cwd) : undefined
+    const folders = [projectDir ? folderLines(projectDir) : undefined, folderLines(user)]
+    if (folders.every((f) => f === undefined)) return undefined
     const out: Record<string, string> = {}
-    for (const file of readdirSync(base).filter((f) => f.endsWith(".md")).sort()) {
-      const front = /^---\r?\n([\s\S]*?)\r?\n---/.exec(readFileSync(join(base, file), "utf8"))?.[1] ?? ""
-      const line = /^model:\s*(.+?)\s*$/m.exec(front)?.[1]?.replace(/^(["'])(.*)\1$/, "$2").trim()
-      if (line) out[file.slice(0, -3)] = line
+    const seen = new Set<string>()
+    for (const f of folders) {
+      if (!f) continue
+      for (const name of f.names) {
+        if (seen.has(name)) continue
+        seen.add(name)
+        if (f.lines[name]) out[name] = f.lines[name]
+      }
     }
     return out
   } catch {

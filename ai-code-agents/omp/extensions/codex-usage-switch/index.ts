@@ -12,7 +12,7 @@
 // /codex-guard command (off for a set time, then on again; read at every prompt and spawn, see ../codex-guard/).
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
-import { closeSync, constants, fstatSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs"
+import { closeSync, constants, fstatSync, opendirSync, openSync, readFileSync, readSync, statSync } from "node:fs"
 import { defaultGuardPath, readGuard, resolveGuardMs } from "../codex-guard/state.ts"
 import { CODEX_PROVIDER, DEFAULT_THRESHOLDS, expandPatterns, newState, parseSelector, resolveSlotThresholds, slotOf, step, subagentChoice, type Slot, type State, type Thresholds } from "./decide.ts"
 
@@ -145,6 +145,34 @@ export function frontmatterValue(front: string, key: string): string | undefined
 // beyond the count, is skipped and its agent has no line.
 export const MAX_AGENT_FILE_BYTES = 65536
 export const MAX_AGENT_FILES = 300
+// The listing itself is bounded too: at most this many directory entries are read from one folder. omp loads in
+// name order, so a partly read folder cannot give a trustworthy "first 300"; a folder over the limit counts as
+// unreadable (no agent lines from it). Far above any real agents folder.
+export const MAX_AGENT_DIR_ENTRIES = 5000
+
+// The `.md` file names in `dir`, sorted the way omp loads them, read entry by entry and stopped one past `limit`
+// (`truncated`). `entries` is how many directory entries were read. undefined when the folder cannot be opened.
+// The handle is always closed.
+export function listAgentFiles(dir: string, limit: number = MAX_AGENT_DIR_ENTRIES): { files: string[]; entries: number; truncated: boolean } | undefined {
+  let handle: ReturnType<typeof opendirSync> | undefined
+  try {
+    handle = opendirSync(dir)
+    const files: string[] = []
+    let entries = 0
+    for (let e = handle.readSync(); e !== null; e = handle.readSync()) {
+      entries++
+      if (entries > limit) return { files: [], entries, truncated: true }
+      if (e.name.endsWith(".md")) files.push(e.name)
+    }
+    return { files: files.sort((a, b) => a.localeCompare(b)), entries, truncated: false }
+  } catch {
+    return undefined
+  } finally {
+    try {
+      handle?.closeSync()
+    } catch {}
+  }
+}
 
 // The text of a regular file of at most MAX_AGENT_FILE_BYTES, or undefined. The file is opened non-blocking and
 // checked through the open descriptor (after symlinks are followed), so a FIFO, a device such as /dev/zero or a
@@ -179,12 +207,9 @@ function readRegularFile(path: string): string | undefined {
 // names `main` and `sub`) is left out; so is an agent with no readable model line, but `names` still lists it so a
 // higher-precedence folder hides a lower one's agent of that name. undefined when the folder cannot be listed.
 function folderLines(dir: string): { lines: Record<string, string>; names: string[] } | undefined {
-  let files: string[]
-  try {
-    files = readdirSync(dir).filter((f) => f.endsWith(".md")).sort((a, b) => a.localeCompare(b)).slice(0, MAX_AGENT_FILES)
-  } catch {
-    return undefined
-  }
+  const listing = listAgentFiles(dir)
+  if (!listing || listing.truncated) return undefined
+  const files = listing.files.slice(0, MAX_AGENT_FILES)
   const lines: Record<string, string> = {}
   const names: string[] = []
   for (const file of files) {
@@ -324,6 +349,9 @@ export function makeExtension(deps: Deps = {}) {
       if (ctx?.agent?.kind === "sub") return
       try {
         if (typeof ctx?.isIdle === "function" && !ctx.isIdle()) return
+        // Read the guard first, for any parent model and before usage is read, so the "back on" line is not lost to
+        // an early return (a hand-picked Claude model, unreadable usage). It never changes a model.
+        const guardOff = await guardNow(ctx, true)
         const model = keyOf(ctx?.model)
         if (!model) return
         const isCodex = model.startsWith(`${CODEX_PROVIDER}/`)
@@ -335,7 +363,6 @@ export function makeExtension(deps: Deps = {}) {
         const reports = [...(await readReports(ctx, CODEX_PROVIDER)), ...(isCodex ? await readReports(ctx, "anthropic") : [])]
         const chain = isCodex ? ((await readChains(ctx)) as any)?.[model] : undefined
         const before = state
-        const guardOff = await guardNow(ctx, true)
         const { state: next, action } = step(state, { model, reports, chain, now: now(), thresholds: await thresholds(ctx, "orchestrator"), guardOff })
         state = next
         if (action.type === "say") return tell(ctx, action.line)

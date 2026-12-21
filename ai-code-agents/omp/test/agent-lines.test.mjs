@@ -186,3 +186,31 @@ test("reader: folded and literal block scalars give the text, not the marker", (
   for (const n of ["folded", "literal", "keep"]) assert.equal(lines[n], WORK, n)
   assert.equal(lines.empty, undefined)
 })
+
+// ---- the folder listing is bounded ----
+
+test("listing: a folder over the entry limit is cut off after limit + 1 entries and gives no agent lines", async () => {
+  const { listAgentFiles, MAX_AGENT_DIR_ENTRIES } = await import(join(ompRoot, "extensions/codex-usage-switch/index.ts"))
+  const d = tmp()
+  for (let i = 0; i < 40; i++) agent(d, `a${String(i).padStart(3, "0")}.md`, `model: ${WORK}`, `name: n${i}\ndescription: 'x'\n`)
+  const cut = listAgentFiles(d, 10)
+  assert.equal(cut.truncated, true)
+  assert.equal(cut.entries, 11) // stopped as soon as the limit was passed, not after reading all 40
+  const whole = listAgentFiles(d, 40)
+  assert.equal(whole.truncated, false)
+  assert.equal(whole.files.length, 40)
+  assert.equal(listAgentFiles(join(d, "missing"), 10), undefined)
+  assert.ok(MAX_AGENT_DIR_ENTRIES >= 1000)
+})
+
+test("listing: a real folder over the default limit has no agent lines; one at the limit still reads (300-file cap unchanged)", async () => {
+  const { MAX_AGENT_DIR_ENTRIES, MAX_AGENT_FILES } = await import(join(ompRoot, "extensions/codex-usage-switch/index.ts"))
+  const big = tmp()
+  agent(big, "good.md", `model: ${WORK}`)
+  for (let i = 0; i < MAX_AGENT_DIR_ENTRIES; i++) writeFileSync(join(big, `x${i}.txt`), "")
+  assert.equal(readInChild(big)?.good, undefined, "over the limit: no lines")
+  const ok = tmp()
+  agent(ok, "good.md", `model: ${WORK}`)
+  for (let i = 0; i < MAX_AGENT_FILES + 5; i++) writeFileSync(join(ok, `y${i}.txt`), "")
+  assert.deepEqual(readInChild(ok), { good: WORK })
+})

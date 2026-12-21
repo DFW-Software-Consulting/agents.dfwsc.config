@@ -315,7 +315,7 @@ inside the reserve, before any request). `omp/extensions/codex-guard/` adds one 
   for a full path), shared by all sessions and surviving restarts; it is never in `config.yml`. No timers run:
   every prompt, subagent spawn, startup screen and status read compares the clock to the stored time, so a
   running session returns to the normal limits at its next prompt or spawn (one line "ChatGPT guard is back on",
-  once per session) and the reserve comes back at the same moment. A missing, corrupt or non-numeric file, or an
+  once per session, for any parent model, a hand-picked one included, which is never changed) and the reserve comes back at the same moment. A missing, corrupt or non-numeric file, or an
   expiry further ahead than the duration (the clock was changed), means the guard is on. Writes are atomic.
 - The duration is `codexUsageSwitch.guardOffHours` in `config.yml` (default 5, a number above 0 up to 336);
   an invalid value uses 5 and adds to the usual single threshold warning.
@@ -368,7 +368,7 @@ Keep these for this session?
   (`$PI_CODING_AGENT_DIR` or `~/.omp/agent`, then `agents/`); the first to define a name wins. A file is read as omp
   reads it: YAML frontmatter that needs a `name` and a `description`, and a `model:` given as a plain, quoted,
   inline-list (`[a, b]`), block-list or block-scalar (`>-`, `|`) value, with a trailing ` # comment` ignored (a `#` inside quotes or glued to a
-  word is kept); an unreadable value gives that agent no line. Files load in omp's order (`localeCompare` on the file name), the first agent of a name wins, and the names `main` and `sub` are not agents. Only regular files (symlinks followed) of at most 64 KB are read, at most 300 per folder, opened non-blocking and checked on the open descriptor, so a FIFO, a device or an oversized file in a cloned repo's `.omp/agents` is skipped (that agent has no line) and never stalls startup. Not covered: agents from installed packages or
+  word is kept); an unreadable value gives that agent no line. Files load in omp's order (`localeCompare` on the file name), the first agent of a name wins, and the names `main` and `sub` are not agents. Only regular files (symlinks followed) of at most 64 KB are read, at most 300 per folder, read from a listing that stops after 5000 directory entries (a folder with more counts as unreadable and gives no agent lines, because a partly read folder cannot give omp's first 300 by name), opened non-blocking and checked on the open descriptor, so a FIFO, a device or an oversized file in a cloned repo's `.omp/agents` is skipped (that agent has no line) and never stalls startup. Not covered: agents from installed packages or
   marketplace plugins and omp's bundled agents, which need omp's own plugin resolution (none of the slot agents here
   comes from them). Among agents whose first declared role is the slot's role
   (`sub-work`, `sub-deep`, `sub-small`) the most common line, ties to the earliest agent name. If no agent declares

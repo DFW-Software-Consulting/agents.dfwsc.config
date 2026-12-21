@@ -122,6 +122,7 @@ function switchHarness({ left = [80, 80], path = dir(), clock = clockOf(), thres
   }
   const cur = { model }
   const u = usage(clock, left)
+  const flags = { failReads: false }
   const pi = {
     on: (e, f) => void (handlers[e] = f),
     setModel: async (m) => (calls.setModel.push(`${m.provider}/${m.id}`), (cur.model = m), true),
@@ -137,9 +138,9 @@ function switchHarness({ left = [80, 80], path = dir(), clock = clockOf(), thres
     agent: kind ? { kind } : undefined,
     modelRegistry: { find: (p, i) => models[`${p}/${i}`] },
   })
-  makeSwitch({ env, now: () => clock.now(), guardPath: path, readReports: async (_c, p) => u.reports.filter((r) => r.provider === p), readChains: async () => CHAINS, readRoles: async () => ROLES, readThresholds: async () => thresholds })(pi)
+  makeSwitch({ env, now: () => clock.now(), guardPath: path, readReports: async (_c, p) => (flags.failReads ? Promise.reject(new Error("no usage")) : u.reports.filter((r) => r.provider === p)), readChains: async () => CHAINS, readRoles: async () => ROLES, readThresholds: async () => thresholds })(pi)
   const spawn = (which) => handlers.before_subagent_spawn(spawnEvent({ declared: SPAWNS[which][0], roles: ROLES }), ctx())
-  return { handlers, calls, ctx, cur, clock, path, u, spawn, input: () => handlers.input({ text: "hi" }, ctx()) }
+  return { handlers, calls, ctx, cur, clock, path, u, flags, spawn, input: () => handlers.input({ text: "hi" }, ctx()) }
 }
 
 test("guard on (control): at 19% and 5% the parent and each subagent slot move to Claude", async () => {
@@ -666,4 +667,51 @@ test("one Codex-only check: guardOffResult alone keeps Claude, OpenCode Go and o
   assert.equal(guardExt.guardOffResult("openai-codex", r, off).state, "healthy")
   assert.equal(guardExt.guardOffResult("openai-codex", { state: "depleted" }, off).state, "depleted")
   assert.equal(guardExt.guardOffResult("openai-codex", r, () => false).state, "reserve")
+})
+
+// ---- the "back on" line shows for any parent model ----
+
+const backOn = (h) => h.calls.notify.filter((m) => /ChatGPT guard is back on/.test(m)).length
+
+test("expiry notice: a parent on a hand-picked Claude model is told once, and its model is not changed", async () => {
+  const h = switchHarness({ left: [19, 80] })
+  writeOff(h.path, T0, FIVE)
+  await h.handlers.session_start({}, h.ctx())
+  h.cur.model = { provider: "anthropic", id: "claude-opus-5-5" } // picked by hand
+  h.clock.t = T0 + FIVE
+  await h.input()
+  await h.input()
+  assert.equal(backOn(h), 1)
+  assert.deepEqual(h.calls.setModel, [])
+})
+
+test("expiry notice: a session that started on Claude with the guard off is told when it ends", async () => {
+  const h = switchHarness({ left: [80, 80], model: { provider: "anthropic", id: "claude-opus-5-5" } })
+  writeOff(h.path, T0, FIVE)
+  await h.handlers.session_start({}, h.ctx())
+  assert.equal(backOn(h), 0)
+  h.clock.t = T0 + FIVE
+  await h.input()
+  assert.equal(backOn(h), 1)
+  assert.deepEqual(h.calls.setModel, [])
+})
+
+test("expiry notice: unreadable usage does not hide it, and no notice without having seen the guard off or after /codex-guard on", async () => {
+  const h = switchHarness({ left: [80, 80] })
+  writeOff(h.path, T0, FIVE)
+  await h.handlers.session_start({}, h.ctx())
+  h.flags.failReads = true
+  h.clock.t = T0 + FIVE
+  await h.input()
+  assert.equal(backOn(h), 1)
+  const never = switchHarness({ left: [80, 80], model: { provider: "anthropic", id: "claude-opus-5-5" } })
+  await never.handlers.session_start({}, never.ctx())
+  await never.input()
+  assert.equal(backOn(never), 0)
+  const early = switchHarness({ left: [80, 80], model: { provider: "anthropic", id: "claude-opus-5-5" } })
+  writeOff(early.path, T0, FIVE)
+  await early.handlers.session_start({}, early.ctx())
+  clearOff(early.path)
+  await early.input()
+  assert.equal(backOn(early), 0)
 })

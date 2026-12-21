@@ -8,10 +8,12 @@
 // - Usage comes from omp's own cache (authStorage.usage.reports, the call behind `omp usage`), so this adds
 //   no polling of its own.
 // - Any error is swallowed: a prompt is never blocked and the model is left as it is.
-// Off switch: OMP_CODEX_USAGE_SWITCH=off in the environment.
+// Off switches: OMP_CODEX_USAGE_SWITCH=off in the environment (this extension is not loaded at all), and the
+// /codex-guard command (off for a set time, then on again; read at every prompt and spawn, see ../codex-guard/).
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { readdirSync, readFileSync } from "node:fs"
+import { defaultGuardPath, readGuard, resolveGuardMs } from "../codex-guard/state.ts"
 import { CODEX_PROVIDER, DEFAULT_THRESHOLDS, expandPatterns, newState, parseSelector, resolveSlotThresholds, slotOf, step, subagentChoice, type Slot, type State, type Thresholds } from "./decide.ts"
 
 export type Deps = {
@@ -21,6 +23,7 @@ export type Deps = {
   readChains?: (ctx: any) => Promise<unknown>
   readRoles?: (ctx: any) => Promise<Record<string, unknown> | undefined>
   readThresholds?: (ctx: any) => Promise<unknown> // the raw `codexUsageSwitch` section of config.yml
+  guardPath?: string // the /codex-guard state file (see ../codex-guard/state.ts)
 }
 
 type Pi = {
@@ -99,22 +102,41 @@ export function makeExtension(deps: Deps = {}) {
     let subStates: Partial<Record<Slot, State>> = {}
     let loaded: Record<Slot, Thresholds> | undefined
     let warned = false
+    let guardMs = resolveGuardMs(undefined).ms
+    let sawOff = false // this session saw the guard off, so an expiry gets one "back on" line
+    const guardPath = deps.guardPath ?? defaultGuardPath(env)
 
     // Thresholds are read once per session; an invalid config warns once and keeps the defaults.
     const thresholds = async (ctx: any, slot: Slot): Promise<Thresholds> => {
       if (!loaded) {
         try {
-          const out = resolveSlotThresholds(await readThresholds(ctx))
+          const raw = await readThresholds(ctx)
+          const out = resolveSlotThresholds(raw)
+          const hours = resolveGuardMs(raw)
+          guardMs = hours.ms
           loaded = out.slots
-          if (out.warning && !warned) {
+          const warning = [out.warning, hours.warning].filter(Boolean).join(" ")
+          if (warning && !warned) {
             warned = true
-            tell(ctx, out.warning)
+            tell(ctx, warning)
           }
         } catch {
           loaded = resolveSlotThresholds(undefined).slots
         }
       }
       return loaded[slot] ?? DEFAULT_THRESHOLDS
+    }
+
+    // The guard switch right now. Needs the configured duration, so thresholds are loaded first.
+    const guardNow = async (ctx: any, say: boolean) => {
+      await thresholds(ctx, "orchestrator")
+      const g = readGuard(guardPath, now(), guardMs)
+      if (g.off) sawOff = true
+      else if (sawOff && say) {
+        sawOff = false
+        if (g.expired) tell(ctx, "ChatGPT guard is back on")
+      }
+      return g.off
     }
 
     const check = async (ctx: any) => {
@@ -132,7 +154,8 @@ export function makeExtension(deps: Deps = {}) {
         const reports = [...(await readReports(ctx, CODEX_PROVIDER)), ...(isCodex ? await readReports(ctx, "anthropic") : [])]
         const chain = isCodex ? ((await readChains(ctx)) as any)?.[model] : undefined
         const before = state
-        const { state: next, action } = step(state, { model, reports, chain, now: now(), thresholds: await thresholds(ctx, "orchestrator") })
+        const guardOff = await guardNow(ctx, true)
+        const { state: next, action } = step(state, { model, reports, chain, now: now(), thresholds: await thresholds(ctx, "orchestrator"), guardOff })
         state = next
         if (action.type === "say") return tell(ctx, action.line)
         if (action.type !== "switch" && action.type !== "back") return
@@ -164,6 +187,7 @@ export function makeExtension(deps: Deps = {}) {
       savedThinking = undefined
       loaded = undefined
       warned = false
+      sawOff = false
       subStates = {}
       await check(ctx)
     })
@@ -182,7 +206,8 @@ export function makeExtension(deps: Deps = {}) {
         const reports = [...(await readReports(ctx, CODEX_PROVIDER)), ...(await readReports(ctx, "anthropic"))]
         const chains = await readChains(ctx)
         const slot = slotOf(event) // the declared role (event.modelRole); patterns are already resolved ids
-        const out = subagentChoice(subStates[slot] ?? newState(), { patterns, roles: roles ?? (await readRoles(ctx)), reports, chains, now: now(), thresholds: await thresholds(ctx, slot) })
+        const guardOff = await guardNow(ctx, false)
+        const out = subagentChoice(subStates[slot] ?? newState(), { patterns, roles: roles ?? (await readRoles(ctx)), reports, chains, now: now(), thresholds: await thresholds(ctx, slot), guardOff })
         subStates[slot] = out.state
         if (out.line) tell(ctx, out.line)
         if (!out.target) return undefined

@@ -288,6 +288,39 @@ is merged and pulled in the primary checkout; no config line is needed. Checked 
 (`omp -p -e <copy>`): the parent moved to Claude before its first request and an `executor` worker ran on
 `anthropic/claude-sonnet-5-5` (session log). Switching back is only tested with fixtures.
 
+### Turning the ChatGPT guard off (`/codex-guard`)
+
+Two guards keep ChatGPT/Codex from being used to the end: ours (the early switch above, at each slot's limit) and
+omp's own usage reserve (`retry.usageAwareFallback` with `usageReservePct`, which leaves a Codex model once it is
+inside the reserve, before any request). `omp/extensions/codex-guard/` adds one command for both:
+
+- `/codex-guard off` turns the guard off for 5 hours from when it is typed, then it is on again by itself. Typing
+  `off` again restarts the 5 hours. `/codex-guard on` ends it early. `/codex-guard` shows the status: on or off
+  (with the time it comes back, local), the percent left when readable, and each slot's limit. Anything else
+  prints the usage line and changes nothing.
+- While off, nothing moves a Codex model to Claude early, for the parent or any subagent: guard A does nothing,
+  and omp's reserve is lifted **for `openai-codex` only** (the same way `free-model-reserve` wraps
+  `authStorage.health.model`, a `reserve` result is reported healthy). Claude, OpenCode Go and every other
+  provider keep their reserve. When a request then fails for being out of usage, or omp reports Codex depleted,
+  the existing fallback chains take over (Opus, Sonnet).
+- A parent the guard had already moved to Claude goes back to its Codex model at the next prompt, unless a fresh
+  report shows Codex really out (0% left). A model picked by hand is never changed.
+- The expiry is stored in `~/.local/state/omp-codex-guard/state.json` (`XDG_STATE_HOME`, or `OMP_CODEX_GUARD_STATE`
+  for a full path), shared by all sessions and surviving restarts; it is never in `config.yml`. No timers run:
+  every prompt, subagent spawn, startup screen and status read compares the clock to the stored time, so a
+  running session returns to the normal limits at its next prompt or spawn (one line "ChatGPT guard is back on",
+  once per session) and the reserve comes back at the same moment. A missing, corrupt or non-numeric file, or an
+  expiry further ahead than the duration (the clock was changed), means the guard is on. Writes are atomic.
+- The duration is `codexUsageSwitch.guardOffHours` in `config.yml` (default 5, a number above 0 up to 336);
+  an invalid value uses 5 and adds to the usual single threshold warning.
+- `OMP_CODEX_USAGE_SWITCH=off` at launch still works as before: it removes the early switch (guard A) for that
+  session for good. It does not touch omp's reserve; `/codex-guard off` does both for a time. The status says
+  when the variable is set.
+- The startup screen shows `ChatGPT guard: off until 9:40 PM, using it until it runs out` first when off, and its
+  rows show what will really run (Codex, unless a report shows it out).
+- Not tested live: a real omp session with the command typed, and omp's own reserve against a real Codex plan.
+  The command shape and the `health.model` wrap are checked against the installed binary's source and fakes.
+
 ## Session slots
 
 `omp/extensions/session-slots/` shows, at the start of a fresh interactive session, what each of four slots runs

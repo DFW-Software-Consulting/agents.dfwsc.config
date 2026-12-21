@@ -7,6 +7,7 @@ import test from "node:test"
 import { fileURLToPath } from "node:url"
 
 const ompRoot = join(dirname(fileURLToPath(import.meta.url)), "..")
+const NO_GUARD = join(process.env.TMPDIR || "/tmp", "no-such-codex-guard-state", "state.json") // never exists: the guard stays on
 const { resolveSlotThresholds, slotOf } = await import(join(ompRoot, "extensions/codex-usage-switch/decide.ts"))
 const { makeExtension, readAgentModelLines } = await import(join(ompRoot, "extensions/codex-usage-switch/index.ts"))
 const { makeExtension: makeSlots } = await import(join(ompRoot, "extensions/session-slots/index.ts"))
@@ -39,7 +40,7 @@ function harness({ config, left5 = 80, left7 = 80, model = ASTRA } = {}) {
   const notify = []
   const set = []
   const usage = { left5, left7 }
-  makeExtension({
+  makeExtension({ guardPath: NO_GUARD,
     now: () => NOW,
     readReports: async (_c, p) => [report("openai-codex", usage.left5, usage.left7), report("anthropic", 90, 90)].filter((r) => r.provider === p),
     readChains: async () => CHAINS,
@@ -338,7 +339,7 @@ test("a parent model switch at startup leaves the Orchestrator row accurate in e
     const tracked = []
     const ctx = { model: { provider: "openai-codex", id: "gpt-6.3-astra" }, hasUI: true, isIdle: () => true, sessionManager: { getEntries: () => [] }, ui: { notify() {}, confirm: async (t, m) => (confirm.push(m), true) }, modelRegistry: { find: (p, i) => ({ provider: p, id: i }) } }
     const pi = { on: (e, f) => (handlers[e] ??= []).push(f), setModel: async (m) => ((ctx.model = { provider: m.provider, id: m.id }), true), getThinkingLevel: () => "medium", setThinkingLevel() {} }
-    const common = { now: () => NOW, readReports: async (_c, p) => [report("openai-codex", 19, 80), report("anthropic", 90, 90)].filter((r) => r.provider === p), readChains: async () => CHAINS, readRoles: async () => ROLES, readThresholds: async () => undefined }
+    const common = { guardPath: NO_GUARD, now: () => NOW, readReports: async (_c, p) => [report("openai-codex", 19, 80), report("anthropic", 90, 90)].filter((r) => r.provider === p), readChains: async () => CHAINS, readRoles: async () => ROLES, readThresholds: async () => undefined }
     const install = { "switch-first": [() => makeExtension(common)(pi), () => makeSlots({ ...common, readAgentLines: async () => AGENTS_MAIN, track: (p) => tracked.push(p) })(pi)], "screen-first": [() => makeSlots({ ...common, readAgentLines: async () => AGENTS_MAIN, track: (p) => tracked.push(p) })(pi), () => makeExtension(common)(pi)] }[order]
     for (const f of install) f()
     for (const f of handlers.session_start) await f({}, ctx)

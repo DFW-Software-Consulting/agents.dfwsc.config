@@ -9,6 +9,7 @@
 //   follow in the background, and nothing is shown if the session has moved on). Unreadable quota shows "usage unknown".
 // - If omp has no ui.confirm, the same text goes out as a notification.
 // Off switch: OMP_SESSION_SLOTS=off in the environment.
+import { defaultGuardPath, readGuard, resolveGuardMs } from "../codex-guard/state.ts"
 import { resolveSlotThresholds } from "../codex-usage-switch/decide.ts"
 import { defaultChains, defaultReports, defaultRoles, defaultThresholds, readAgentModelLines } from "../codex-usage-switch/index.ts"
 import { buildRows, formatScreen, skipReason } from "./decide.ts"
@@ -21,6 +22,7 @@ export type Deps = {
   readRoles?: (ctx: any) => Promise<Record<string, unknown> | undefined>
   readThresholds?: (ctx: any) => Promise<unknown>
   readAgentLines?: (ctx: any) => Promise<Record<string, string> | undefined> // agent name -> `model:` line
+  guardPath?: string // the /codex-guard state file
   track?: (pending: Promise<unknown>) => void // lets a test wait for the dialog
 }
 
@@ -54,6 +56,7 @@ export function makeExtension(deps: Deps = {}) {
     const readThresholds = deps.readThresholds ?? defaultThresholds
     const readAgentLines = deps.readAgentLines ?? (async () => readAgentModelLines())
 
+    const guardPath = deps.guardPath ?? defaultGuardPath(env)
     let generation = 0 // bumped on every session_start, so a late result for an earlier session is dropped
 
     // Everything slow happens here, off the handler: the reads run in parallel, errors are swallowed, and nothing
@@ -72,7 +75,8 @@ export function makeExtension(deps: Deps = {}) {
         const slotThresholds = resolveSlotThresholds(rawThresholds).slots
         const model = ctx?.model?.provider && ctx?.model?.id ? `${ctx.model.provider}/${ctx.model.id}` : undefined
         const reports = codex && claude ? [...codex, ...claude] : []
-        const text = formatScreen(buildRows({ model, agentLines, roles, chains, reports, now: now(), slotThresholds }))
+        const guard = readGuard(guardPath, now(), resolveGuardMs(rawThresholds).ms)
+        const text = formatScreen(buildRows({ model, agentLines, roles, chains, reports, now: now(), slotThresholds, guardOff: guard.off }), { guardOffUntil: guard.off ? guard.until : undefined })
         const ui = ctx.ui
         if (typeof ui?.confirm !== "function") {
           ui?.notify?.(`Session slots\n${text.replace(/\n\nKeep these.*$/, "")}`, "info")

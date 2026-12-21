@@ -207,6 +207,13 @@ function windowLeft(report: Obj, windowId: string, now: number): number | undefi
   return best
 }
 
+// Codex is really out: a fresh report shows 0% left (or less) in a shared 5-hour or 7-day window. Used by the
+// guard switch: with the guard off nothing moves a Codex slot early, but a parent the guard had already moved to
+// Claude stays there while Codex is out.
+export function codexExhausted(reports: readonly Obj[] | undefined, now: number, th: Thresholds = DEFAULT_THRESHOLDS): boolean {
+  return (Array.isArray(reports) ? reports : []).some((r) => isObj(r) && r.provider === CODEX_PROVIDER && fresh(r, now, th) && ["5h", "7d"].some((w) => { const left = windowLeft(r, w, now); return left !== undefined && left <= 0 }))
+}
+
 const fresh = (r: Obj, now: number, th: Thresholds = DEFAULT_THRESHOLDS) => isObj(r) && typeof r.fetchedAt === "number" && now - r.fetchedAt <= th.maxAgeMs
 
 export function assessCodex(reports: readonly Obj[] | undefined, now: number, th: Thresholds = DEFAULT_THRESHOLDS): Assessment {
@@ -294,7 +301,7 @@ export function evaluate(state: State, reports: readonly Obj[], now: number, th:
 // One check at a prompt boundary. `model` is "provider/id" without a thinking level; `chain` is that model's
 // configured fallback list. Returns the next state and what the wiring should do. After a successful switch
 // the wiring sets `lastModel` to the model it set; on failure it keeps the previous state.
-export function step(state: State, input: { model: string; reports: readonly Obj[]; chain?: unknown; now: number; thresholds?: Thresholds }): { state: State; action: Action } {
+export function step(state: State, input: { model: string; reports: readonly Obj[]; chain?: unknown; now: number; thresholds?: Thresholds; guardOff?: boolean }): { state: State; action: Action } {
   const { model, reports, now } = input
   const th = input.thresholds ?? DEFAULT_THRESHOLDS
   let s: State = state
@@ -304,6 +311,14 @@ export function step(state: State, input: { model: string; reports: readonly Obj
   s = ev.state
   const isCodex = model.startsWith(`${CODEX_PROVIDER}/`)
 
+  if (input.guardOff) {
+    // Guard off: nothing moves early. A parent the guard moved to Claude goes back unless Codex is really out.
+    if (!s.manual && s.switched && model === s.switched.to && !codexExhausted(reports, now, th)) {
+      const to = s.switched.from
+      return { state: { ...s, switched: undefined, said: [] }, action: { type: "back", to, line: `${TAG} ChatGPT guard is off: back to ${to}.` } }
+    }
+    return { state: s, action: { type: "none" } }
+  }
   if (th.enabled === false && !(s.switched && model === s.switched.to)) return { state: s, action: { type: "none" } }
   if (s.manual) {
     if (isCodex && s.latched && ev.codex.state === "low" && !said(s, "manual")) {
@@ -373,13 +388,13 @@ export function pickTarget(list: readonly string[], chains: unknown): { target?:
 // For a subagent about to start: when its first model (roles resolved through the active modelRoles) is a
 // Codex model and Codex is low, the Claude target to use instead, or undefined to keep it. The agent's own
 // next Claude entry wins (the agent author's stated choice); the model's fallback chain is the backup.
-export function subagentChoice(state: State, input: { patterns: readonly string[]; roles?: Record<string, unknown>; reports: readonly Obj[]; chains: unknown; now: number; thresholds?: Thresholds }): { state: State; target?: Target; source?: "agent role" | "fallback chain"; line?: string } {
+export function subagentChoice(state: State, input: { patterns: readonly string[]; roles?: Record<string, unknown>; reports: readonly Obj[]; chains: unknown; now: number; thresholds?: Thresholds; guardOff?: boolean }): { state: State; target?: Target; source?: "agent role" | "fallback chain"; line?: string } {
   const list = expandPatterns(input.patterns ?? [], input.roles)
   const parsed = list[0] ? parseSelector(list[0]) : undefined
   if (!parsed || parsed.provider !== CODEX_PROVIDER) return { state }
   const key = `${parsed.provider}/${parsed.id}`
   const th = input.thresholds ?? DEFAULT_THRESHOLDS
-  if (th.enabled === false) return { state }
+  if (th.enabled === false || input.guardOff) return { state }
   const ev = evaluate(state, input.reports, input.now, th)
   if (!ev.state.latched || ev.claude.state !== "ok") return { state: ev.state }
   const { target, source } = pickTarget(list, input.chains)

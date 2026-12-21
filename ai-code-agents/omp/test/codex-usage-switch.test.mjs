@@ -8,6 +8,7 @@ import test from "node:test"
 import { fileURLToPath } from "node:url"
 
 const ompRoot = join(dirname(fileURLToPath(import.meta.url)), "..")
+const NO_GUARD = join(process.env.TMPDIR || "/tmp", "no-such-codex-guard-state", "state.json") // never exists: the guard stays on
 const { assessCodex, assessClaude, chainTarget, expandPatterns, newState, step, subagentChoice, resolveThresholds, THRESHOLDS } = await import(join(ompRoot, "extensions/codex-usage-switch/decide.ts"))
 const { makeExtension } = await import(join(ompRoot, "extensions/codex-usage-switch/index.ts"))
 
@@ -255,7 +256,7 @@ function harness({ reports = [codex(80, 80), claude()], chains = CHAINS, model =
     agent: kind ? { kind } : undefined,
     modelRegistry: { find: (p, i) => models[`${p}/${i}`] },
   })
-  makeExtension({
+  makeExtension({ guardPath: NO_GUARD,
     now: () => NOW,
     readReports: async (_ctx, provider) => {
       if (throwOn === "reports") throw new Error("boom")
@@ -421,7 +422,7 @@ test("wiring: the subagent hook keeps Codex when usage is fine, unknown, or Clau
 
 test("wiring: OMP_CODEX_USAGE_SWITCH=off disables the extension", async () => {
   const handlers = {}
-  makeExtension({ env: { OMP_CODEX_USAGE_SWITCH: "off" }, readReports: async () => [], readChains: async () => ({}) })({ on: (e, f) => (handlers[e] = f) })
+  makeExtension({ guardPath: NO_GUARD, env: { OMP_CODEX_USAGE_SWITCH: "off" }, readReports: async () => [], readChains: async () => ({}) })({ on: (e, f) => (handlers[e] = f) })
   assert.deepEqual(Object.keys(handlers), [])
 })
 
@@ -481,7 +482,7 @@ test("wiring: configured thresholds reach the switch; an invalid config warns on
   const notify = []
   const cur = { model: { provider: "openai-codex", id: "gpt-6.3-astra" } }
   const set = []
-  makeExtension({
+  makeExtension({ guardPath: NO_GUARD,
     now: () => NOW,
     readReports: async (_c, p) => [codex(25, 80), claude()].filter((r) => r.provider === p),
     readChains: async () => CHAINS,
@@ -499,7 +500,7 @@ test("wiring: configured thresholds reach the switch; an invalid config warns on
   const h2 = {}
   const n2 = []
   const set2 = []
-  makeExtension({
+  makeExtension({ guardPath: NO_GUARD,
     now: () => NOW,
     readReports: async (_c, p) => [codex(25, 80), claude()].filter((r) => r.provider === p),
     readChains: async () => CHAINS,

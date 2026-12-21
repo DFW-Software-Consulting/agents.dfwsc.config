@@ -1,0 +1,435 @@
+// Tests for the ChatGPT/Codex guard switch (/codex-guard): off for a fixed time, then on again by itself. Covers
+// the state file, both guards (our early switch and omp's own usage reserve, lifted for Codex only), the
+// startup screen, and the command. Fake ctx, injected clock, state in a temp dir: no network, no model calls,
+// nothing under ~/.omp or ~/.local/state.
+
+import assert from "node:assert/strict"
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { dirname, join } from "node:path"
+import test from "node:test"
+import { fileURLToPath } from "node:url"
+import { spawnEvent } from "./spawn-event.mjs"
+
+const ompRoot = join(dirname(fileURLToPath(import.meta.url)), "..")
+const ext = (p) => import(join(ompRoot, "extensions", p))
+const { readGuard, writeOff, clearOff, resolveGuardMs, defaultGuardPath } = await ext("codex-guard/state.ts")
+const guardExt = await ext("codex-guard/index.ts")
+const { makeExtension: makeSwitch } = await ext("codex-usage-switch/index.ts")
+const { makeExtension: makeSlots } = await ext("session-slots/index.ts")
+const { buildRows, formatScreen } = await ext("session-slots/decide.ts")
+
+const T0 = Date.UTC(2026, 11, 20, 12, 0, 0)
+const MIN = 60 * 1000
+const HOUR = 60 * MIN
+const FIVE = 5 * HOUR
+const ASTRA = "openai-codex/gpt-6.3-astra"
+const CHAINS = {
+  [ASTRA]: ["anthropic/claude-opus-5-5:high"],
+  "openai-codex/gpt-6.2-sol": ["anthropic/claude-sonnet-5-5"],
+  "openai-codex/gpt-6-luna": ["anthropic/claude-haiku-5-5"],
+}
+const ROLES = {
+  default: ASTRA,
+  "sub-deep": ASTRA,
+  "sub-work": "openai-codex/gpt-6.2-sol",
+  "sub-small": "openai-codex/gpt-6-luna",
+  "claude-work": "anthropic/claude-sonnet-5-5",
+  "claude-small": "anthropic/claude-haiku-5-5",
+}
+const SPAWNS = {
+  mid: ["@sub-work, @claude-work", "anthropic/claude-sonnet-5-5"],
+  high: ["@sub-deep", "anthropic/claude-opus-5-5:high"],
+  low: ["@sub-small, @claude-small", "anthropic/claude-haiku-5-5"],
+}
+const dir = () => {
+  const d = join(mkdtempSync(join(tmpdir(), "codex-guard-")), "omp-codex-guard")
+  mkdirSync(d)
+  return join(d, "state.json")
+}
+const clockOf = (t = T0) => ({ t, now() { return this.t } })
+const limit = (c, id, left) => ({ id: `x:${id}`, scope: { windowId: id, shared: true }, window: { id, durationMs: 1, resetsAt: c.t + HOUR }, amount: { used: 100 - left, limit: 100, remaining: left, unit: "percent" } })
+const reportsOf = (c, l5, l7) => [
+  { provider: "openai-codex", fetchedAt: c.t - MIN, limits: [limit(c, "5h", l5), limit(c, "7d", l7)] },
+  { provider: "anthropic", fetchedAt: c.t - MIN, limits: [limit(c, "7d", 90)] },
+]
+const usage = (c, left) => ({ left, get reports() { return reportsOf(c, this.left[0], this.left[1]) } })
+
+// ---- state file ----
+
+test("state: off lasts until the expiry; one ms before is off, exactly at it is on and reads as expired", () => {
+  const p = dir()
+  const until = writeOff(p, T0, FIVE)
+  assert.equal(until, T0 + FIVE)
+  assert.deepEqual(readGuard(p, T0, FIVE), { off: true, until })
+  assert.equal(readGuard(p, until - 1, FIVE).off, true)
+  assert.deepEqual(readGuard(p, until, FIVE), { off: false, expired: true })
+  assert.equal(readGuard(p, until + HOUR, FIVE).off, false)
+})
+
+test("state: off typed twice restarts the time from the second typing; on ends it early without an expired mark", () => {
+  const p = dir()
+  writeOff(p, T0, FIVE)
+  const second = writeOff(p, T0 + 2 * HOUR, FIVE)
+  assert.equal(second, T0 + 7 * HOUR)
+  assert.equal(readGuard(p, T0 + 6 * HOUR, FIVE).off, true)
+  clearOff(p)
+  assert.deepEqual(readGuard(p, T0 + 3 * HOUR, FIVE), { off: false })
+})
+
+test("state: missing, corrupt, non-numeric and too-far-ahead expiries all mean on", () => {
+  const p = dir()
+  assert.equal(readGuard(p, T0, FIVE).off, false)
+  writeOff(p, T0, FIVE)
+  for (const body of ["{not json", "[]", "null", '{"offUntil":"soon"}', '{"offUntil":null}', '{"offUntil":1e999}', `{"offUntil":${T0 + FIVE + 1}}`, `{"offUntil":${T0 + 30 * HOUR}}`]) {
+    writeFileSync(p, body)
+    assert.equal(readGuard(p, T0, FIVE).off, false, body)
+  }
+  writeFileSync(p, `{"offUntil":${T0 + FIVE}}`)
+  assert.equal(readGuard(p, T0, FIVE).off, true) // exactly the limit is fine
+  assert.equal(readGuard(p, T0, 2 * HOUR).off, false) // the configured duration is the limit
+})
+
+test("state: the write is atomic (no temp file left) and the default path is a sibling state dir, not config.yml", () => {
+  const p = dir()
+  writeOff(p, T0, FIVE)
+  assert.equal(existsSync(`${p}.${process.pid}.tmp`), false)
+  assert.equal(JSON.parse(readFileSync(p, "utf8")).offUntil, T0 + FIVE)
+  assert.match(defaultGuardPath({ XDG_STATE_HOME: "/s" }), /^\/s\/omp-codex-guard\/state\.json$/)
+  assert.equal(defaultGuardPath({ OMP_CODEX_GUARD_STATE: "/x/y.json" }), "/x/y.json")
+})
+
+test("duration: 5 hours by default, guardOffHours sets it, invalid values fall back to 5 with a warning", () => {
+  assert.equal(resolveGuardMs(undefined).ms, FIVE)
+  assert.equal(resolveGuardMs({}).warning, undefined)
+  assert.equal(resolveGuardMs({ guardOffHours: 2 }).ms, 2 * HOUR)
+  assert.equal(resolveGuardMs({ guardOffHours: 0.5 }).ms, 30 * MIN)
+  for (const bad of [0, -1, "5", Number.NaN, Infinity, 1000, true]) {
+    const r = resolveGuardMs({ guardOffHours: bad })
+    assert.equal(r.ms, FIVE, String(bad))
+    assert.match(r.warning, /guardOffHours/)
+  }
+})
+
+// ---- guard A: the early switch (codex-usage-switch) ----
+
+function switchHarness({ left = [80, 80], path = dir(), clock = clockOf(), thresholds, kind, model = { provider: "openai-codex", id: "gpt-6.3-astra" }, env = {} } = {}) {
+  const handlers = {}
+  const calls = { setModel: [], notify: [] }
+  const models = {
+    "anthropic/claude-opus-5-5": { provider: "anthropic", id: "claude-opus-5-5" },
+    [ASTRA]: { provider: "openai-codex", id: "gpt-6.3-astra" },
+  }
+  const cur = { model }
+  const u = usage(clock, left)
+  const pi = {
+    on: (e, f) => void (handlers[e] = f),
+    setModel: async (m) => (calls.setModel.push(`${m.provider}/${m.id}`), (cur.model = m), true),
+    getThinkingLevel: () => "medium",
+    setThinkingLevel() {},
+  }
+  const ctx = () => ({
+    get model() { return cur.model },
+    cwd: "/x",
+    hasUI: true,
+    ui: { notify: (m) => calls.notify.push(m) },
+    isIdle: () => true,
+    agent: kind ? { kind } : undefined,
+    modelRegistry: { find: (p, i) => models[`${p}/${i}`] },
+  })
+  makeSwitch({ env, now: () => clock.now(), guardPath: path, readReports: async (_c, p) => u.reports.filter((r) => r.provider === p), readChains: async () => CHAINS, readRoles: async () => ROLES, readThresholds: async () => thresholds })(pi)
+  const spawn = (which) => handlers.before_subagent_spawn(spawnEvent({ declared: SPAWNS[which][0], roles: ROLES }), ctx())
+  return { handlers, calls, ctx, cur, clock, path, u, spawn, input: () => handlers.input({ text: "hi" }, ctx()) }
+}
+
+test("guard on (control): at 19% and 5% the parent and each subagent slot move to Claude", async () => {
+  for (const left of [[19, 80], [80, 5]]) {
+    const h = switchHarness({ left })
+    await h.handlers.session_start({}, h.ctx())
+    assert.deepEqual(h.calls.setModel, ["anthropic/claude-opus-5-5"], `parent ${left}`)
+    for (const slot of ["mid", "high", "low"]) assert.deepEqual((await h.spawn(slot))?.model, [SPAWNS[slot][1]], `${slot} ${left}`)
+  }
+})
+
+test("guard off: parent, mid, high and low stay on Codex at 19% and at 5%", async () => {
+  for (const left of [[19, 80], [80, 5]]) {
+    const h = switchHarness({ left })
+    writeOff(h.path, h.clock.now(), FIVE)
+    await h.handlers.session_start({}, h.ctx())
+    await h.input()
+    assert.deepEqual(h.calls.setModel, [], `parent ${left}`)
+    for (const slot of ["mid", "high", "low"]) assert.equal(await h.spawn(slot), undefined, `${slot} ${left}`)
+  }
+})
+
+test("guard off with Codex really out (0% left): the guard does not move it, so omp's request failure and chain take over", async () => {
+  const h = switchHarness({ left: [0, 40] })
+  writeOff(h.path, T0, FIVE)
+  await h.handlers.session_start({}, h.ctx())
+  assert.deepEqual(h.calls.setModel, [])
+  assert.equal(await h.spawn("mid"), undefined)
+})
+
+test("guard on again at once: off, then /codex-guard on, and the next prompt applies the normal limits", async () => {
+  const h = switchHarness({ left: [80, 80] })
+  writeOff(h.path, T0, FIVE)
+  await h.handlers.session_start({}, h.ctx())
+  h.u.left = [19, 80]
+  await h.input()
+  assert.deepEqual(h.calls.setModel, [])
+  clearOff(h.path)
+  await h.input()
+  assert.deepEqual(h.calls.setModel, ["anthropic/claude-opus-5-5"])
+  assert.equal((await h.spawn("mid")).model[0], "anthropic/claude-sonnet-5-5")
+})
+
+test("return from Claude: turning off sends a guard-moved parent back to Codex at the next prompt, unless Codex is out", async () => {
+  const h = switchHarness({ left: [19, 80] })
+  await h.handlers.session_start({}, h.ctx())
+  assert.deepEqual(h.calls.setModel, ["anthropic/claude-opus-5-5"])
+  writeOff(h.path, T0, FIVE)
+  h.u.left = [0, 80]
+  await h.input()
+  assert.deepEqual(h.calls.setModel, ["anthropic/claude-opus-5-5"]) // exhausted: stays on Claude
+  h.u.left = [19, 80]
+  await h.input()
+  assert.deepEqual(h.calls.setModel, ["anthropic/claude-opus-5-5", ASTRA])
+  await h.input()
+  assert.equal(h.calls.setModel.length, 2)
+})
+
+test("a model JC picked by hand is never changed by turning the guard off or on", async () => {
+  for (const pick of ["anthropic/claude-opus-5-5", "openai-codex/gpt-6.2-sol"]) {
+    const h = switchHarness({ left: [80, 80] })
+    await h.handlers.session_start({}, h.ctx())
+    const [provider, id] = [pick.split("/")[0], pick.split("/")[1]]
+    h.cur.model = { provider, id }
+    h.u.left = [19, 80]
+    writeOff(h.path, T0, FIVE)
+    await h.input()
+    clearOff(h.path)
+    await h.input()
+    assert.deepEqual(h.calls.setModel, [], pick)
+  }
+})
+
+test("expiry while a session runs: at the next prompt and spawn the limits apply, with one 'back on' notice per session", async () => {
+  const h = switchHarness({ left: [19, 80] })
+  writeOff(h.path, T0, FIVE)
+  await h.handlers.session_start({}, h.ctx())
+  h.clock.t = T0 + FIVE - 1
+  await h.input()
+  assert.deepEqual(h.calls.setModel, [])
+  assert.equal(await h.spawn("mid"), undefined)
+  h.clock.t = T0 + FIVE
+  assert.equal((await h.spawn("mid")).model[0], "anthropic/claude-sonnet-5-5")
+  await h.input()
+  assert.deepEqual(h.calls.setModel, ["anthropic/claude-opus-5-5"])
+  await h.input()
+  assert.equal(h.calls.notify.filter((m) => /ChatGPT guard is back on/.test(m)).length, 1)
+})
+
+test("restart while off: a new session starts with the guard off until the stored time; one starting after it is simply on, with no notice", async () => {
+  const h = switchHarness({ left: [19, 80] })
+  writeOff(h.path, T0, FIVE)
+  h.clock.t = T0 + 4 * HOUR
+  await h.handlers.session_start({}, h.ctx())
+  assert.deepEqual(h.calls.setModel, [])
+  const later = switchHarness({ left: [19, 80], path: h.path, clock: clockOf(T0 + 6 * HOUR) })
+  await later.handlers.session_start({}, later.ctx())
+  assert.deepEqual(later.calls.setModel, ["anthropic/claude-opus-5-5"])
+  assert.equal(later.calls.notify.filter((m) => /back on/.test(m)).length, 0)
+})
+
+test("corrupt or too-far-ahead expiry means on", async () => {
+  for (const body of ["garbage", `{"offUntil":${T0 + 40 * HOUR}}`, '{"offUntil":"x"}']) {
+    const h = switchHarness({ left: [19, 80] })
+    writeFileSync(h.path, body)
+    await h.handlers.session_start({}, h.ctx())
+    assert.deepEqual(h.calls.setModel, ["anthropic/claude-opus-5-5"], body)
+  }
+})
+
+test("a configured duration bounds the expiry; an invalid one falls back to 5 hours with one warning", async () => {
+  const short = switchHarness({ left: [19, 80], thresholds: { guardOffHours: 2 } })
+  writeOff(short.path, T0, 3 * HOUR) // longer than the configured 2h: implausible, so on
+  await short.handlers.session_start({}, short.ctx())
+  assert.deepEqual(short.calls.setModel, ["anthropic/claude-opus-5-5"])
+  const bad = switchHarness({ left: [19, 80], thresholds: { guardOffHours: "lots" } })
+  writeOff(bad.path, T0, FIVE)
+  await bad.handlers.session_start({}, bad.ctx())
+  await bad.input()
+  assert.deepEqual(bad.calls.setModel, [])
+  assert.equal(bad.calls.notify.filter((m) => /guardOffHours/.test(m)).length, 1)
+})
+
+test("OMP_CODEX_USAGE_SWITCH=off still registers nothing in the switch", () => {
+  const handlers = {}
+  makeSwitch({ env: { OMP_CODEX_USAGE_SWITCH: "off" }, guardPath: dir() })({ on: (e, f) => (handlers[e] = f) })
+  assert.deepEqual(Object.keys(handlers), [])
+})
+
+// ---- guard B: omp's own usage reserve, lifted for Codex only ----
+
+function reserveHarness({ clock = clockOf(), path = dir(), thresholds, states = {} } = {}) {
+  const handlers = {}
+  const cmds = {}
+  const health = {
+    async model(provider, opts) {
+      const state = states[`${provider}/${opts?.modelId}`] ?? states[provider] ?? "reserve"
+      return { state, accounts: [{ credentialId: "c", state, remainingFraction: 0.08 }] }
+    },
+  }
+  const ctx = () => ({ hasUI: true, ui: { notify() {} }, modelRegistry: { authStorage: { health, limits: {} } } })
+  guardExt.makeExtension({ now: () => clock.now(), guardPath: path, readThresholds: async () => thresholds, readReports: async () => [] })({ on: (e, f) => (handlers[e] = f), registerCommand: (n, d) => (cmds[n] = d) })
+  return { health, handlers, cmds, ctx, clock, path }
+}
+
+test("B: while off, a Codex model inside omp's reserve is reported healthy; Claude, OpenCode Go and others keep the reserve", async () => {
+  const h = reserveHarness()
+  writeOff(h.path, T0, FIVE)
+  await h.handlers.session_start({}, h.ctx())
+  const r = await h.health.model("openai-codex", { modelId: "gpt-6.3-astra" })
+  assert.equal(r.state, "healthy")
+  assert.equal(r.accounts[0].state, "healthy")
+  for (const p of ["anthropic", "opencode-go", "google"]) assert.equal((await h.health.model(p, { modelId: "m" })).state, "reserve", p)
+})
+
+test("B: Codex that is really out stays depleted, so omp falls to the chain; healthy and unknown are untouched", async () => {
+  const h = reserveHarness({ states: { "openai-codex": "depleted" } })
+  writeOff(h.path, T0, FIVE)
+  await h.handlers.session_start({}, h.ctx())
+  assert.equal((await h.health.model("openai-codex", { modelId: "x" })).state, "depleted")
+  const u = reserveHarness({ states: { "openai-codex": "unknown" } })
+  writeOff(u.path, T0, FIVE)
+  await u.handlers.session_start({}, u.ctx())
+  assert.equal((await u.health.model("openai-codex", { modelId: "x" })).state, "unknown")
+})
+
+test("B: the reserve is back the moment the guard is on: after /codex-guard on, at expiry, and for missing or corrupt state", async () => {
+  const h = reserveHarness()
+  await h.handlers.session_start({}, h.ctx())
+  assert.equal((await h.health.model("openai-codex", { modelId: "x" })).state, "reserve")
+  writeOff(h.path, T0, FIVE)
+  assert.equal((await h.health.model("openai-codex", { modelId: "x" })).state, "healthy")
+  h.clock.t = T0 + FIVE - 1
+  assert.equal((await h.health.model("openai-codex", { modelId: "x" })).state, "healthy")
+  h.clock.t = T0 + FIVE
+  assert.equal((await h.health.model("openai-codex", { modelId: "x" })).state, "reserve")
+  writeOff(h.path, h.clock.t, FIVE)
+  clearOff(h.path)
+  assert.equal((await h.health.model("openai-codex", { modelId: "x" })).state, "reserve")
+  writeFileSync(h.path, "garbage")
+  assert.equal((await h.health.model("openai-codex", { modelId: "x" })).state, "reserve")
+})
+
+test("B: wrapped once across session_start for parent and subagents", async () => {
+  const h = reserveHarness()
+  await h.handlers.session_start({}, h.ctx())
+  const wrapped = h.health.model
+  await h.handlers.session_start({}, h.ctx())
+  assert.equal(h.health.model, wrapped)
+})
+
+// ---- startup screen ----
+
+const reportsFor = (l5, l7) => reportsOf(clockOf(), l5, l7)
+const slotRows = (over) => buildRows({ model: ASTRA, roles: { ...ROLES, "sub-deep": "anthropic/claude-opus-5-5:high" }, chains: CHAINS, reports: reportsFor(19, 80), now: T0, ...over })
+
+test("screen: with the guard off the Codex rows show Codex (what will really run) and the header says so with the time", () => {
+  const on = slotRows({})
+  assert.match(on.find((r) => r.slot === "Orchestrator").current, /^anthropic\//)
+  const off = slotRows({ guardOff: true })
+  assert.equal(off.find((r) => r.slot === "Orchestrator").current, ASTRA)
+  assert.equal(off.find((r) => r.slot === "Mid").current, "openai-codex/gpt-6.2-sol")
+  const text = formatScreen(off, { guardOffUntil: T0 + FIVE })
+  assert.match(text, /^ChatGPT guard: off until \d{1,2}:\d{2} (AM|PM), using it until it runs out/)
+  assert.doesNotMatch(formatScreen(on), /ChatGPT guard/)
+})
+
+test("screen: with the guard off but Codex at 0% left the rows show the Claude model, as the chain will", () => {
+  const rows = slotRows({ guardOff: true, reports: reportsFor(0, 80) })
+  assert.match(rows.find((r) => r.slot === "Orchestrator").current, /^anthropic\//)
+})
+
+test("screen wiring: the confirm text follows the state file and matches the switch", async () => {
+  for (const off of [false, true]) {
+    const path = dir()
+    if (off) writeOff(path, T0, FIVE)
+    const confirm = []
+    const handlers = {}
+    const tracked = []
+    const ctx = { hasUI: true, model: { provider: "openai-codex", id: "gpt-6.3-astra" }, cwd: "/x", sessionManager: { getEntries: () => [] }, ui: { confirm: async (t, m) => (confirm.push(m), true), notify() {} } }
+    const c = clockOf()
+    makeSlots({ env: {}, now: () => c.now(), guardPath: path, readReports: async (_c, p) => reportsFor(19, 80).filter((r) => r.provider === p), readChains: async () => CHAINS, readRoles: async () => ROLES, readThresholds: async () => undefined, readAgentLines: async () => undefined, track: (p) => tracked.push(p) })({ on: (e, f) => (handlers[e] = f) })
+    await handlers.session_start({}, ctx)
+    await Promise.all(tracked)
+    assert.equal(/ChatGPT guard: off until/.test(confirm[0]), off)
+    assert.equal(/Orchestrator\s+anthropic\//.test(confirm[0]), !off)
+  }
+})
+
+// ---- the command ----
+
+function commandHarness({ clock = clockOf(), path = dir(), thresholds, left = [80, 80], env = {} } = {}) {
+  const cmds = {}
+  const notes = []
+  const u = usage(clock, left)
+  guardExt.makeExtension({ env, now: () => clock.now(), guardPath: path, readThresholds: async () => thresholds, readReports: async (_c, p) => u.reports.filter((r) => r.provider === p) })({ on() {}, registerCommand: (n, d) => (cmds[n] = d) })
+  const run = async (args) => (notes.length = 0, await cmds["codex-guard"].handler(args, { hasUI: true, ui: { notify: (m) => notes.push(m) } }), notes.join("\n"))
+  return { cmds, run, clock, path, notes }
+}
+
+test("command: registers /codex-guard with a description and a handler(args, ctx)", () => {
+  const h = commandHarness()
+  assert.equal(typeof h.cmds["codex-guard"].handler, "function")
+  assert.match(h.cmds["codex-guard"].description, /ChatGPT|Codex/)
+})
+
+test("command: off turns the guard off for 5 hours, says when it comes back, and off again restarts the time; on ends it", async () => {
+  const h = commandHarness()
+  const said = await h.run("off")
+  assert.match(said, /off until \d{1,2}:\d{2} (AM|PM)/)
+  assert.deepEqual(readGuard(h.path, T0, FIVE), { off: true, until: T0 + FIVE })
+  h.clock.t = T0 + 2 * HOUR
+  await h.run("  OFF ")
+  assert.equal(readGuard(h.path, h.clock.t, FIVE).until, T0 + 7 * HOUR)
+  assert.match(await h.run("on"), /guard: on/i)
+  assert.equal(readGuard(h.path, h.clock.t, FIVE).off, false)
+})
+
+test("command: configured duration is used", async () => {
+  const h = commandHarness({ thresholds: { guardOffHours: 2 } })
+  await h.run("off")
+  assert.equal(readGuard(h.path, T0, 2 * HOUR).until, T0 + 2 * HOUR)
+})
+
+test("command: status shows on/off, the percent left when readable, each slot's limit, and how the env switch relates", async () => {
+  const h = commandHarness({ left: [64, 41] })
+  const on = await h.run("")
+  assert.match(on, /ChatGPT guard: on/)
+  assert.match(on, /5h 64% left/)
+  assert.match(on, /7d 41% left/)
+  assert.match(on, /Orchestrator 20%\/10%/)
+  assert.match(on, /High 25%\/15%/)
+  assert.match(on, /Mid 30%\/20%/)
+  assert.match(on, /Low 20%\/10%/)
+  await h.run("off")
+  const off = await h.run("")
+  assert.match(off, /ChatGPT guard: off until \d{1,2}:\d{2} (AM|PM)/)
+  assert.match(off, /OpenAI|omp's own/i)
+  const unreadable = commandHarness({ left: [80, 80] })
+  unreadable.cmds["codex-guard"].handler.call(null, "", { ui: { notify() {} } })
+  const env = commandHarness({ env: { OMP_CODEX_USAGE_SWITCH: "off" } })
+  assert.match(await env.run(""), /OMP_CODEX_USAGE_SWITCH=off/)
+})
+
+test("command: a bad argument prints usage and changes nothing", async () => {
+  const h = commandHarness()
+  await h.run("off")
+  const before = readFileSync(h.path, "utf8")
+  for (const bad of ["maybe", "off now", "5h"]) {
+    assert.match(await h.run(bad), /Usage: \/codex-guard \[on\|off\]/, bad)
+    assert.equal(readFileSync(h.path, "utf8"), before)
+  }
+})

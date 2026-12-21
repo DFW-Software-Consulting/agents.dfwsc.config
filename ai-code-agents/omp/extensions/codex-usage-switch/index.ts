@@ -11,7 +11,7 @@
 // Off switch: OMP_CODEX_USAGE_SWITCH=off in the environment.
 import { homedir } from "node:os"
 import { join } from "node:path"
-import { readFileSync } from "node:fs"
+import { readdirSync, readFileSync } from "node:fs"
 import { CODEX_PROVIDER, DEFAULT_THRESHOLDS, expandPatterns, newState, parseSelector, resolveSlotThresholds, slotOf, step, subagentChoice, type Slot, type State, type Thresholds } from "./decide.ts"
 
 export type Deps = {
@@ -47,6 +47,24 @@ const readConfig = (): any => {
 export const defaultChains = async (): Promise<unknown> => readConfig()?.retry?.fallbackChains
 
 export const defaultThresholds = async (): Promise<unknown> => readConfig()?.codexUsageSwitch
+
+// The `model:` line of every agent file in `dir` (name -> line), read-only. `dir` defaults to the agents folder omp
+// loads: `<PI_CODING_AGENT_DIR or ~/.omp/agent>/agents`, the same base readConfig uses. Undefined when it cannot
+// be read; a file without a model line is skipped.
+export const readAgentModelLines = (dir?: string): Record<string, string> | undefined => {
+  try {
+    const base = dir ?? join(process.env.PI_CODING_AGENT_DIR || join(homedir(), ".omp", "agent"), "agents")
+    const out: Record<string, string> = {}
+    for (const file of readdirSync(base).filter((f) => f.endsWith(".md")).sort()) {
+      const front = /^---\r?\n([\s\S]*?)\r?\n---/.exec(readFileSync(join(base, file), "utf8"))?.[1] ?? ""
+      const line = /^model:\s*(.+?)\s*$/m.exec(front)?.[1]?.replace(/^(["'])(.*)\1$/, "$2").trim()
+      if (line) out[file.slice(0, -3)] = line
+    }
+    return out
+  } catch {
+    return undefined
+  }
+}
 
 // The active modelRoles (a preset included), the same compatibility API the hook bridge uses for routing.
 export const defaultRoles = async (ctx: any): Promise<Record<string, unknown> | undefined> => {

@@ -10,7 +10,7 @@
 // - If omp has no ui.confirm, the same text goes out as a notification.
 // Off switch: OMP_SESSION_SLOTS=off in the environment.
 import { resolveSlotThresholds } from "../codex-usage-switch/decide.ts"
-import { defaultChains, defaultReports, defaultRoles, defaultThresholds } from "../codex-usage-switch/index.ts"
+import { defaultChains, defaultReports, defaultRoles, defaultThresholds, readAgentModelLines } from "../codex-usage-switch/index.ts"
 import { buildRows, formatScreen, skipReason } from "./decide.ts"
 
 export type Deps = {
@@ -20,6 +20,7 @@ export type Deps = {
   readChains?: (ctx: any) => Promise<unknown>
   readRoles?: (ctx: any) => Promise<Record<string, unknown> | undefined>
   readThresholds?: (ctx: any) => Promise<unknown>
+  readAgentLines?: (ctx: any) => Promise<Record<string, string> | undefined> // agent name -> `model:` line
   track?: (pending: Promise<unknown>) => void // lets a test wait for the dialog
 }
 
@@ -51,6 +52,7 @@ export function makeExtension(deps: Deps = {}) {
     const readChains = deps.readChains ?? defaultChains
     const readRoles = deps.readRoles ?? defaultRoles
     const readThresholds = deps.readThresholds ?? defaultThresholds
+    const readAgentLines = deps.readAgentLines ?? (async () => readAgentModelLines())
 
     let generation = 0 // bumped on every session_start, so a late result for an earlier session is dropped
 
@@ -58,18 +60,19 @@ export function makeExtension(deps: Deps = {}) {
     // is shown if the session has already moved on (a newer start, or a message already in the session).
     const show = async (ctx: any, mine: number) => {
       try {
-        const [roles, chains, codex, claude, rawThresholds] = await Promise.all([
+        const [roles, chains, codex, claude, rawThresholds, agentLines] = await Promise.all([
           safe(() => readRoles(ctx)),
           safe(() => readChains(ctx)),
           safe(() => readReports(ctx, "openai-codex")),
           safe(() => readReports(ctx, "anthropic")),
           safe(() => readThresholds(ctx)),
+          safe(() => readAgentLines(ctx)),
         ])
         if (mine !== generation || hasHistory(ctx)) return
         const slotThresholds = resolveSlotThresholds(rawThresholds).slots
         const model = ctx?.model?.provider && ctx?.model?.id ? `${ctx.model.provider}/${ctx.model.id}` : undefined
         const reports = codex && claude ? [...codex, ...claude] : []
-        const text = formatScreen(buildRows({ model, roles, chains, reports, now: now(), slotThresholds }))
+        const text = formatScreen(buildRows({ model, agentLines, roles, chains, reports, now: now(), slotThresholds }))
         const ui = ctx.ui
         if (typeof ui?.confirm !== "function") {
           ui?.notify?.(`Session slots\n${text.replace(/\n\nKeep these.*$/, "")}`, "info")

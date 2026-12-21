@@ -96,14 +96,29 @@ export function slotOf(event: { modelRole?: unknown; patterns?: unknown } | unde
   return (role !== undefined && ROLE_SLOT[role]) || "other"
 }
 
-// The model line a normal agent of each slot declares (agents/*.md): its Codex role, then its Claude role. The
-// session-slots screen uses these so it shows the Claude target the switch really picks for that slot. An agent
-// that declares something else gets its own target; the screen shows the slot's normal one.
-export const SLOT_AGENT_MODELS: Readonly<Partial<Record<Slot, readonly string[]>>> = Object.freeze({
-  mid: ["@sub-work", "@claude-work"],
-  high: ["@sub-deep", "@claude-deep"],
-  other: ["@sub-small", "@claude-small"],
-})
+// The role each subagent slot is named for (the orchestrator has none).
+export const SLOT_ROLE: Readonly<Partial<Record<Slot, string>>> = Object.freeze({ mid: "sub-work", high: "sub-deep", other: "sub-small" })
+
+// The model line a slot's agents declare, from the agent files omp loads (agent name -> `model:` line): of the
+// agents whose first declared role is the slot's role, the most common line; a tie goes to the line of the
+// earliest agent name. Undefined when no agent declares the role or the files could not be read, which makes
+// the caller use the role's own fallback chain, as the switch does for such a spawn. The session-slots screen
+// uses it so the target it shows is the one the switch picks for the slot's normal agent; an agent that
+// declares something else gets its own target.
+export function slotAgentLine(slot: Slot, agentLines: Record<string, string> | undefined): string[] | undefined {
+  const role = SLOT_ROLE[slot]
+  if (!role || !isObj(agentLines)) return undefined
+  const found = new Map<string, { count: number; first: string }>()
+  for (const name of Object.keys(agentLines).sort()) {
+    const line = agentLines[name]
+    if (typeof line !== "string" || bareRole(line) !== role) continue
+    const hit = found.get(line)
+    if (hit) hit.count++
+    else found.set(line, { count: 1, first: name })
+  }
+  const best = [...found.entries()].sort((x, y) => y[1].count - x[1].count || (x[1].first < y[1].first ? -1 : 1))[0]
+  return best ? best[0].split(",").map((p) => p.trim()).filter(Boolean) : undefined
+}
 
 // Thresholds per slot from the `codexUsageSwitch` section. Per window, a slot's own `slots.<slot>` keys win,
 // then the top-level keys (the base), then the staggered default. `slots.<slot>.enabled: false` turns the

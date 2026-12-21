@@ -1,8 +1,8 @@
 // Pure logic for the session-slots extension: what each of the four slots runs on right now and its Claude
 // backup, as plain rows and one block of screen text. Nothing here reads files, the network or omp state; the
 // wiring in index.ts passes the roles, fallback chains, usage reports and clock in. The Codex-reserve decision
-// and the Claude-target choice are codex-usage-switch's own (evaluate, pickTarget, SLOT_AGENT_MODELS), not a second copy.
-import { CODEX_PROVIDER, DEFAULT_THRESHOLDS, SLOT_AGENT_MODELS, chainTarget, evaluate, expandPatterns, newState, parseSelector, pickTarget, type Slot, type Thresholds } from "../codex-usage-switch/decide.ts"
+// and the Claude-target choice are codex-usage-switch's own (evaluate, pickTarget, slotAgentLine), not a second copy.
+import { CODEX_PROVIDER, DEFAULT_THRESHOLDS, chainTarget, evaluate, expandPatterns, newState, parseSelector, pickTarget, slotAgentLine, SLOT_ROLE, type Slot, type Thresholds } from "../codex-usage-switch/decide.ts"
 
 type Obj = Record<string, any>
 export type Row = {
@@ -24,7 +24,7 @@ const SLOTS: readonly { slot: string; role: string; key: Slot }[] = [
 
 const isObj = (v: unknown): v is Obj => !!v && typeof v === "object" && !Array.isArray(v)
 
-export function buildRows(input: { model?: string; roles?: Record<string, unknown>; chains?: unknown; reports?: readonly Obj[]; now: number; thresholds?: Thresholds; slotThresholds?: Partial<Record<Slot, Thresholds>> }): Row[] {
+export function buildRows(input: { model?: string; agentLines?: Record<string, string>; roles?: Record<string, unknown>; chains?: unknown; reports?: readonly Obj[]; now: number; thresholds?: Thresholds; slotThresholds?: Partial<Record<Slot, Thresholds>> }): Row[] {
   const roles = isObj(input.roles) ? input.roles : {}
   const reports = Array.isArray(input.reports) ? input.reports : []
   return SLOTS.map(({ slot, role, key: slotKey }) => {
@@ -36,7 +36,9 @@ export function buildRows(input: { model?: string; roles?: Record<string, unknow
     if (!sel) return { slot, role, configured: first, current: first }
     // The same choice the spawn hook makes (pickTarget over the agent's expanded model list). An agent of that
     // slot that declares other roles may get a different target; this shows the slot's normal agent.
-    const declared = SLOT_AGENT_MODELS[slotKey]
+    // The slot's agent line comes from the real agent files; with none, the role's own model and its chain.
+    const slotRole = SLOT_ROLE[slotKey]
+    const declared = slotAgentLine(slotKey, input.agentLines) ?? (slotRole ? [`@${slotRole}`] : undefined)
     const expanded = declared ? expandPatterns(declared, roles) : []
     const target = sel.provider === CODEX_PROVIDER ? pickTarget(expanded.length ? expanded : [first], input.chains).target : chainTarget(input.chains, `${sel.provider}/${sel.id}`)
     const row: Row = { slot, role, configured: first, current: first, backup: target?.selector }

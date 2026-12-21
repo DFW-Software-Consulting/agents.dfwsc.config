@@ -8,7 +8,8 @@ import { fileURLToPath } from "node:url"
 
 const ompRoot = join(dirname(fileURLToPath(import.meta.url)), "..")
 const { resolveSlotThresholds, slotOf } = await import(join(ompRoot, "extensions/codex-usage-switch/decide.ts"))
-const { makeExtension } = await import(join(ompRoot, "extensions/codex-usage-switch/index.ts"))
+const { makeExtension, readAgentModelLines } = await import(join(ompRoot, "extensions/codex-usage-switch/index.ts"))
+const { makeExtension: makeSlots } = await import(join(ompRoot, "extensions/session-slots/index.ts"))
 const { buildRows } = await import(join(ompRoot, "extensions/session-slots/decide.ts"))
 const { spawnEvent } = await import(join(ompRoot, "test/spawn-event.mjs"))
 
@@ -19,7 +20,7 @@ const ASTRA = "openai-codex/gpt-6.3-astra"
 const LUNA = "openai-codex/gpt-5.6-luna"
 const CHAINS = { [SOL]: ["anthropic/claude-sonnet-5-5"], [ASTRA]: ["anthropic/claude-opus-5-5:high"], [LUNA]: ["anthropic/claude-haiku-5-5"] }
 // sub-work and sub-deep share one model on purpose: the role, not the model id, picks the slot.
-const ROLES = { "sub-work": SOL, "sub-deep": SOL, "claude-work": "anthropic/claude-sonnet-5-5", "claude-deep": "anthropic/claude-opus-5-5:high", "sub-small": LUNA, "claude-small": "anthropic/claude-haiku-5-5", default: ASTRA }
+const ROLES = { "sub-work": SOL, "sub-deep": SOL, "claude-work": "anthropic/claude-sonnet-5-5", "claude-deep": "anthropic/claude-opus-5-5:high", "claude-opus": "anthropic/claude-opus-5-5:max", "sub-small": LUNA, "claude-small": "anthropic/claude-haiku-5-5", default: ASTRA }
 const WORK = "@sub-work, @claude-work" // what an agent file declares; spawn() turns it into the real event
 const DEEP = "@sub-deep, @claude-deep"
 const SMALL = "@sub-small, @claude-small"
@@ -210,7 +211,8 @@ test("the screen and the switch agree for every slot at 28 / 23 / 19 / 50", asyn
   const bare = (m) => m.replace(/:(off|minimal|low|medium|high|xhigh|max|auto)$/, "")
   for (const left5 of [28, 23, 19, 50]) {
     const h = harness({ left5 })
-    const rows = buildRows({ model: ASTRA, roles: ROLES, chains: CHAINS, reports: [report("openai-codex", left5, 80), report("anthropic", 90, 90)], now: NOW, slotThresholds: slots })
+    const agentLines = { work: WORK, deep: DEEP, small: SMALL } // the agent files' model lines, as the switch sees them
+    const rows = buildRows({ model: ASTRA, roles: ROLES, chains: CHAINS, agentLines, reports: [report("openai-codex", left5, 80), report("anthropic", 90, 90)], now: NOW, slotThresholds: slots })
     const cur = Object.fromEntries(rows.map((r) => [r.slot, bare(r.current)]))
     await h.handlers.session_start({}, h.ctx)
     assert.equal(cur.Orchestrator, h.set[0] ?? ASTRA, `orchestrator at ${left5}`)
@@ -286,4 +288,65 @@ test("an invalid top-level value falls back to each slot's staggered default, an
   // an invalid slot value names the value actually used
   const own = resolveSlotThresholds({ slots: { mid: { fiveHourTrigger: "x" } } })
   assert.match(own.warning, /using 5-hour trigger 30%/)
+})
+
+// Agent files as they are on main (no agent declares @sub-deep) and as in PR #137 (Plan and orchestrator declare
+// "@sub-deep, @claude-opus"). The fixtures hold the real model lines.
+const AGENTS_MAIN = readAgentModelLines(join(ompRoot, "test/fixtures/agents-main"))
+const AGENTS_137 = readAgentModelLines(join(ompRoot, "test/fixtures/agents-pr137"))
+const screenCurrent = (agentLines, left5, slot) => {
+  const { slots } = resolveSlotThresholds(undefined)
+  const rows = buildRows({ model: ASTRA, roles: ROLES, chains: CHAINS, agentLines, reports: [report("openai-codex", left5, 80), report("anthropic", 90, 90)], now: NOW, slotThresholds: slots })
+  return rows.find((r) => r.slot === slot)
+}
+
+test("the reader returns each agent's model line from the files omp loads, and undefined when it cannot read", () => {
+  assert.equal(AGENTS_MAIN.executor, "@sub-work, @claude-work")
+  assert.equal(AGENTS_MAIN.Plan, "@claude-deep")
+  assert.equal(AGENTS_137.Plan, "@sub-deep, @claude-opus")
+  assert.equal(AGENTS_137["general-purpose"], "@sub-work, @claude-work")
+  assert.equal(readAgentModelLines(join(ompRoot, "test/fixtures/nope")), undefined)
+})
+
+test("High: screen and switch pick the same Claude target for the agent files on main and in PR #137", async () => {
+  for (const [label, lines, declared, expected] of [
+    ["main (no agent declares @sub-deep: the role's fallback chain)", AGENTS_MAIN, "@sub-deep", SONNET],
+    ["PR #137 (Plan and orchestrator declare @claude-opus)", AGENTS_137, AGENTS_137.Plan, "anthropic/claude-opus-5-5:max"],
+  ]) {
+    const h = harness({ left5: 23 })
+    const moved = await spawn(h, declared)
+    assert.equal(moved, expected, `switch, ${label}`)
+    assert.equal(screenCurrent(lines, 23, "High").current, moved, `screen, ${label}`)
+    assert.equal(screenCurrent(lines, 23, "High").backup, moved, `backup, ${label}`)
+  }
+})
+
+test("Mid: the most common line wins, ties go to the line of the earliest agent name, no agent means the chain", () => {
+  const mid = (agentLines) => screenCurrent(agentLines, 20, "Mid").current
+  assert.equal(mid({ a: "@sub-work, @claude-deep", b: "@sub-work, @claude-work", c: "@sub-work, @claude-work" }), SONNET)
+  assert.equal(mid({ b: "@sub-work, @claude-work", a: "@sub-work, @claude-deep" }), OPUS)
+  assert.equal(mid({ a: "@sub-small, @claude-small" }), SONNET) // nobody declares @sub-work: chain of the role's model
+  assert.equal(mid(undefined), SONNET)
+  assert.equal(mid({ a: "@claude-deep, @sub-work" }), SONNET) // first declared role is claude-deep, not this slot's
+})
+
+test("a parent model switch at startup leaves the Orchestrator row accurate in either extension order", async () => {
+  const bare = (m) => m.replace(/:(off|minimal|low|medium|high|xhigh|max|auto)$/, "")
+  for (const order of ["switch-first", "screen-first"]) {
+    const handlers = {}
+    const confirm = []
+    const tracked = []
+    const ctx = { model: { provider: "openai-codex", id: "gpt-6.3-astra" }, hasUI: true, isIdle: () => true, sessionManager: { getEntries: () => [] }, ui: { notify() {}, confirm: async (t, m) => (confirm.push(m), true) }, modelRegistry: { find: (p, i) => ({ provider: p, id: i }) } }
+    const pi = { on: (e, f) => (handlers[e] ??= []).push(f), setModel: async (m) => ((ctx.model = { provider: m.provider, id: m.id }), true), getThinkingLevel: () => "medium", setThinkingLevel() {} }
+    const common = { now: () => NOW, readReports: async (_c, p) => [report("openai-codex", 19, 80), report("anthropic", 90, 90)].filter((r) => r.provider === p), readChains: async () => CHAINS, readRoles: async () => ROLES, readThresholds: async () => undefined }
+    const install = { "switch-first": [() => makeExtension(common)(pi), () => makeSlots({ ...common, readAgentLines: async () => AGENTS_MAIN, track: (p) => tracked.push(p) })(pi)], "screen-first": [() => makeSlots({ ...common, readAgentLines: async () => AGENTS_MAIN, track: (p) => tracked.push(p) })(pi), () => makeExtension(common)(pi)] }[order]
+    for (const f of install) f()
+    for (const f of handlers.session_start) await f({}, ctx)
+    await Promise.all(tracked)
+    assert.equal(ctx.model.provider, "anthropic", order)
+    assert.equal(confirm.length, 1, order)
+    const orch = confirm[0].split("\n").find((l) => l.startsWith("Orchestrator"))
+    assert.ok(orch.includes(bare(`${ctx.model.provider}/${ctx.model.id}`)), `${order}: ${orch}`)
+    assert.doesNotMatch(orch, /gpt-6.3-astra  \[/, order)
+  }
 })

@@ -304,10 +304,13 @@ Keep these for this session?
 
 - Slots: Orchestrator is the session's actual model (so `--model` and `--preset` count), High is `sub-deep`, Mid is
   `sub-work`, Low is `sub-small`. A role that is not set shows "not set". The backup is the Claude model the switch
-  moves that slot to, chosen by the same function: for Mid, High and Low, the next Claude role of a normal agent of
-  the slot (`@claude-work`, `@claude-deep`, `@claude-small`), else the first `anthropic/` entry of the model's
-  `retry.fallbackChains`; for the Orchestrator, the fallback chain. An agent that declares different roles can be
-  moved to a different target than the one shown.
+  moves that slot to, chosen by the same function: for Mid, High and Low, the next Claude role on the slot's agent
+  line, else the first `anthropic/` entry of the model's `retry.fallbackChains`; for the Orchestrator, the fallback
+  chain. The slot's agent line is read at start from the agent files omp loads (`$PI_CODING_AGENT_DIR` or
+  `~/.omp/agent`, then `agents/*.md`, `model:` line): among agents whose first declared role is the slot's role
+  (`sub-work`, `sub-deep`, `sub-small`) the most common line, ties to the earliest agent name. If no agent declares
+  the role, or the files cannot be read, the role's own fallback chain is used, as the switch does. An agent that
+  declares a different line can be moved to a different target than the one shown.
 - A Codex slot at or under its own line (the same decision and per-slot thresholds as the Codex usage switch, same usage
   cache, no extra requests) shows its Claude model as the current one, with the reason, so a partly switched state
   reads correctly (for example Mid on Claude while High and Orchestrator are still on Codex). Unreadable or stale usage

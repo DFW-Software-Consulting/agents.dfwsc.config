@@ -127,7 +127,7 @@ function harness({ hasUI = true, kind, entries = [], answer = true, noConfirm = 
       if (throwOn === "chains") throw new Error("boom")
       return CHAINS
     },
-    readRoles: async () => ROLES,
+    readRoles: async () => ROLES, readAgentLines: async () => undefined,
     track: (p) => tracked.push(p),
   })({ on: (e, f) => (handlers[e] = f), setModel: () => calls.setModel++ })
   const start = async () => {
@@ -219,7 +219,7 @@ test("wiring: session_start returns at once while usage reads are still pending,
   const pending = (value) => new Promise((resolve) => gates.push(() => resolve(value)))
   const tracked = []
   const ctx = { hasUI: true, model: { provider: "openai-codex", id: "gpt-6.3-astra" }, sessionManager: { getEntries: () => [] }, ui: { confirm: async (t, m) => (confirm.push(m), true), notify() {} } }
-  makeExtension({ env: {}, now: () => NOW, readReports: (_c, p) => pending(FINE.filter((r) => r.provider === p)), readChains: () => pending(CHAINS), readRoles: () => pending(ROLES), readThresholds: () => pending(undefined), track: (p) => tracked.push(p) })({ on: (e, f) => (handlers[e] = f) })
+  makeExtension({ env: {}, now: () => NOW, readReports: (_c, p) => pending(FINE.filter((r) => r.provider === p)), readChains: () => pending(CHAINS), readRoles: () => pending(ROLES), readThresholds: () => pending(undefined), readAgentLines: () => pending(undefined), track: (p) => tracked.push(p) })({ on: (e, f) => (handlers[e] = f) })
   const done = await Promise.race([Promise.resolve(handlers.session_start({}, ctx)).then(() => "returned"), settle(200).then(() => "held")])
   assert.equal(done, "returned")
   assert.equal(confirm.length, 0)
@@ -241,7 +241,7 @@ test("wiring: reads run in parallel, not one after another", async () => {
   }
   const tracked = []
   const ctx = { hasUI: true, model: { provider: "openai-codex", id: "gpt-6.3-astra" }, sessionManager: { getEntries: () => [] }, ui: { confirm: async () => true, notify() {} } }
-  makeExtension({ env: {}, now: () => NOW, readReports: async (_c, p) => slow(FINE.filter((r) => r.provider === p))(), readChains: slow(CHAINS), readRoles: slow(ROLES), readThresholds: slow(undefined), track: (p) => tracked.push(p) })({ on: (e, f) => (handlers[e] = f) })
+  makeExtension({ env: {}, now: () => NOW, readReports: async (_c, p) => slow(FINE.filter((r) => r.provider === p))(), readChains: slow(CHAINS), readRoles: slow(ROLES), readThresholds: slow(undefined), readAgentLines: slow(undefined), track: (p) => tracked.push(p) })({ on: (e, f) => (handlers[e] = f) })
   await handlers.session_start({}, ctx)
   await Promise.all(tracked)
   assert.ok(peak >= 4, `peak concurrency ${peak}`)
@@ -255,7 +255,7 @@ test("wiring: nothing is shown when the session has moved on before the reads la
   const confirm = []
   const tracked = []
   const ctx = { hasUI: true, model: { provider: "openai-codex", id: "gpt-6.3-astra" }, sessionManager: { getEntries: () => entries }, ui: { confirm: async (t, m) => (confirm.push(m), true), notify() {} } }
-  makeExtension({ env: {}, now: () => NOW, readReports: async (_c, p) => (await gate, FINE.filter((r) => r.provider === p)), readChains: async () => CHAINS, readRoles: async () => ROLES, track: (p) => tracked.push(p) })({ on: (e, f) => (handlers[e] = f) })
+  makeExtension({ env: {}, now: () => NOW, readReports: async (_c, p) => (await gate, FINE.filter((r) => r.provider === p)), readChains: async () => CHAINS, readRoles: async () => ROLES, readAgentLines: async () => undefined, track: (p) => tracked.push(p) })({ on: (e, f) => (handlers[e] = f) })
   await handlers.session_start({}, ctx)
   entries.push({ type: "message" }) // the user has already typed
   release()

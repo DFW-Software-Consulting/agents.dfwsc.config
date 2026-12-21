@@ -5,8 +5,8 @@ Newest first. Before proposing a fix, search here for the failure's signature; a
 ## OMP parent could not message its own subagents (delegate gate refused `write agent://<id>`)
 - Signature: `[delegate-gate] ... Blocked write target: agent://UpstreamSources. The main agent may write only local:// plan files.` (2026-12-21T04:09:59Z; the call input was `i`, `path`, `content`).
 - Cause: the main agent's `write` was allowed for `local://` plan files only, and its input keys were `path`/`content`; omp's `write agent://<id>` is the way to message a live subagent.
-- Fix: `decide.ts` allows one more `write` shape: keys `path`, `content`, optional string `i`; `path` exactly `agent://<id>` (letter, then letters/digits/`_`/`-`, 64 max, not `all`/`peers`/`model`/`effort` in any case); `content` non-empty text not naming the off file. Everything else stays refused (suffix, query, dotted or numeric ids, other tools). Tests: `test/delegate-gate-agent-message.test.mjs`.
-- Not ruled out: the gate cannot know which ids this session spawned, so a sibling's or ended agent's id passes; omp decides. Separate, not changed: a `local://` write carrying the `i` key is still refused by the gate's old key list.
+- Fix: `decide.ts` allows one more `write` shape: keys `path`, `content`, optional string `i`; `path` exactly `agent://<id>` (letter, then letters/digits/`_`/`-`, 64 max, not `all`/`peers`/`model`/`effort`/`parent`/`main` in any case); `content` non-empty text not naming the off file. Everything else stays refused (suffix, query, dotted or numeric ids, other tools). Tests: `test/delegate-gate-agent-message.test.mjs`.
+- Limits: the gate does not track spawned ids (a resumed session would lose the list and block real messages), so a sibling's or ended agent's id passes and omp decides. A message to an ended or parked subagent of this session is queued and revives it, which spends model usage; another omp process needs a numeric pid, which is refused. Message text is unchecked; the subagent's own hand-back gates apply. Separate, not changed: a `local://` write carrying the `i` key is still refused by the gate's old key list.
 - Status: fixed
 - Date: 2026-12-21
 

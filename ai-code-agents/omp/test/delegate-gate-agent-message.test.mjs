@@ -27,7 +27,7 @@ test("every other agent:// target stays refused", async () => {
   const bad = [
     "agent://UpstreamSources/model", "agent://UpstreamSources/effort", "agent://UpstreamSources/x", "agent://UpstreamSources/",
     "agent://UpstreamSources?progress", "agent://UpstreamSources?x=1", "agent://UpstreamSources#frag", "agent://UpstreamSources:1",
-    "agent://all", "agent://ALL", "agent://All", "agent://peers", "agent://Peers", "agent://peers?all", "agent://model", "agent://effort",
+    "agent://parent", "agent://Parent", "agent://MAIN", "agent://main", "agent://all", "agent://ALL", "agent://All", "agent://peers", "agent://Peers", "agent://peers?all", "agent://model", "agent://effort",
     "agent://123", "agent://123/Reviewer", "agent://4242/model", "agent://1abc", "agent://", "agent://Parent.Child", "agent://Parent.",
     "agent://%41bc", "agent://a%2Fb", "agent://a%00", "agent://../x", "agent://a/../b", "agent://..", "agent://.a",
     "agent://a b", "agent://a\tb", "agent://a\nb", "agent://a\u0000b", "agent://a\u00e9", "agent://\u0430bc", "agent://a\u200bb",
@@ -81,4 +81,25 @@ test("the parent instructions say how to message a worker and stay no larger tha
   const text = readFileSync(join(root, "APPEND_SYSTEM.md"), "utf8")
   assert.match(text, /`write` plain text to `agent:\/\/<id>`/)
   assert.ok(Buffer.byteLength(text) <= 3025, `${Buffer.byteLength(text)} bytes`)
+})
+
+test("path, content and i are read once, from own properties only", async () => {
+  const ok = { path: "agent://A", content: "hi" }
+  assert.equal(await run("write", ok), undefined)
+  // An inherited field is not an own property: the call has no content, so it is refused.
+  const inherited = Object.create({ content: "hi" })
+  inherited.path = "agent://A"
+  assert.equal((await run("write", inherited))?.block, true)
+  // A getter that answers differently the second time is judged by its first answer.
+  let reads = 0
+  const flip = { i: "x", content: "hi" }
+  Object.defineProperty(flip, "path", { enumerable: true, get: () => (reads++ === 0 ? "agent://A" : "agent://all") })
+  const r = await run("write", flip)
+  assert.ok(r === undefined || r.block === true)
+  assert.ok(reads <= 1, `path read ${reads} times`)
+  let contentReads = 0
+  const c = { path: "agent://A" }
+  Object.defineProperty(c, "content", { enumerable: true, get: () => (contentReads++ === 0 ? "hi" : "") })
+  await run("write", c)
+  assert.ok(contentReads <= 1, `content read ${contentReads} times`)
 })

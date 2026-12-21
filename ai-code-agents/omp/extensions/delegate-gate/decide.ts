@@ -32,18 +32,24 @@ function isLocalTarget(path: unknown): path is string {
 // splits the rest of the URL into path, query and fragment, treats `all`, `peers` and a numeric first part as other
 // targets, and reads `/model` and `/effort` as session controls). The gate takes one plain id only: a letter, then
 // letters, digits, `_` or `-`, at most 64 characters, and not a reserved word in any case. Dotted ids (Parent.Child)
-// are refused: the gate cannot tell whether they are this session's. It cannot tell either whether a plain id is a
-// subagent this session spawned (omp keeps that in its own registry; the extension sees no spawn id), so omp still
-// decides whether the id exists and is reachable.
+// are refused: the gate cannot tell whether they are this session's. It does not track which ids this session spawned
+// (a resumed session would lose the list and block real messages), so omp decides whether the id exists. The message
+// text is not checked; the subagent's own hand-back gates still apply to what it does with it.
 const AGENT_TARGET = /^agent:\/\/([A-Za-z][A-Za-z0-9_-]{0,63})$/
-const AGENT_RESERVED = new Set(["all", "peers", "model", "effort"])
+// `parent` and `main` are omp's aliases for the session's main agent, not subagents.
+const AGENT_RESERVED = new Set(["all", "peers", "model", "effort", "parent", "main"])
+// Each field is read once, from an own property, and that value is the one judged.
 function isAgentMessage(input: Record<string, unknown>): boolean {
   if (!onlyKeys(input, ["i", "path", "content"])) return false
-  if (input.i !== undefined && typeof input.i !== "string") return false
-  if (typeof input.path !== "string" || typeof input.content !== "string" || !input.content.trim()) return false
-  const id = AGENT_TARGET.exec(input.path)?.[1]
+  const own = (key: string): unknown => (Object.hasOwn(input, key) ? input[key] : undefined)
+  const intent = own("i")
+  const path = own("path")
+  const content = own("content")
+  if (intent !== undefined && typeof intent !== "string") return false
+  if (typeof path !== "string" || typeof content !== "string" || !content.trim()) return false
+  const id = AGENT_TARGET.exec(path)?.[1]
   // The off file stays out of a message: a subagent must not be told to make it.
-  return id !== undefined && !AGENT_RESERVED.has(id.toLowerCase()) && !namesOffFile(input)
+  return id !== undefined && !AGENT_RESERVED.has(id.toLowerCase()) && !namesOffFile({ i: intent, path, content })
 }
 
 function unquote(text: string): string {

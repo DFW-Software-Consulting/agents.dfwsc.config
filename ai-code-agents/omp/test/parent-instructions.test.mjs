@@ -171,3 +171,15 @@ test("the set of refused and accepted calls is unchanged", async () => {
   ]
   for (const [name, input, refused] of cases) assert.equal((await task(input))?.block === true, refused, name)
 })
+
+test("a flat call with a non-string context is refused with that one problem, worded exactly", async () => {
+  const r = await task({ agent: "sonic", context: 5, task: "Look.\n\nDone when:\n- reported" })
+  assert.equal(r?.block, true)
+  assert.equal(r.reason, "[claude-hook-bridge] Task call: has a `context` that is not a string")
+})
+
+test("a single problem is refused with its exact text, not the several-problems wrapper", async () => {
+  const body = "Fix it.\n\nDone when:\n- ok"
+  const r = await task({ i: "x", context: "shared", tasks: [{ agent: "executor", task: body }] })
+  assert.equal(r.reason, "[claude-hook-bridge] Task call: item 1 for agent `executor` needs a `Model reason:` line explaining why a small agent is insufficient. Add it on its own line, not at the end of another sentence, in that item's `task` or the shared `context`: `Model reason: <why a small agent cannot do this>` (replace the placeholder with a real reason of at least four words; no placeholders or fenced examples).")
+})

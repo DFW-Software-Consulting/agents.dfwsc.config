@@ -345,8 +345,8 @@ function buildState(prev, all, terms, roleIds, now) {
   // Evidence for the auto switch: every id seen free, and for each one that is (or a -free role id that is) missing from this
   // successful list, how many checks in a row it has been missing. Reappearing clears it; a failed check never gets here.
   const everFree = [...new Set([...(prev?.everFree ?? []), ...Object.keys(prev?.models ?? {}), ...Object.keys(free)])].slice(-EVER_FREE_KEEP)
-  // A check less than MISSING_GAP_MS after the last counted one keeps the counts as they are (reappearing still clears).
-  const counts = !Number.isFinite(prev?.countedAt) || now - prev.countedAt >= MISSING_GAP_MS
+  // A check less than MISSING_GAP_MS after the last counted one keeps the counts as they are (reappearing still clears). A countedAt in the future (clock was wrong) counts and is reset to now.
+  const counts = !Number.isFinite(prev?.countedAt) || prev.countedAt > now || now - prev.countedAt >= MISSING_GAP_MS
   const missing = {}
   for (const id of new Set([...everFree, ...roleIds])) {
     if (free[id] || !(/-free$/.test(id) || everFree.includes(id))) continue

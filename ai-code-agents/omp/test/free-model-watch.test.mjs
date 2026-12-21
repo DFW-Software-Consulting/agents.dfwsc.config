@@ -977,3 +977,32 @@ test("autoSwitch hysteresis: a model that reappears in a back-to-back check stil
   await run(s, fakeFetch({ models: listWithout(), html: ZDOCS }), NOW + 1000)
   assert.equal(state(s).missing["a-free"], undefined)
 })
+
+// A clock that was wrong and then corrected leaves countedAt in the future; counting must recover, not stall.
+const withFutureCountedAt = async (s) => {
+  await run(s, fakeFetch({ models: listWithout(), html: ZDOCS }), NOW)
+  const p = join(s.stateDir, "state.json")
+  writeFileSync(p, JSON.stringify({ ...state(s), countedAt: NOW + 365 * 24 * HOUR }))
+}
+
+test("autoSwitch hysteresis: a countedAt in the future does not block counting; two checks an hour or more apart switch", async () => {
+  const s = setup(CFG_A)
+  await withFutureCountedAt(s)
+  const gone = fakeFetch({ models: listWithout("a-free"), html: ZDOCS })
+  await run(s, gone, NOW + HOUR * 7)
+  assert.equal(state(s).missing["a-free"], 1)
+  assert.equal(state(s).countedAt, NOW + HOUR * 7, "countedAt was reset to now")
+  await run(s, gone, NOW + HOUR * 14)
+  const r = W.autoSwitch({ ...s, now: NOW })
+  assert.deepEqual([r.from, r.to], ["a-free", "zeta-free"])
+})
+
+test("autoSwitch hysteresis: after a future countedAt, back-to-back checks still count once", async () => {
+  const s = setup(CFG_A)
+  await withFutureCountedAt(s)
+  const gone = fakeFetch({ models: listWithout("a-free"), html: ZDOCS })
+  await run(s, gone, NOW + HOUR * 7)
+  await run(s, gone, NOW + HOUR * 7 + 1000)
+  assert.equal(state(s).missing["a-free"], 1)
+  assert.equal(W.autoSwitch({ ...s, now: NOW }).to, undefined)
+})

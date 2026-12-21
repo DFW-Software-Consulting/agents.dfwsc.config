@@ -433,3 +433,121 @@ test("command: a bad argument prints usage and changes nothing", async () => {
     assert.equal(readFileSync(h.path, "utf8"), before)
   }
 })
+
+// ---- with the merged tiers: the real config.yml roles and chains ----
+
+function realConfig() {
+  const root = {}
+  const stack = [[-1, root]]
+  for (const raw of readFileSync(join(ompRoot, "config.yml"), "utf8").split("\n")) {
+    if (!raw.trim() || raw.trim().startsWith("#")) continue
+    const indent = raw.length - raw.trimStart().length
+    const m = /^([^:]+):\s*(.*)$/.exec(raw.trim())
+    if (!m) continue
+    while (stack.at(-1)[0] >= indent) stack.pop()
+    const parent = stack.at(-1)[1]
+    if (m[2] === "") (parent[m[1]] = {}), stack.push([indent, parent[m[1]]])
+    else parent[m[1]] = m[2].startsWith("[") ? m[2].slice(1, -1).split(",").map((s) => s.trim()).filter(Boolean) : m[2]
+  }
+  return { roles: root.modelRoles, chains: root.retry.fallbackChains }
+}
+const REAL = realConfig()
+
+function realHarness({ left, path = dir(), clock = clockOf() }) {
+  const handlers = {}
+  const u = usage(clock, left)
+  makeSwitch({ now: () => clock.now(), guardPath: path, readReports: async (_c, p) => u.reports.filter((r) => r.provider === p), readChains: async () => REAL.chains, readRoles: async () => REAL.roles, readThresholds: async () => undefined })({ on: (e, f) => (handlers[e] = f) })
+  const ctx = { hasUI: true, ui: { notify() {} }, isIdle: () => true }
+  return { path, clock, u, spawn: (declared) => handlers.before_subagent_spawn(spawnEvent({ declared, roles: REAL.roles }), ctx) }
+}
+
+test("real tiers: sub-deep is gpt-6.1-sol; guard off keeps it on Codex at 5%, guard on moves it to Opus, and a depleted plan reaches the chain", async () => {
+  assert.match(REAL.roles["sub-deep"], /^openai-codex\/gpt-6\.1-sol/)
+  const h = realHarness({ left: [80, 5] })
+  assert.deepEqual((await h.spawn("@sub-deep, @claude-opus")).model, ["anthropic/claude-opus-5-5"])
+  writeOff(h.path, T0, FIVE)
+  assert.equal(await h.spawn("@sub-deep, @claude-opus"), undefined)
+  assert.equal(await h.spawn("@sub-work, @claude-work"), undefined)
+  // depleted: omp's own preflight still reports it, and the chain's first Claude entry is Opus
+  const b = reserveHarness({ path: h.path, states: { "openai-codex": "depleted" } })
+  await b.handlers.session_start({}, b.ctx())
+  assert.equal((await b.health.model("openai-codex", { modelId: "gpt-6.1-sol" })).state, "depleted")
+  assert.equal(REAL.chains["openai-codex/gpt-6.1-sol"][0], "anthropic/claude-opus-5-5")
+})
+
+// ---- both extensions wrapping the same health call ----
+
+const { makeExtension: makeReserve } = await ext("free-model-reserve/index.ts")
+
+for (const order of ["reserve-first", "guard-first"]) {
+  test(`both wrappers (${order}): each keeps its own exemption, nothing is wrapped twice across repeated session starts`, async () => {
+    const clock = clockOf()
+    const path = dir()
+    writeOff(path, T0, FIVE)
+    let calls = 0
+    const health = { async model(provider, opts) { calls++; return { state: "reserve", accounts: [{ state: "reserve" }] } } }
+    const handlers = { session_start: [] }
+    const pi = { on: (e, f) => handlers[e]?.push(f), registerCommand() {} }
+    const install = {
+      "reserve-first": [() => makeReserve({})(pi), () => guardExt.makeExtension({ now: () => clock.now(), guardPath: path, readThresholds: async () => undefined, readReports: async () => [] })(pi)],
+      "guard-first": [() => guardExt.makeExtension({ now: () => clock.now(), guardPath: path, readThresholds: async () => undefined, readReports: async () => [] })(pi), () => makeReserve({})(pi)],
+    }[order]
+    for (const f of install) f()
+    const ctx = { hasUI: true, ui: { notify() {} }, modelRegistry: { authStorage: { health, limits: {} } } }
+    for (let i = 0; i < 3; i++) for (const f of handlers.session_start) await f({}, ctx)
+    calls = 0
+    assert.equal((await health.model("openai-codex", { modelId: "gpt-6.3-astra" })).state, "healthy")
+    assert.equal(calls, 1) // one original call: no double wrapping
+    assert.equal((await health.model("opencode-go", { modelId: "subq-savant-1.4-free" })).state, "healthy")
+    assert.equal((await health.model("opencode-go", { modelId: "deepseek-v4.1-flash" })).state, "reserve")
+    assert.equal((await health.model("anthropic", { modelId: "claude-opus-5-5" })).state, "reserve")
+    clock.t = T0 + FIVE // guard expires: Codex back to reserve, free model still exempt
+    assert.equal((await health.model("openai-codex", { modelId: "gpt-6.3-astra" })).state, "reserve")
+    assert.equal((await health.model("opencode-go", { modelId: "subq-savant-1.4-free" })).state, "healthy")
+  })
+}
+
+test("real tiers: the startup screen with the guard off keeps Codex rows on Codex, with the real roles and chains", () => {
+  const rows = buildRows({ model: REAL.roles.default, roles: REAL.roles, chains: REAL.chains, reports: reportsFor(5, 80), now: T0, guardOff: true })
+  const by = (s) => rows.find((r) => r.slot === s)
+  assert.equal(by("Orchestrator").current, REAL.roles.default)
+  assert.match(by("High").current, /^openai-codex\/gpt-6\.1-sol/)
+  assert.match(by("Mid").current, /^openai-codex\/gpt-5\.6-luna/)
+  assert.match(by("Low").current, /^opencode-go\//)
+  assert.match(formatScreen(rows, { guardOffUntil: T0 + FIVE }), /^ChatGPT guard: off until/)
+  const on = buildRows({ model: REAL.roles.default, roles: REAL.roles, chains: REAL.chains, reports: reportsFor(5, 80), now: T0 })
+  assert.match(on.find((r) => r.slot === "High").current, /^anthropic\//)
+})
+
+// ---- the state file is read safely ----
+
+import { spawnSync } from "node:child_process"
+import { execFileSync } from "node:child_process"
+const readInChild = (path) => {
+  const code = `const { readGuard } = await import(${JSON.stringify(join(ompRoot, "extensions/codex-guard/state.ts"))}); console.log(JSON.stringify(readGuard(process.env.P, ${T0}, ${FIVE})))`
+  const r = spawnSync(process.execPath, ["--input-type=module", "-e", code], { env: { ...process.env, P: path }, timeout: 4000, encoding: "utf8", killSignal: "SIGKILL" })
+  assert.equal(r.error, undefined, `the read did not finish in time: ${r.error?.message}`)
+  assert.equal(r.status, 0, r.stderr)
+  return JSON.parse(r.stdout)
+}
+
+test("state read: a FIFO at the state path never blocks and means on", () => {
+  const p = dir()
+  execFileSync("mkfifo", [p])
+  assert.deepEqual(readInChild(p), { off: false })
+})
+
+test("state read: /dev/zero (a symlink), a directory and an oversized file mean on; a normal file still reads", () => {
+  const p = dir()
+  execFileSync("ln", ["-s", "/dev/zero", p])
+  assert.deepEqual(readInChild(p), { off: false })
+  const d = dir()
+  execFileSync("mkdir", [d])
+  assert.deepEqual(readInChild(d), { off: false })
+  const big = dir()
+  writeFileSync(big, `{"offUntil":${T0 + HOUR},"pad":"${"x".repeat(100000)}"}`)
+  assert.deepEqual(readInChild(big), { off: false })
+  const ok = dir()
+  writeOff(ok, T0, FIVE)
+  assert.deepEqual(readInChild(ok), { off: true, until: T0 + FIVE })
+})

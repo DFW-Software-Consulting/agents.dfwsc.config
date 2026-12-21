@@ -2,7 +2,7 @@
 // guard comes back on. "Off" always has an end: the file stores an expiry, and anything at or past it, missing,
 // unreadable or implausible (more than the configured duration ahead, e.g. the clock was changed) counts as ON.
 // Nothing here runs timers; every reader asks `readGuard` with the current time. Written atomically.
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readSync, renameSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 
@@ -22,13 +22,41 @@ export function resolveGuardMs(raw: unknown): { ms: number; hours: number; warni
   return { ms: DEFAULT_GUARD_OFF_HOURS * HOUR, hours: DEFAULT_GUARD_OFF_HOURS, warning: `[codex-usage-switch] invalid guardOffHours in config.yml (a number above 0, at most ${MAX_HOURS}); using ${DEFAULT_GUARD_OFF_HOURS}.` }
 }
 
+const MAX_STATE_BYTES = 4096
+
+// The text of a regular file of at most MAX_STATE_BYTES, or undefined. Opened non-blocking and checked with
+// fstat on the open descriptor, so a FIFO, a device (a symlink to /dev/zero) or a directory at the path is
+// never read and never waits for a writer.
+function readRegularFile(path: string): string | undefined {
+  let fd: number | undefined
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK)
+    const st = fstatSync(fd)
+    if (!st.isFile() || st.size > MAX_STATE_BYTES) return undefined
+    const buf = Buffer.alloc(st.size)
+    let got = 0
+    while (got < buf.length) {
+      const n = readSync(fd, buf, got, buf.length - got, got)
+      if (n <= 0) break
+      got += n
+    }
+    return buf.toString("utf8", 0, got)
+  } catch {
+    return undefined
+  } finally {
+    if (fd !== undefined) try { closeSync(fd) } catch {}
+  }
+}
+
 export type Guard = { off: boolean; until?: number; expired?: boolean }
 
 // off: the guard is off right now (until = when it comes back). expired: the file held a valid-looking expiry that
 // has now passed, which is how a session tells "ran out" from "never off" or "turned on by hand".
 export function readGuard(path: string, now: number, durationMs: number): Guard {
   try {
-    const raw = JSON.parse(readFileSync(path, "utf8"))
+    const text = readRegularFile(path)
+    if (text === undefined) return { off: false }
+    const raw = JSON.parse(text)
     const until = raw && typeof raw === "object" ? raw.offUntil : undefined
     if (typeof until !== "number" || !Number.isFinite(until)) return { off: false }
     if (until <= now) return { off: false, expired: true }

@@ -12,7 +12,7 @@
 // /codex-guard command (off for a set time, then on again; read at every prompt and spawn, see ../codex-guard/).
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
-import { closeSync, constants, fstatSync, openSync, readdirSync, readSync, statSync } from "node:fs"
+import { closeSync, constants, fstatSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs"
 import { defaultGuardPath, readGuard, resolveGuardMs } from "../codex-guard/state.ts"
 import { CODEX_PROVIDER, DEFAULT_THRESHOLDS, expandPatterns, newState, parseSelector, resolveSlotThresholds, slotOf, step, subagentChoice, type Slot, type State, type Thresholds } from "./decide.ts"
 

@@ -20,9 +20,11 @@ const CHAINS = {
 const ROLES = {
   "sub-work": "openai-codex/gpt-6.2-sol",
   "claude-work": "anthropic/claude-sonnet-5-5",
+  "sub-deep": "openai-codex/gpt-6.1-sol:high",
   "sub-small": "openai-codex/gpt-6-luna",
   "claude-small": "anthropic/claude-haiku-5-5",
   "claude-deep": "anthropic/claude-opus-5-5:high",
+  "claude-opus": "anthropic/claude-opus-5-5",
   free: "opencode-go/deepseek-v4.1-flash",
   alias: "@sub-work",
 }

@@ -1,0 +1,71 @@
+// Pure logic for the session-slots extension: what each of the four slots runs on right now and its Claude
+// backup, as plain rows and one block of screen text. Nothing here reads files, the network or omp state; the
+// wiring in index.ts passes the roles, fallback chains, usage reports and clock in. The Codex-reserve decision
+// and the Claude-target lookup are codex-usage-switch's own (evaluate, chainTarget), not a second copy.
+import { CODEX_PROVIDER, DEFAULT_THRESHOLDS, chainTarget, evaluate, newState, parseSelector, type Slot, type Thresholds } from "../codex-usage-switch/decide.ts"
+
+type Obj = Record<string, any>
+export type Row = {
+  slot: string
+  role: string
+  configured?: string // what the slot is set to (the session's actual model for the orchestrator)
+  current?: string // what it runs on now; undefined when the slot is not set
+  backup?: string // first anthropic/ entry in the model's retry.fallbackChains
+  note?: string
+}
+
+// Slot -> role. The orchestrator is the session's own model, so its role is only the fallback.
+const SLOTS: readonly { slot: string; role: string; key: Slot }[] = [
+  { slot: "Orchestrator", role: "default", key: "orchestrator" },
+  { slot: "High", role: "sub-deep", key: "high" },
+  { slot: "Mid", role: "sub-work", key: "mid" },
+  { slot: "Low", role: "sub-small", key: "other" },
+]
+
+const isObj = (v: unknown): v is Obj => !!v && typeof v === "object" && !Array.isArray(v)
+
+export function buildRows(input: { model?: string; roles?: Record<string, unknown>; chains?: unknown; reports?: readonly Obj[]; now: number; thresholds?: Thresholds; slotThresholds?: Partial<Record<Slot, Thresholds>> }): Row[] {
+  const roles = isObj(input.roles) ? input.roles : {}
+  const reports = Array.isArray(input.reports) ? input.reports : []
+  return SLOTS.map(({ slot, role, key: slotKey }) => {
+    const th = input.slotThresholds?.[slotKey] ?? input.thresholds ?? DEFAULT_THRESHOLDS
+    const raw = slot === "Orchestrator" && input.model ? input.model : roles[role]
+    const first = typeof raw === "string" ? raw.split(",")[0].trim() : ""
+    if (!first) return { slot, role }
+    const sel = parseSelector(first)
+    if (!sel) return { slot, role, configured: first, current: first }
+    const key = `${sel.provider}/${sel.id}`
+    const target = chainTarget(input.chains, key)
+    const row: Row = { slot, role, configured: first, current: first, backup: target?.selector }
+    if (sel.provider !== CODEX_PROVIDER) return row
+    if (th.enabled === false) return { ...row, note: "pre-emptive switch is off for this slot" }
+    const ev = evaluate(newState(), reports, input.now, th)
+    if (ev.codex.state === "unknown") return { ...row, note: "usage unknown" }
+    if (!ev.state.latched) return row
+    if (!target) return { ...row, note: `Codex at its reserve (${ev.codex.detail}) but no Claude backup; staying on Codex` }
+    if (ev.claude.state === "low") return { ...row, note: `Codex at its reserve (${ev.codex.detail}) but Claude is low too (${ev.claude.detail}); staying on Codex` }
+    if (ev.claude.state !== "ok") return { ...row, note: `Codex at its reserve (${ev.codex.detail}); Claude usage unknown, staying on Codex` }
+    return { ...row, current: target.selector, note: `Codex at its reserve (${ev.codex.detail}), so it runs on Claude` }
+  })
+}
+
+export function formatScreen(rows: readonly Row[]): string {
+  const width = Math.max(...rows.map((r) => r.slot.length))
+  const lines = rows.map((r) => {
+    const head = `${r.slot.padEnd(width)}  `
+    if (!r.current) return `${head}not set (role ${r.role})`
+    const backup = r.backup ? `backup ${r.backup}` : r.current.startsWith("anthropic/") ? "Claude already" : "no Claude backup"
+    return `${head}${r.current}  [${backup}]${r.note ? `  - ${r.note}` : ""}`
+  })
+  return [...lines, "", "Keep these for this session?"].join("\n")
+}
+
+// Why the prompt is not shown, or undefined when it should be. Headless (print/rpc) sessions have no UI,
+// subagents never prompt, and a session with history is a resume or reload.
+export function skipReason(input: { hasUI: boolean; isSub: boolean; hasHistory: boolean; env: Record<string, string | undefined> }): string | undefined {
+  if (input.env.OMP_SESSION_SLOTS === "off") return "switched off"
+  if (input.isSub) return "subagent"
+  if (!input.hasUI) return "no UI"
+  if (input.hasHistory) return "resumed session"
+  return undefined
+}

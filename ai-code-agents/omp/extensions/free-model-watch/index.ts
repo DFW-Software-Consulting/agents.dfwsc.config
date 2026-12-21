@@ -7,9 +7,10 @@
 // The check runs in-process on purpose: a packaged omp has no separate node or bun, so process.execPath is omp itself
 // and a child started from it would be another omp, not a script run (found by tracing a real `omp -p -e` session).
 // Nothing is shown for a failure, but a failed check is recorded in state.json and a crashed one in
-// extension-error.json, both visible with `cli.mjs status`. It never switches a model; `use` is a manual command.
+// extension-error.json, both visible with `cli.mjs status`. When the sub-small or default opencode-go model is no longer free it switches to a no-training free one (`autoSwitch`, opt out with
+// `freeModelWatch.autoSwitch: false` in the config) and says so; `use` stays the manual command.
 import { fileURLToPath } from "node:url"
-import { clearError, defaultConfigPath, defaultStateDir, loadSeen, loadState, noticeFor, recordError, runCheck, saveSeen, shouldCheck } from "./watch.mjs"
+import { autoSwitch, clearError, defaultConfigPath, defaultStateDir, loadSeen, loadState, noticeFor, recordError, runCheck, saveSeen, shouldCheck } from "./watch.mjs"
 
 export type WatchDeps = {
   stateDir?: string
@@ -48,16 +49,31 @@ export function makeExtension(deps: WatchDeps = {}) {
             recordError(stateDir, "notice", e)
           }
         }
+        const configPath = deps.configPath ?? defaultConfigPath()
+        const switchIfGone = () => {
+          try {
+            const r = autoSwitch({ stateDir, configPath, now: (deps.now ?? Date.now)() })
+            if (r.to && typeof ctx?.ui?.notify === "function") {
+              const presets = r.presets?.length ? ` (presets changed: ${r.presets.join(", ")})` : ""
+              const notes = r.notes?.length ? ` Note: ${r.notes.join("; ")}.` : ""
+              ctx.ui.notify(`Free OpenCode Go models: ${(r.roles ?? ["sub-small"]).join(" and ")} switched ${r.from} -> ${r.to}${presets} (config backed up to ${r.backup}).${notes}`, "info")
+            }
+          } catch (e) {
+            recordError(stateDir, "autoswitch", e)
+          }
+        }
+        switchIfGone()
         show()
         const now = deps.now ?? Date.now
         if (shouldCheck(loadState(stateDir), now())) {
-          const check = deps.check ?? (() => runCheck({ stateDir, configPath: deps.configPath ?? defaultConfigPath(), fetchImpl: deps.fetchImpl ?? globalThis.fetch, now: now() }))
+          const check = deps.check ?? (() => runCheck({ stateDir, configPath, fetchImpl: deps.fetchImpl ?? globalThis.fetch, now: now() }))
           // Deferred so the handler returns first; everything inside is caught and recorded.
           setTimeout(() => {
             Promise.resolve()
               .then(check)
               .then(() => {
                 clearError(stateDir)
+                switchIfGone()
                 show()
               })
               .catch((e) => recordError(stateDir, "check", e))

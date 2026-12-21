@@ -25,6 +25,7 @@ Central home for coding-agent configuration, engineering standards and workflow 
 - `hermes/` : `README.md` and `skills/` only.
 - `skills/` : a README on shared skills.
 - Each tool directory under `ai-code-agents/` (claude, opencode, codex, gemini, cline, hermes) and `skills/` has a `README.md` with that tool's setup steps; read it before changing the tool's config.
+- `omp/extensions/free-model-watch/` auto-switch : at session start, and again when the background check finishes, it moves `sub-small` and `default` (top level and in presets, in one write) off their `opencode-go/` model when that model is known to have been free (a `-free` id, or in the state's `everFree`) and is missing from two successful checks in a row. State keeps `everFree`, `missing` and `countedAt`; checks less than an hour apart count as one (a `countedAt` in the future, after a wrong clock, counts and is reset to now). Paid models are never moved; one switch at a time via `switch.lock`; opt out `freeModelWatch.autoSwitch: false`, manual `cli.mjs use <model>`; see `omp/README.md`.
 
 ## What the setup script links
 - `claude` links `CLAUDE.md` (a short pointer note only; personal global instructions are private and not versioned here), `settings.json`, `agents`, `commands` and `skills` from `ai-code-agents/claude/` into `~/.claude/`.

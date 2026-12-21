@@ -19,6 +19,10 @@ export const RETRY_AFTER_FAILURE_MS = 30 * 60 * 1000
 export const CHECK_TIMEOUT_MS = 30 * 1000
 export const LOCK_STALE_MS = 2 * 60 * 1000
 const NEWS_KEEP = 50
+const EVER_FREE_KEEP = 500
+export const MISSING_CHECKS = 2
+// Two checks closer than this count as one for the missing count (a person forcing `check` twice must not fake the second).
+export const MISSING_GAP_MS = 60 * 60 * 1000
 
 export const defaultStateDir = (env = process.env) =>
   env.OMP_FREE_MODELS_STATE_DIR || join(env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "omp-free-models")
@@ -63,11 +67,15 @@ export function loadState(stateDir) {
   const news = (Array.isArray(raw.news) ? raw.news : [])
     .filter((n) => n && validId(n.id) && KINDS.has(n.kind) && Number.isFinite(n.seq))
     .map((n) => ({ seq: n.seq, at: num(n.at), kind: n.kind, id: n.id, name: n.name == null ? undefined : clean(n.name, 100), terms: n.terms == null ? undefined : termsOf(n.terms), from: n.from == null ? undefined : termsOf(n.from), to: n.to == null ? undefined : termsOf(n.to), status: STATUSES.has(n.status) ? n.status : undefined }))
+  const everFree = (Array.isArray(raw.everFree) ? raw.everFree : []).filter(validId).slice(-EVER_FREE_KEEP)
+  const missing = {}
+  for (const [id, n] of Object.entries(raw.missing && typeof raw.missing === "object" ? raw.missing : {})) if (validId(id) && Number.isInteger(n) && n > 0) missing[id] = Math.min(n, 1000)
+  const countedAt = num(raw.countedAt)
   const current = raw.current && validId(raw.current.id) && STATUSES.has(raw.current.status) ? { id: raw.current.id, status: raw.current.status } : null
   return {
     version: 1, checkedAt: num(raw.checkedAt), lastAttemptAt: num(raw.lastAttemptAt), nextTryAfter: num(raw.nextTryAfter),
     lastFailure: raw.lastFailure ? { at: num(raw.lastFailure.at), message: clean(raw.lastFailure.message) } : null,
-    models, news, newsSeq: Number.isFinite(raw.newsSeq) ? raw.newsSeq : 0, current,
+    models, news, newsSeq: Number.isFinite(raw.newsSeq) ? raw.newsSeq : 0, current, everFree, missing, countedAt,
   }
 }
 // Startup problems of the extension (a handler that threw, a check that crashed) are kept here, so `status` can show
@@ -159,13 +167,54 @@ export function currentSubSmall(configText) {
   }
   return null
 }
-const readConfigCurrent = (configPath) => {
+// The bare opencode-go model id (no :level suffix) a role has under the top-level modelRoles: block, else null.
+export function currentRoleModel(configText, role) {
+  let inRoles = false
+  for (const line of String(configText).split("\n")) {
+    if (/^modelRoles:\s*$/.test(line)) inRoles = true
+    else if (/^\S/.test(line)) inRoles = false
+    else if (inRoles) {
+      const m = new RegExp(`^\\s+${esc(role)}:\\s*opencode-go/([^\\s#:]+)`).exec(line)
+      if (m) return m[1]
+    }
+  }
+  return null
+}
+// The preset a `modelRoles:` line (at index j) sits in: null for the top-level block, else the key just above it.
+function presetOf(lines, j) {
+  const ind = /^\s*/.exec(lines[j])[0].length
+  if (ind === 0) return null
+  for (let k = j - 1; k >= 0; k--) {
+    const t = lines[k].trim()
+    if (t === "" || t.startsWith("#")) continue
+    if (/^\s*/.exec(lines[k])[0].length < ind) return /^\s*([^:\s]+):/.exec(lines[k])?.[1] ?? null
+  }
+  return null
+}
+// Every sub-small / default line under a modelRoles: block (top level or preset) that holds an opencode-go model.
+export function roleHoldings(text) {
+  const lines = String(text).split("\n")
+  const out = []
+  lines.forEach((line, i) => {
+    const m = /^(\s+)(sub-small|default):\s*opencode-go\/([^\s#:"']+)/.exec(line)
+    if (!m) return
+    let j = i - 1
+    while (j >= 0 && (lines[j].trim() === "" || lines[j].trim().startsWith("#") || /^\s*/.exec(lines[j])[0].length >= m[1].length)) j--
+    if (j < 0 || !/^\s*modelRoles:\s*$/.test(lines[j])) return
+    out.push({ line: i + 1, role: m[2], id: m[3], preset: presetOf(lines, j) })
+  })
+  return out
+}
+// Every opencode-go model held by sub-small or default, top level or in a preset (what the auto switch may move).
+const readConfigRoleIds = (configPath) => {
   try {
-    return currentSubSmall(readFileSync(configPath, "utf8"))
+    return [...new Set(roleHoldings(readFileSync(configPath, "utf8")).map((h) => h.id))]
   } catch {
-    return null
+    return []
   }
 }
+// Evidence a model was once free: its id ends in -free, or the saved state recorded it as free earlier.
+export const wasFree = (state, id) => /-free$/.test(id) || (state?.everFree ?? []).includes(id) || Boolean(state?.models?.[id])
 
 // ---- lock -------------------------------------------------------------------------------------------------------
 const alive = (pid) => {
@@ -176,9 +225,9 @@ const alive = (pid) => {
     return e?.code === "EPERM"
   }
 }
-function acquireLock(stateDir, now, staleMs) {
+function acquireLock(stateDir, now, staleMs, name = "check.lock") {
   mkdirSync(stateDir, { recursive: true })
-  const path = join(stateDir, "check.lock")
+  const path = join(stateDir, name)
   const mine = JSON.stringify({ pid: process.pid, at: now, nonce: randomBytes(4).toString("hex") })
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
@@ -221,7 +270,7 @@ export function shouldCheck(state, now) {
 }
 
 // ---- the check ------------------------------------------------------------------------------------------------------
-const emptyState = () => ({ version: 1, checkedAt: null, lastAttemptAt: null, nextTryAfter: null, lastFailure: null, models: {}, news: [], newsSeq: 0, current: null })
+const emptyState = () => ({ version: 1, checkedAt: null, lastAttemptAt: null, nextTryAfter: null, lastFailure: null, models: {}, news: [], newsSeq: 0, current: null, everFree: [], missing: {}, countedAt: null })
 
 export async function runCheck({ stateDir, configPath, fetchImpl = globalThis.fetch, now = Date.now(), timeoutMs = CHECK_TIMEOUT_MS, lockStaleMs = LOCK_STALE_MS }) {
   const lock = acquireLock(stateDir, now, lockStaleMs)
@@ -244,7 +293,7 @@ export async function runCheck({ stateDir, configPath, fetchImpl = globalThis.fe
       })()
       work.catch(() => {})
       const { all, terms } = await Promise.race([work, timeout])
-      const next = buildState(prev, all, terms, readConfigCurrent(configPath), now)
+      const next = buildState(prev, all, terms, readConfigRoleIds(configPath), now)
       writeAtomic(join(stateDir, "state.json"), JSON.stringify(next, null, 2) + "\n")
       return { ok: true, news: next.news.filter((n) => n.seq > (prev?.newsSeq ?? 0)), state: next }
     } catch (e) {
@@ -262,7 +311,8 @@ export async function runCheck({ stateDir, configPath, fetchImpl = globalThis.fe
   }
 }
 
-function buildState(prev, all, terms, currentId, now) {
+function buildState(prev, all, terms, roleIds, now) {
+  const currentId = roleIds[0] ?? null
   const free = {}
   for (const m of all) if (m.free) free[m.id] = { name: m.name, terms: classify(m, terms), efforts: m.efforts }
   const byId = new Map(all.map((m) => [m.id, m]))
@@ -292,9 +342,21 @@ function buildState(prev, all, terms, currentId, now) {
     if (status !== "ok" && status !== "terms-changed" && !(before && before.id === currentId && before.status === status)) add({ kind: "current", id: currentId, status })
   }
 
+  // Evidence for the auto switch: every id seen free, and for each one that is (or a -free role id that is) missing from this
+  // successful list, how many checks in a row it has been missing. Reappearing clears it; a failed check never gets here.
+  const everFree = [...new Set([...(prev?.everFree ?? []), ...Object.keys(prev?.models ?? {}), ...Object.keys(free)])].slice(-EVER_FREE_KEEP)
+  // A check less than MISSING_GAP_MS after the last counted one keeps the counts as they are (reappearing still clears). A countedAt in the future (clock was wrong) counts and is reset to now.
+  const counts = !Number.isFinite(prev?.countedAt) || prev.countedAt > now || now - prev.countedAt >= MISSING_GAP_MS
+  const missing = {}
+  for (const id of new Set([...everFree, ...roleIds])) {
+    if (free[id] || !(/-free$/.test(id) || everFree.includes(id))) continue
+    const before = prev?.missing?.[id] ?? 0
+    if (counts) missing[id] = Math.min(before + 1, 1000)
+    else if (before > 0) missing[id] = before
+  }
   return {
     version: 1, checkedAt: now, lastAttemptAt: now, nextTryAfter: null, lastFailure: null,
-    models: free, news: [...(prev?.news ?? []), ...fresh].slice(-NEWS_KEEP), newsSeq: seq, current,
+    models: free, news: [...(prev?.news ?? []), ...fresh].slice(-NEWS_KEEP), newsSeq: seq, current, everFree, missing, countedAt: counts ? now : prev.countedAt,
   }
 }
 
@@ -324,7 +386,11 @@ const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 // the new model the old one's fallback chain when the old one has a one-line chain. Everything else is left byte for byte.
 // `efforts` are the thinking levels the new model supports; a `:level` suffix on the old value is kept only when
 // the new model supports that level, otherwise it is dropped and a note says so.
-export function rewriteConfig(text, newId, efforts = []) {
+// `opts.roles` (default sub-small) names the roles to rewrite; `opts.fromIds`, when given, limits it to lines whose old
+// model is in that set (so a role still on a free model is left alone).
+export function rewriteConfig(text, newId, efforts = [], opts = {}) {
+  const roles = opts.roles ?? ["sub-small"]
+  const rolesRe = roles.map(esc).join("|")
   if (!validId(newId)) throw new Error("invalid model id")
   const lines = text.split("\n")
   const changed = []
@@ -332,18 +398,21 @@ export function rewriteConfig(text, newId, efforts = []) {
   const chainFor = new Set()
   const indentOf = (l) => /^\s*/.exec(l)[0].length
   lines.forEach((line, i) => {
-    const m = /^(\s+sub-small:\s*)opencode-go\/([^\s#:"']+)(:[a-z]+)?(.*)$/.exec(line)
+    const m = new RegExp(`^(\\s+(?:${rolesRe}):\\s*)opencode-go/([^\\s#:"']+)(:[a-z]+)?(.*)$`).exec(line)
     if (!m) return
+    if (opts.fromIds && !opts.fromIds.has(m[2])) return
     let j = i - 1
     while (j >= 0 && (lines[j].trim() === "" || lines[j].trim().startsWith("#") || indentOf(lines[j]) >= indentOf(line))) j--
     if (j < 0 || !/^\s*modelRoles:\s*$/.test(lines[j])) return
     if (m[2] === newId) return
+    const role = /^\s+([^:\s]+):/.exec(line)[1]
+    const preset = presetOf(lines, j)
     const level = m[3]?.slice(1)
     const keep = level && efforts.includes(level)
     if (level && !keep) notes.push(`dropped :${level} on line ${i + 1}: ${newId} does not list that level`)
     const suffix = keep ? m[3] : ""
     lines[i] = `${m[1]}opencode-go/${newId}${suffix}${m[4]}`
-    changed.push({ line: i + 1, from: `opencode-go/${m[2]}${m[3] ?? ""}`, to: `opencode-go/${newId}${suffix}` })
+    changed.push({ line: i + 1, role, preset, from: `opencode-go/${m[2]}${m[3] ?? ""}`, to: `opencode-go/${newId}${suffix}` })
     chainFor.add(m[2])
   })
   const hasKey = (id) => lines.some((l) => new RegExp(`^\\s+opencode-go/${esc(id)}:`).test(l))
@@ -366,7 +435,7 @@ export function rewriteConfig(text, newId, efforts = []) {
   return { text: lines.join("\n"), changed, chain, notes }
 }
 
-export function useModel({ stateDir, configPath, model, now = Date.now(), allowTrains = false, allowUnknown = false, beforeWrite }) {
+export function useModel({ stateDir, configPath, model, now = Date.now(), allowTrains = false, allowUnknown = false, beforeWrite, roles, fromIds }) {
   const id = String(model ?? "").replace(/^opencode-go\//, "")
   if (!id) throw new Error("usage: use <model> [--allow-trains] [--allow-unknown]")
   if (!validId(id)) throw new Error("invalid model id: letters, digits, '.', '_' and '-' only")
@@ -380,9 +449,9 @@ export function useModel({ stateDir, configPath, model, now = Date.now(), allowT
   const target = realpathSync(configPath)
   for (let attempt = 0; attempt < 3; attempt++) {
     const before = readFileSync(target, "utf8")
-    const out = rewriteConfig(before, id, entry.efforts ?? [])
+    const out = rewriteConfig(before, id, entry.efforts ?? [], { roles, fromIds })
     if (out.changed.length === 0) {
-      if (out.text === before && !before.split("\n").some((l) => /^\s+sub-small:\s*opencode-go\//.test(l))) throw new Error("no sub-small role in the config points at an opencode-go model; nothing to switch")
+      if (out.text === before && !before.split("\n").some((l) => new RegExp(`^\\s+(?:${(roles ?? ["sub-small"]).map(esc).join("|")}):\\s*opencode-go/`).test(l))) throw new Error(`no ${(roles ?? ["sub-small"]).join(" or ")} role in the config points at an opencode-go model; nothing to switch`)
       return { changed: [], backup: null, chain: false, notes: ["already using it"] }
     }
     const backup = join(stateDir, "backups", `config-${new Date(now).toISOString().replace(/[:.]/g, "-")}.yml`)
@@ -398,4 +467,56 @@ export function useModel({ stateDir, configPath, model, now = Date.now(), allowT
     return { changed: out.changed, backup, chain: out.chain, notes: out.notes }
   }
   throw new Error("the config kept changing while switching; try again")
+}
+
+const AUTO_ROLES = ["sub-small", "default"]
+// ---- automatic switch ---------------------------------------------------------------------------------------------------
+// `freeModelWatch.autoSwitch` in the config; on unless it is set to false there.
+export function autoSwitchEnabled(configText) {
+  let inBlock = false
+  for (const line of String(configText).split("\n")) {
+    if (/^freeModelWatch:\s*$/.test(line)) inBlock = true
+    else if (/^\S/.test(line)) inBlock = false
+    else if (inBlock && /^\s+autoSwitch:\s*(["']?)(false|no|off)\1\s*(#.*)?$/i.test(line)) return false
+  }
+  return true
+}
+
+// Moves sub-small and default off an opencode-go model that was free and is gone, onto the first free no-training model
+// (ids sorted; trains/unknown/paid/other providers are never picked). The low tier stays on a working free model, so
+// both roles move wherever they hold that exact gone model, top level and in presets, in one write; every other line
+// stays byte for byte. "Gone" needs positive evidence the model was free (id ends in -free, or the saved state
+// recorded it free earlier) and absence from two successful checks in a row (`missing` in the state); a paid model, or
+// one with no such history, is never touched. Reads saved state only (no network); the write is useModel's (backup,
+// re-read, atomic rename, chain copied). A lock makes one of several sessions starting together do the switch; one that
+// cannot get the lock skips quietly. Returns { from, to, roles, presets, backup, chain, notes } when it switched, else { reason }.
+export function autoSwitch({ stateDir, configPath, now = Date.now(), lockStaleMs = LOCK_STALE_MS, beforeWrite }) {
+  let lock = null
+  try {
+    lock = acquireLock(stateDir, now, lockStaleMs, "switch.lock")
+    if (!lock) return { reason: "another session is switching" }
+    const text = readFileSync(configPath, "utf8")
+    if (!autoSwitchEnabled(text)) return { reason: "autoSwitch is off" }
+    const held = roleHoldings(text)
+    if (!held.length) return { reason: "neither sub-small nor default is an opencode-go model" }
+    const state = loadState(stateDir)
+    if (!state || state.checkedAt == null || Object.keys(state.models).length === 0) return { reason: "no saved free list yet" }
+    const goneIds = new Set(held.map((h) => h.id).filter((id) => !state.models[id] && wasFree(state, id) && (state.missing[id] ?? 0) >= MISSING_CHECKS))
+    if (!goneIds.size) return { reason: "no role model is known to be gone" }
+    const from = [...goneIds].join(", ")
+    const to = Object.keys(state.models)
+      .filter((id) => validId(id) && !goneIds.has(id) && state.models[id].terms === "no-training")
+      .sort()[0]
+    if (!to) return { from, reason: "no no-training free model is available to switch to" }
+    const r = useModel({ stateDir, configPath, model: to, now, roles: AUTO_ROLES, fromIds: goneIds, beforeWrite })
+    if (!r.changed.length) return { reason: "already switched" }
+    return {
+      from, to, roles: [...new Set(r.changed.map((c) => c.role))], presets: [...new Set(r.changed.map((c) => c.preset).filter(Boolean))],
+      backup: r.backup, chain: r.chain, notes: r.notes,
+    }
+  } catch (e) {
+    return { reason: `auto switch failed: ${clean(e?.message ?? e)}` }
+  } finally {
+    if (lock) releaseLock(lock)
+  }
 }

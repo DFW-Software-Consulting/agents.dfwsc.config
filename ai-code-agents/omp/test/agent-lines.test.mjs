@@ -4,7 +4,8 @@
 // Temp directories only; nothing outside them is read or written.
 
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { execFileSync, spawnSync } from "node:child_process"
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import test from "node:test"
@@ -106,4 +107,82 @@ test("screen: a project agent changing the slot's line changes that slot's backu
   const mid = (agentLines) => buildRows({ roles, chains: {}, agentLines, reports: [], now: 0 }).find((r) => r.slot === "Mid").backup
   assert.equal(mid(readAgentModelLines(user)), "anthropic/claude-sonnet-5-5")
   assert.equal(mid(readAgentModelLines(user, proj)), "anthropic/claude-opus-5-5:high")
+})
+
+// A read that can block runs in a child process under a short timeout, so a regression fails the test instead of
+// hanging the suite.
+function readInChild(dir, cwd) {
+  const code = `const { readAgentModelLines } = await import(${JSON.stringify(join(ompRoot, "extensions/codex-usage-switch/index.ts"))}); console.log(JSON.stringify(readAgentModelLines(process.env.DIR, process.env.CWD || undefined) ?? null))`
+  const r = spawnSync(process.execPath, ["--input-type=module", "-e", code], { env: { ...process.env, DIR: dir, CWD: cwd ?? "" }, timeout: 4000, encoding: "utf8", killSignal: "SIGKILL" })
+  assert.equal(r.error, undefined, `the read did not finish in time: ${r.error?.message}`)
+  assert.equal(r.status, 0, r.stderr)
+  return JSON.parse(r.stdout)
+}
+
+test("reader: a FIFO named like an agent never blocks, in the user or the project folder", () => {
+  const d = tmp()
+  agent(d, "good.md", `model: ${WORK}`)
+  execFileSync("mkfifo", [join(d, "aaa-fifo.md")])
+  assert.deepEqual(readInChild(d), { good: WORK })
+  const proj = tmp()
+  mkdirSync(join(proj, ".omp", "agents"), { recursive: true })
+  execFileSync("mkfifo", [join(proj, ".omp", "agents", "evil.md")])
+  assert.deepEqual(readInChild(d, proj), { good: WORK })
+})
+
+test("reader: a symlink to /dev/zero never blocks; a symlink to a regular file is still read", () => {
+  const d = tmp()
+  agent(d, "good.md", `model: ${WORK}`)
+  symlinkSync("/dev/zero", join(d, "aab-zero.md"))
+  symlinkSync(join(d, "good.md"), join(d, "zzz-link.md")) // same agent name as good.md, so the first file wins
+  const other = tmp()
+  agent(other, "real.md", `model: ${WORK}`, "name: linked\ndescription: 'x'\n")
+  symlinkSync(join(other, "real.md"), join(d, "link2.md"))
+  assert.deepEqual(readInChild(d), { good: WORK, linked: WORK })
+})
+
+test("reader: an oversized file and a flood of files are bounded; a skipped file just has no line", () => {
+  const d = tmp()
+  agent(d, "good.md", `model: ${WORK}`)
+  writeFileSync(join(d, "big.md"), `---\nname: big\ndescription: 'x'\nmodel: ${WORK}\n---\n${"x".repeat(300000)}\n`)
+  const lines = readInChild(d)
+  assert.equal(lines.good, WORK)
+  assert.equal(lines.big, undefined)
+  const many = tmp()
+  for (let i = 0; i < 400; i++) agent(many, `a${String(i).padStart(3, "0")}.md`, `model: ${WORK}`)
+  agent(many, "zzz-last.md", `model: ${WORK}`)
+  const got = readInChild(many)
+  assert.ok(Object.keys(got).length <= 300, `read ${Object.keys(got).length} files`)
+  assert.equal(got["zzz-last"], undefined)
+  assert.equal(got.a000, WORK)
+})
+
+test("reader: duplicate names keep the first file in localeCompare order; main and sub are not agents", () => {
+  const d = tmp()
+  agent(d, "B.md", "model: @sub-work, @claude-deep", "name: dup\ndescription: 'x'\n")
+  agent(d, "a.md", `model: ${WORK}`, "name: dup\ndescription: 'x'\n")
+  agent(d, "m.md", `model: ${WORK}`, "name: main\ndescription: 'x'\n")
+  agent(d, "m2.md", `model: ${WORK}`, "name: ' Sub '\ndescription: 'x'\n")
+  const lines = readAgentModelLines(d)
+  assert.equal(lines.dup, WORK)
+  assert.equal(lines.main, undefined)
+  assert.equal(lines[" Sub "], undefined)
+  assert.equal(lines.Sub, undefined)
+  assert.equal(Object.keys(lines).length, 1)
+  // a first duplicate with no usable model still hides the later one, as omp keeps the first agent of a name
+  const e = tmp()
+  agent(e, "a.md", "model:", "name: dup\ndescription: 'x'\n")
+  agent(e, "b.md", `model: ${WORK}`, "name: dup\ndescription: 'x'\n")
+  assert.equal(readAgentModelLines(e).dup, undefined)
+})
+
+test("reader: folded and literal block scalars give the text, not the marker", () => {
+  const d = tmp()
+  agent(d, "folded.md", "model: >-\n  @sub-work,\n  @claude-work")
+  agent(d, "literal.md", `model: |\n  ${WORK}\n`)
+  agent(d, "keep.md", `model: |+\n  ${WORK}\n\n`)
+  agent(d, "empty.md", "model: >-\n")
+  const lines = readAgentModelLines(d)
+  for (const n of ["folded", "literal", "keep"]) assert.equal(lines[n], WORK, n)
+  assert.equal(lines.empty, undefined)
 })

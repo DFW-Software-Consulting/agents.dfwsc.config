@@ -290,12 +290,9 @@ test("an invalid top-level value falls back to each slot's staggered default, an
   assert.match(own.warning, /using 5-hour trigger 30%/)
 })
 
-// The agent files this branch ships, and the same files as they are in PR #137 (Plan and orchestrator declare
-// "@sub-deep, @claude-opus"; a trimmed copy of just their frontmatter lives in test/fixtures/agents-pr137, since
-// that folder is not in this repo until #137 merges). SLOT_AGENTS_DIR points the real-folder test at another
-// agents folder, read-only.
+// The agent files this repo ships (Plan and orchestrator declare "@sub-deep, @claude-opus"). SLOT_AGENTS_DIR points
+// the real-folder test at another agents folder, read-only.
 const AGENTS_REAL = readAgentModelLines(join(ompRoot, "agents"))
-const AGENTS_137 = readAgentModelLines(join(ompRoot, "test/fixtures/agents-pr137"))
 const NO_HIGH = { executor: WORK, Explore: SMALL } // agents of two slots; none declares @sub-deep
 const screenCurrent = (agentLines, left5, slot) => {
   const { slots } = resolveSlotThresholds(undefined)
@@ -312,15 +309,15 @@ test("the reader returns each agent's model line from the files omp loads, and u
     const raw = /^model:\s*"([^"]*)"\s*$/m.exec(readFileSync(join(dir, f), "utf8"))[1] // an independent, strict read of the same line
     assert.equal(AGENTS_REAL[f.slice(0, -3)], raw, f)
   }
-  assert.equal(AGENTS_137.Plan, "@sub-deep, @claude-opus")
-  assert.equal(AGENTS_137["general-purpose"], "@sub-work, @claude-work")
+  assert.equal(AGENTS_REAL.Plan, "@sub-deep, @claude-opus")
+  assert.equal(AGENTS_REAL["general-purpose"], "@sub-work, @claude-work")
   assert.equal(readAgentModelLines(join(ompRoot, "test/fixtures/nope")), undefined)
 })
 
-test("High: screen and switch pick the same Claude target when no agent declares @sub-deep and in PR #137", async () => {
+test("High: screen and switch pick the same Claude target when no agent declares @sub-deep and when agents do", async () => {
   for (const [label, lines, declared, expected] of [
     ["no agent declares @sub-deep: the role's fallback chain", NO_HIGH, "@sub-deep", SONNET],
-    ["PR #137 (Plan and orchestrator declare @claude-opus)", AGENTS_137, AGENTS_137.Plan, "anthropic/claude-opus-5-5:max"],
+    ["the shipped agents (Plan and orchestrator declare @claude-opus)", AGENTS_REAL, AGENTS_REAL.Plan, "anthropic/claude-opus-5-5:max"],
   ]) {
     const h = harness({ left5: 23 })
     const moved = await spawn(h, declared)
@@ -332,10 +329,10 @@ test("High: screen and switch pick the same Claude target when no agent declares
 
 // Reader, screen and switch on a real agents folder: for each slot, the screen's backup is the Claude model a spawn
 // of the slot's agents moves to. It reads the folders as they are, so it keeps holding as agent files change
-// (this branch, then PR #137 once merged); it fails if the screen's idea of a slot's agent line drifts from them.
+// (they changed when the opus tier landed); it fails if the screen's idea of a slot's agent line drifts from them.
 test("real agent folders: reader, screen and switch agree for every slot", async () => {
   const { slotAgentLine } = await import(join(ompRoot, "extensions/codex-usage-switch/decide.ts"))
-  const dirs = [join(ompRoot, "agents"), join(ompRoot, "test/fixtures/agents-pr137"), ...(process.env.SLOT_AGENTS_DIR ? [process.env.SLOT_AGENTS_DIR] : [])]
+  const dirs = [join(ompRoot, "agents"), ...(process.env.SLOT_AGENTS_DIR ? [process.env.SLOT_AGENTS_DIR] : [])]
   for (const dir of dirs) {
     const lines = readAgentModelLines(dir)
     assert.ok(lines && Object.keys(lines).length > 0, dir)

@@ -11,7 +11,7 @@
 // Off switch: OMP_CODEX_USAGE_SWITCH=off in the environment.
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
-import { readdirSync, readFileSync, statSync } from "node:fs"
+import { closeSync, constants, fstatSync, openSync, readdirSync, readSync, statSync } from "node:fs"
 import { CODEX_PROVIDER, DEFAULT_THRESHOLDS, expandPatterns, newState, parseSelector, resolveSlotThresholds, slotOf, step, subagentChoice, type Slot, type State, type Thresholds } from "./decide.ts"
 
 export type Deps = {
@@ -113,6 +113,16 @@ export function frontmatterValue(front: string, key: string): string | undefined
   const rest = stripComment(rows[at].slice(key.length + 1))
   if (rest === undefined) return undefined
   let items: (string | undefined)[]
+  if (/^[>|][+-]?\d*$/.test(rest)) {
+    // A folded (>) or literal (|) block scalar: the indented lines that follow, as one string.
+    const body: string[] = []
+    for (const row of rows.slice(at + 1)) {
+      if (row.trim() && !/^\s/.test(row)) break
+      body.push(row.trim())
+    }
+    const text = (rest.startsWith(">") ? body.join(" ") : body.join("\n")).trim()
+    return text.split(",").map((p) => p.trim()).filter(Boolean).join(", ") || undefined
+  }
   if (rest.startsWith("[")) items = inlineList(rest) ?? [undefined]
   else if (rest) items = [scalar(rest)]
   else {
@@ -128,14 +138,47 @@ export function frontmatterValue(front: string, key: string): string | undefined
   return (items as string[]).map((i) => i.trim()).filter(Boolean).join(", ") || undefined
 }
 
-// name -> `model:` line for the agent files in one folder; a file omp would drop (no frontmatter, no name or
-// description) or one with no readable model line is left out. undefined when the folder cannot be listed.
-// `hidden` names (agents the folder defines, with or without a model line) are returned so a higher-precedence
-// folder can hide a lower one's agent of the same name.
+// Limits on what is read from one agents folder: file size, and how many files. A file over the size limit, or
+// beyond the count, is skipped and its agent has no line.
+export const MAX_AGENT_FILE_BYTES = 65536
+export const MAX_AGENT_FILES = 300
+
+// The text of a regular file of at most MAX_AGENT_FILE_BYTES, or undefined. The file is opened non-blocking and
+// checked through the open descriptor (after symlinks are followed), so a FIFO, a device such as /dev/zero or a
+// directory is never read and a swap between check and open cannot make the read wait. Always closes.
+function readRegularFile(path: string): string | undefined {
+  let fd: number | undefined
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK)
+    const st = fstatSync(fd)
+    if (!st.isFile() || st.size > MAX_AGENT_FILE_BYTES) return undefined
+    const buf = Buffer.alloc(Math.min(st.size, MAX_AGENT_FILE_BYTES))
+    let got = 0
+    while (got < buf.length) {
+      const n = readSync(fd, buf, got, buf.length - got, got)
+      if (n <= 0) break
+      got += n
+    }
+    return buf.subarray(0, got).toString("utf8")
+  } catch {
+    return undefined
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd)
+      } catch {}
+    }
+  }
+}
+
+// name -> `model:` line for the agent files in one folder, as omp loads them: files in localeCompare order, the
+// first agent of a name wins, and a file omp would drop (no frontmatter, no name or description, or the reserved
+// names `main` and `sub`) is left out; so is an agent with no readable model line, but `names` still lists it so a
+// higher-precedence folder hides a lower one's agent of that name. undefined when the folder cannot be listed.
 function folderLines(dir: string): { lines: Record<string, string>; names: string[] } | undefined {
   let files: string[]
   try {
-    files = readdirSync(dir).filter((f) => f.endsWith(".md")).sort((a, b) => a.localeCompare(b)).slice(0, 500)
+    files = readdirSync(dir).filter((f) => f.endsWith(".md")).sort((a, b) => a.localeCompare(b)).slice(0, MAX_AGENT_FILES)
   } catch {
     return undefined
   }
@@ -143,10 +186,12 @@ function folderLines(dir: string): { lines: Record<string, string>; names: strin
   const names: string[] = []
   for (const file of files) {
     try {
-      const front = /^---\r?\n([\s\S]*?)\r?\n---/.exec(readFileSync(join(dir, file), "utf8").slice(0, 65536))?.[1]?.replace(/\r\n?/g, "\n")
+      const front = /^---\r?\n([\s\S]*?)\r?\n---/.exec(readRegularFile(join(dir, file)) ?? "")?.[1]?.replace(/\r\n?/g, "\n")
       if (front === undefined) continue
       const name = frontmatterValue(front, "name")
-      if (!name || !frontmatterValue(front, "description") && !/^description:\s*[>|]/m.test(front)) continue
+      if (!name || ["main", "sub"].includes(name.trim().toLowerCase())) continue
+      if (!frontmatterValue(front, "description") && !/^description:\s*[>|]/m.test(front)) continue
+      if (names.includes(name)) continue
       names.push(name)
       const line = frontmatterValue(front, "model")
       if (line) lines[name] = line

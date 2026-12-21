@@ -316,8 +316,8 @@ Keep these for this session?
   agents (the nearest `.omp/agents` at or above the session's working directory) first, then the user folder
   (`$PI_CODING_AGENT_DIR` or `~/.omp/agent`, then `agents/`); the first to define a name wins. A file is read as omp
   reads it: YAML frontmatter that needs a `name` and a `description`, and a `model:` given as a plain, quoted,
-  inline-list (`[a, b]`) or block-list value, with a trailing ` # comment` ignored (a `#` inside quotes or glued to a
-  word is kept); an unreadable value gives that agent no line. Not covered: agents from installed packages or
+  inline-list (`[a, b]`), block-list or block-scalar (`>-`, `|`) value, with a trailing ` # comment` ignored (a `#` inside quotes or glued to a
+  word is kept); an unreadable value gives that agent no line. Files load in omp's order (`localeCompare` on the file name), the first agent of a name wins, and the names `main` and `sub` are not agents. Only regular files (symlinks followed) of at most 64 KB are read, at most 300 per folder, opened non-blocking and checked on the open descriptor, so a FIFO, a device or an oversized file in a cloned repo's `.omp/agents` is skipped (that agent has no line) and never stalls startup. Not covered: agents from installed packages or
   marketplace plugins and omp's bundled agents, which need omp's own plugin resolution (none of the slot agents here
   comes from them). Among agents whose first declared role is the slot's role
   (`sub-work`, `sub-deep`, `sub-small`) the most common line, ties to the earliest agent name. If no agent declares

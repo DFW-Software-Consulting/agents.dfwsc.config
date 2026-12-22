@@ -80,7 +80,7 @@ run "$(payload "$R/src/deep")"; pointer "subdirectory of a repo whose root the n
 setup; mkrepo "$R"; note "$NAME1" 3 "$R/src"
 run "$(payload "$R/src/deep")"; pointer "note names a path below the repo root" "$(expect_ctx x 3 "$NAME1")"
 for shape in l2 l1 l4 sentence dotend; do
-  setup; note "$NAME1" 2 "$R" "$shape"
+  setup; mkrepo "$R"; note "$NAME1" 2 "$R" "$shape"
   run "$(payload "$R")"; pointer "header shape: $shape" "$(expect_ctx x 2 "$NAME1")"
 done
 setup; note "$NAME1" 2 "$R" l6

@@ -8,7 +8,7 @@
 # Concurrency cases use marker-file handshakes, never fixed sleeps as synchronisation.
 # The tool pins the environment of every condition and notifier call, so the fakes get their
 # paths baked in at generation time instead of through environment variables. Test seams
-# (CHECKBACK_NOW, _LOCK_WAIT, _COND_PATH, _COND_TIMEOUT, _NOTIFY_TIMEOUT) need CHECKBACK_TEST=1.
+# (CHECKBACK_NOW, _LOCK_WAIT, _COND_PATH, _COND_TIMEOUT, _NOTIFY_TIMEOUT, _SWEEP_SECS) need CHECKBACK_TEST=1.
 # Usage: local-hooks/tests/run-checkback-tests.sh
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -549,17 +549,22 @@ check "a blocking notifier is killed by the timeout: the sweep returns and leave
 rm -f "$tmp/notify.hang"; CHECKBACK_NOW=2026-11-24T12:06:00Z cb sweep
 check "after the hang ends the pending notice is delivered" '[ -z "$(sget "$id" pending_msg)" ] && [ "$(cat "$NOTIF_LOG")" = "CHECKBACK $id due: nhang" ]'
 
+# an inherited SECONDS must not eat the sweep's time budget
+fresh; withnotif; mk inh '{"text":"inherited clock"}'
+run env SECONDS=1000 bash "$script" sweep
+check "an inherited SECONDS does not stop the sweep early: the due entry is delivered, no stopped-early line" '[ $rc -eq 0 ] && [ "$(sget inh status)" = done ] && [ "$(nlines)" = 1 ] && ! grep -q "stopped early" <<<"$err"' "rc=$rc lines=$(nlines) err=[$err] $(cat "$(sf inh)")"
+
 # bounded sweep: 250 due entries need two sweeps, each notified exactly once
 fresh; withnotif; mkdir -p "$sd"
 for i in $(seq 1 250); do
   printf '{"id":"bulk%s","text":"bulk %s","due_at":"2026-11-24T10:%02d:%02dZ","created_at":"2026-11-24T09:00:00Z","status":"armed","condition":null,"every_min":5,"max":12,"attempts":0,"pending_msg":""}\n' "$i" "$i" $((i / 60)) $((i % 60)) >"$sd/bulk$i.json"
 done
-cb sweep
+CHECKBACK_SWEEP_SECS=100000 cb sweep
 check "250 due entries: the first sweep stops after 200 with one stderr line and exit 0" '[ $rc -eq 0 ] && [ "$(nlines)" = 200 ] && [ "$(grep -c "stopped early" <<<"$err")" = 1 ] && [ "$(grep -c . <<<"$err")" = 1 ]' "rc=$rc lines=$(nlines) err=[$err]"
-cb sweep
+CHECKBACK_SWEEP_SECS=100000 cb sweep
 check "the second sweep finishes the rest, quietly" '[ $rc -eq 0 ] && [ "$(nlines)" = 250 ] && [ -z "$err" ]' "rc=$rc lines=$(nlines) err=[$err]"
 check "every one of the 250 was notified exactly once" '[ "$(nlog | awk "{print \$3}" | sort | uniq | wc -l)" = 250 ] && [ "$(wc -l <"$NOTIF_LOG")" = 250 ] && [ "$(sort "$NOTIF_LOG" | uniq -d | wc -l)" = 0 ]'
-cb sweep; check "a third sweep sends nothing" '[ "$(nlines)" = 250 ]'
+CHECKBACK_SWEEP_SECS=100000 cb sweep; check "a third sweep sends nothing" '[ "$(nlines)" = 250 ]'
 
 # ---------- the whole suite ----------
 check "gh was called during the suite" '[ -s "$GH_ALL_LOG" ]'

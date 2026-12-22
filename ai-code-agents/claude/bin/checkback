@@ -36,9 +36,11 @@
 #         CHECKBACK_LOCK_WAIT  seconds add and cancel wait for the shared lock (default 30).
 #         CHECKBACK_COND_PATH  PATH used to find gh for conditions (default is the fixed PATH).
 #         CHECKBACK_COND_TIMEOUT / CHECKBACK_NOTIFY_TIMEOUT  seconds (defaults 60 and 20).
+#         CHECKBACK_SWEEP_SECS  seconds a sweep may run before it stops early (default 45).
 # exit:   0 ok, 1 refused or unknown id or lock timeout, 2 condition not allowed,
 #         10 usage error or a missing tool (jq, flock and timeout always; gh only for a gh condition).
 set -uo pipefail
+SECONDS=0   # an inherited SECONDS must not eat the sweep budget; it measures only this run
 export LC_ALL=C   # character-class checks below must never be widened by a locale
 
 usage() {
@@ -71,7 +73,7 @@ PIN_PATH=/usr/local/bin:/usr/bin:/bin
 COND_PATH="$PIN_PATH"
 [ "$TESTMODE" -eq 1 ] && [ -n "${CHECKBACK_COND_PATH:-}" ] && COND_PATH="$CHECKBACK_COND_PATH"
 COND_TIMEOUT="$(seam CHECKBACK_COND_TIMEOUT 60)"; NOTIFY_TIMEOUT="$(seam CHECKBACK_NOTIFY_TIMEOUT 20)"
-SWEEP_MAX=200; SWEEP_SECS=45
+SWEEP_MAX=200; SWEEP_SECS="$(seam CHECKBACK_SWEEP_SECS 45)"
 # build_pin ARRAYNAME PATHVALUE: an `env -i` prefix passing only the pass-list
 build_pin() {
   local -n arr="$1"; local v

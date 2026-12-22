@@ -44,6 +44,9 @@ export function makeExtension(deps: Deps = {}) {
           if (arg !== "on" && arg !== "off") return say(ctx, USAGE)
           if (arg === "on") {
             turnOn(path)
+            if (env.CLAUDE_GIT_GUARD === "off") {
+              return say(ctx, "git guard: still off (CLAUDE_GIT_GUARD=off). The off-file was removed, but the environment bypass remains active.")
+            }
             return say(ctx, "git guard: on. The normal git protections apply from the next command.")
           }
           const until = turnOff(path, now())

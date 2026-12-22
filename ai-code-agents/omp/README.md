@@ -628,7 +628,8 @@ How omp's arguments map (from `omp://tools/*.md` and the omp source; v19.6.0):
 off-file contract:
 
 - `/git-guard off` creates `~/.claude/git-guard.off` (or `CLAUDE_GIT_GUARD_OFF_FILE`) with an mtime that makes
-  the existing 12-hour hook TTL expire one hour from invocation. `/git-guard on` removes it.
+  the existing 12-hour hook TTL expire one hour from invocation. This shared off-file bypass affects both
+  `git-guard.sh` and `commit-gate.sh`. `/git-guard on` removes it.
 - `/git-guard` and `/git-guard status` report whether the bypass is on and its remaining time,
   with equivalent output. They also report an active `CLAUDE_GIT_GUARD=off` environment bypass.
   Remaining time keeps hour and minute precision; expiry is clock-based,

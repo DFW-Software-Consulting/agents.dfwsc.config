@@ -20,7 +20,9 @@ export type GitGuardStatus = { off: boolean; until?: number; remainingMs: number
 export function readStatus(path: string, now: number): GitGuardStatus {
   if (!regularFile(path)) return { off: false, remainingMs: 0 }
   try {
-    const until = statSync(path).mtimeMs + GIT_GUARD_TTL_MS
+    const mtime = statSync(path).mtimeMs
+    if (mtime > now) return { off: false, remainingMs: 0 }
+    const until = mtime + GIT_GUARD_TTL_MS
     const remainingMs = Math.max(0, until - now)
     return remainingMs > 0 ? { off: true, until, remainingMs } : { off: false, remainingMs: 0 }
   } catch { return { off: false, remainingMs: 0 } }
@@ -52,7 +54,7 @@ export function turnOn(path: string): void {
 }
 
 export function formatRemaining(ms: number): string {
-  const minutes = Math.max(0, Math.floor(ms / 60000))
+  const minutes = Math.max(0, Math.round(ms / 60000))
   if (ms > 0 && minutes === 0) return "1m remaining"
   if (minutes < 60) return `${minutes}m remaining`
   const hours = Math.floor(minutes / 60)

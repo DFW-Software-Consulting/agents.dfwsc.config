@@ -58,6 +58,13 @@ test("status expires after one hour without a timer", () => {
   assert.deepEqual(readStatus(h.path, T0 + HOUR), { off: false, remainingMs: 0 })
   assert.equal(JSON.parse(JSON.stringify({ ttl: GIT_GUARD_TTL_MS })).ttl, 12 * HOUR)
 })
+test("a future off-file mtime does not switch the guard off", () => {
+  const h = harness()
+  turnOff(h.path, T0)
+  const future = T0 + 5 * HOUR
+  utimesSync(h.path, future / 1000, future / 1000)
+  assert.deepEqual(readStatus(h.path, T0), { off: false, remainingMs: 0 })
+})
 
 test("existing git-guard hook sees the bypass for one hour and ignores it afterward", () => {
   const h = harness()
@@ -81,9 +88,9 @@ test("invalid arguments do not alter the bypass file", () => {
   assert.deepEqual(readFileSync(h.path), before)
 })
 
-test("remaining time keeps minute precision instead of rounding up to the next hour", () => {
+test("remaining time rounds to the nearest truthful minute", () => {
   assert.equal(formatRemaining(61 * 60 * 1000), "1h 1m remaining")
-  assert.equal(formatRemaining(60 * 60 * 1000), "1h remaining")
+  assert.equal(formatRemaining(60 * 60 * 1000 - 1), "1h remaining")
 })
 
 test("failed atomic writes remove their temporary file", () => {
@@ -97,6 +104,12 @@ test("status reports an environment-forced bypass", () => {
   const bareStatus = h.run("")
   assert.match(bareStatus, /off \(CLAUDE_GIT_GUARD=off\)/)
   assert.equal(h.run("status"), bareStatus)
+})
+test("on removes the file but reports an environment-forced bypass", () => {
+  const h = harness({ env: { CLAUDE_GIT_GUARD: "off" } })
+  h.run("off")
+  assert.match(h.run("on"), /still off \(CLAUDE_GIT_GUARD=off\).*environment bypass remains active/)
+  assert.throws(() => readFileSync(h.path), { code: "ENOENT" })
 })
 
 test("notifications fall back to stderr when UI is unavailable", () => {

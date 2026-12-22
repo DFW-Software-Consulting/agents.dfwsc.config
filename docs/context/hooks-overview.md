@@ -12,6 +12,12 @@ presets), and requires a substantive `Model reason:` for routes not known to be
 small. This check runs before the acceptance-criteria script; it does not predict
 the model that ultimately runs. See [OMP task routing](../../ai-code-agents/omp/README.md#native-task-routing-guard).
 
+When active (not `OMP_HOOK_BRIDGE=off`), the omp bridge sets
+`globalThis[Symbol.for("dfwsc.omp.gate-owner")] = { owner: "global-bridge", version: 1 }`.
+A per-repo omp gate install checks that marker at event time and defers to the
+global bridge so its gates do not run twice; a session without the global bridge
+keeps using the per-repo gates.
+
 ## Scripts
 | Script | Event, matcher | What it does | Off switch |
 |---|---|---|---|

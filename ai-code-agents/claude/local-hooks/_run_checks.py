@@ -5,6 +5,8 @@ record the result in a stamp file (see _checks_stamp.py).
 Usage: _run_checks.py [--dir <path>] [--build]
 Env: CLAUDE_CHECKS_TIMEOUT (seconds per command, default 900; timeout = exit 124;
      an invalid value falls back to the default)
+     CLAUDE_CHECKS_REUSE=0 runs everything, even when Craft Stack already
+     passed every command on this source (see _checks_reuse.py)
 
 Stdout is exactly one JSON object. Statuses and exit codes:
   passed, none_detected  exit 0   stamp written
@@ -27,6 +29,7 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _checks_reuse  # noqa: E402
 import _checks_stamp as cs  # noqa: E402
 
 PRUNE_DAYS = 14
@@ -206,9 +209,30 @@ def run(argv):
         return emit({"head": head, "status": "error",
                      "error": "stamp directory is not writable"}, 2)
 
+    reused = {}
+    try:
+        # An older Craft pass never replaces a stamp that did not pass: this HEAD's
+        # (unreadable counts), or any other with the same tree (an amend).
+        ok = ("passed", "none_detected")
+        prior = cs.read_stamp(path)
+        others = (cs.read_stamp(os.path.join(sdir, n))
+                  for n in os.listdir(sdir) if n.endswith(".json"))
+        blocked = os.path.lexists(path) and (
+            prior is None or prior.get("status") not in ok) or any(
+            s and s.get("tree") == tree and s.get("status") not in ok for s in others)
+        # --build that adds no command names no build for Craft to have passed.
+        if not blocked and not (build and cmds == cs.detect_commands(root)):
+            reused = _checks_reuse.reusable(root, cmds)
+    except Exception:  # any doubt: run everything
+        pass
+
     timeout = get_timeout()
     results, tails = [], []
     for c in cmds:
+        if c in reused:
+            results.append({"cmd": c, "exit": 0, "seconds": 0, "reused": reused[c]})
+            tails.append("")
+            continue
         code, secs, text = run_one(c, root, timeout)
         results.append({"cmd": c, "exit": code, "seconds": secs})
         tails.append(text)

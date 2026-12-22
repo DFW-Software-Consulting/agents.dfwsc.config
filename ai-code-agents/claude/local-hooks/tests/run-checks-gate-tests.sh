@@ -598,6 +598,13 @@ git -C "$T/up2" add -A; git -C "$T/up2" commit -qm init; git -C "$T/up2" remote 
 git -C "$T/up2" checkout -q -b feat; git -C "$T/up2" push -q -u origin feat; echo b > "$T/up2/code.txt"; git -C "$T/up2" add -A; git -C "$T/up2" commit -qm code; stamp "$T/up2"
 check "context: upstream fallback base, code-only denied" deny "$(push 'git push' "$T/up2")"
 
+# --- a linked worktree without its own git-checks uses the main checkout's ---
+mkrepo fbmain ""; mkdir -p "$T/fbmain/.claude"; echo true > "$T/fbmain/.claude/git-checks"; echo .claude/ >> "$T/fbmain/.git/info/exclude"
+git -C "$T/fbmain" worktree add -q -b fbw "$T/fbwt" feat
+check "fallback: linked worktree push with no record is denied" deny "$(push 'git push origin fbw' "$T/fbwt")"
+stamp "$T/fbwt"
+check "fallback: linked worktree push with a record is allowed" silent "$(push 'git push origin fbw' "$T/fbwt")"
+
 # --- call cost: the branch base is looked up only when something needs it ---
 printf '#!/bin/sh\necho "$*" >> "$REC"\nexec %s "$@"\n' "$realgit" > "$T/stubbin/git"; chmod +x "$T/stubbin/git"
 # recorded NAME REPO EXPECT: run the gate on a push in REPO with a recording git; sets $rec to the log

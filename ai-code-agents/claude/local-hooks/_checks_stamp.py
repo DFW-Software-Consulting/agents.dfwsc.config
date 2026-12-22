@@ -16,6 +16,7 @@ CLI (for tests and scripts):
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 
@@ -67,8 +68,63 @@ def _package_manager(root):
     return "npm"
 
 
+def _git_lines(cwd, *args):
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR")}
+    try:
+        p = subprocess.run(
+            ["git", "-C", cwd, *args], stdin=subprocess.DEVNULL, env=env,
+            capture_output=True, text=True, errors="replace",
+        )
+    except OSError:
+        return None
+    return p.stdout.splitlines() if p.returncode == 0 else None
+
+
+def main_checkout(repo_root):
+    """The main checkout of the linked worktree at repo_root, or None when
+    repo_root is not the top of a linked worktree or there is no main checkout
+    (bare repo, separate git dir)."""
+    if not os.path.isfile(os.path.join(repo_root, ".git")):
+        return None  # only linked worktrees and submodules have a .git file
+    dirs = _git_lines(repo_root, "rev-parse", "--show-toplevel",
+                      "--git-dir", "--git-common-dir")
+    if not dirs or len(dirs) != 3:
+        return None
+    top, git_dir, common = (os.path.realpath(os.path.join(repo_root, d)) for d in dirs)
+    if top != os.path.realpath(repo_root) or git_dir == common:
+        return None  # a subdirectory, or a submodule's own checkout
+    if os.path.basename(common) == ".git":
+        main = os.path.dirname(common)
+    else:  # a submodule's git dir names its checkout in core.worktree
+        configured = _git_lines(common, "config", "--file",
+                                os.path.join(common, "config"), "core.worktree")
+        if not configured:
+            return None
+        main = os.path.realpath(os.path.join(common, configured[0]))
+    if not os.path.isdir(main):
+        return None
+    found = _git_lines(main, "rev-parse", "--is-inside-work-tree", "--git-dir")
+    if not found or found[0] != "true":
+        return None
+    if os.path.realpath(os.path.join(main, found[1])) != common:
+        return None
+    return main
+
+
 def detect_commands(repo_root, build=False):
     explicit = os.path.join(repo_root, ".claude", "git-checks")
+    if not os.path.lexists(explicit):
+        # A linked worktree never gets an untracked or excluded file.
+        main = main_checkout(repo_root)
+        if main:
+            explicit = os.path.join(main, ".claude", "git-checks")
+            try:
+                os.lstat(explicit)
+            except (FileNotFoundError, NotADirectoryError):
+                pass
+            except OSError as e:  # cannot tell is not the same as no file
+                raise DetectionError(f".claude/git-checks cannot be read: {e}")
     if os.path.lexists(explicit):
         if not os.path.isfile(explicit):
             raise DetectionError(

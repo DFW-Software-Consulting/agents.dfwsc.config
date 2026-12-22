@@ -5,6 +5,7 @@
 # commands; package.json detection is tested by calling the library directly.
 # Usage: local-hooks/tests/run-checks-tests.sh   (set TMPDIR to pick the temp location)
 set -uo pipefail
+ORIG_HOME="$HOME"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 hooks="$(cd "$here/.." && pwd)"
 export HOME; HOME="$(mktemp -d)"
@@ -12,7 +13,7 @@ trap 'rm -rf "$HOME"' EXIT
 export GIT_CONFIG_GLOBAL="$HOME/gitconfig" GIT_CONFIG_NOSYSTEM=1
 git config --global user.name t; git config --global user.email t@example.invalid
 git config --global init.defaultBranch main
-unset CLAUDE_CHECKS_TIMEOUT
+unset CLAUDE_CHECKS_TIMEOUT CLAUDE_CHECKS_REUSE CLAUDE_CHECKS_ENGINE CLAUDE_CHECKS_REUSE_TIMEOUT CLAUDE_CONFIG_DIR
 rc_script="$hooks/run-checks.sh"
 
 pass=0; fail=0
@@ -334,6 +335,270 @@ eq "  target untouched (no write, no prune)" "$(ls "$T/linktarget")" old.json
 r="$(mkrepo asfile 'true')"; echo x > "$r/.git/claude-checks"
 out="$(run --dir "$r")"; rc=$?
 eq "claude-checks is a file: error" "$(jq -r .status <<<"$out")" error; eq "  exit 2" "$rc" 2
+
+# --- reuse of checks Craft Stack already passed ---
+# A stub engine answers `run passed` with $STUB_OUT and logs each call to $STUB_LOG.
+stub="$T/stub-engine.mjs"
+cat > "$stub" <<'JS'
+import { appendFileSync, readFileSync } from 'node:fs';
+const mode = process.env.STUB_MODE;
+if (process.env.STUB_LOG) appendFileSync(process.env.STUB_LOG, process.argv.slice(2).join(' ') + '\n');
+if (mode === 'old') { console.error('{"error":"Unknown command: run passed"}'); process.exit(1); }
+else if (mode === 'hang') setTimeout(() => {}, 60000);
+else if (mode === 'badjson') console.log('{nope');
+else { console.log(readFileSync(process.env.STUB_OUT, 'utf8')); if (mode === 'nonzero') process.exit(1); }
+JS
+export STUB_OUT="$T/stub.json" STUB_LOG="$T/stub.log"
+# entry ID STATUS WORD...  one `run passed` check entry
+entry() { local id="$1" st="$2"; shift 2; jq -nc --arg i "$id" --arg s "$st" '{id:$i,command:$ARGS.positional[0],args:$ARGS.positional[1:],status:$s,runId:"run-1",receipt:(".craft/runs/run-1/checks/"+$i+".json")}' --args -- "$@"; }
+answer() { printf '%s\n' "$@" | jq -sc '{sourceHash:"abc",checks:.}' > "$STUB_OUT"; }
+receipts() { local i; mkdir -p "$1/.craft/runs/run-1/checks"; for i in a b c; do echo '{}' > "$1/.craft/runs/run-1/checks/$i.json"; done; }
+# craftrepo NAME CHECKS: one.sh and two.sh log each execution to $T/NAME.ran
+craftrepo() {
+  local d="$T/$1"; git init -q "$d"; mkdir -p "$d/.claude" "$d/.craft"
+  echo "echo one >> '$T/$1.ran'" > "$d/one.sh"; echo "echo two >> '$T/$1.ran'" > "$d/two.sh"
+  printf '%s\n' "${2:-sh one.sh}" > "$d/.claude/git-checks"; echo '{}' > "$d/.craft/config.json"
+  printf '.craft/runs/\n.craft/runtime/\n' > "$d/.gitignore"
+  git -C "$d" add -A; git -C "$d" commit -qm init; receipts "$d"; echo "$d"
+}
+crun() { CLAUDE_CHECKS_ENGINE="$stub" run "$@"; }
+ran() { cat "$T/$1.ran" 2>/dev/null | tr '\n' ' '; }
+valid() { python3 -I -B "$hooks/_checks_stamp.py" valid "$(git -C "$1" rev-parse --absolute-git-dir)" "$(git -C "$1" rev-parse HEAD)" "$1" "${@:2}" && echo yes || echo no; }
+
+r="$(craftrepo re-all $'sh one.sh\nsh two.sh')"; answer "$(entry a passed sh one.sh)" "$(entry b passed sh two.sh)"
+: > "$STUB_LOG"; out="$(crun --dir "$r")"; rc=$?
+eq "reuse: exact match exits 0" "$rc" 0
+eq "reuse: status passed" "$(jq -r .status <<<"$out")" passed
+eq "reuse: commands not executed" "$(ran re-all)" ""
+eq "reuse: result fields" "$(jq -c '.results[0]|[.exit,.seconds,.reused]' "$r"/.git/claude-checks/*.json)" '[0,0,{"runId":"run-1","receipt":".craft/runs/run-1/checks/a.json"}]'
+eq "reuse: stamp valid for the readers" "$(valid "$r")" yes
+eq "reuse: stamp version 1" "$(jq -r .version "$r"/.git/claude-checks/*.json)" 1
+eq "reuse: engine asked for this root" "$(cat "$STUB_LOG")" "run passed --project $r"
+
+r="$(craftrepo re-part $'sh one.sh\nsh two.sh')"; answer "$(entry a passed sh one.sh)" "$(entry b missing sh two.sh)"
+out="$(crun --dir "$r")"
+eq "all or nothing: one missing, every command runs" "$(ran re-part)" "one two "
+eq "  nothing marked reused" "$(jq -c '[.results[].reused]' "$r"/.git/claude-checks/*.json)" '[null,null]'
+eq "  stamp valid" "$(valid "$r")" yes
+
+# reran NAME EXPECT_RAN [ENV...]: a fresh repo, default answer, nothing may be reused
+reran() {
+  local n="$1" want="$2" r o rc; shift 2; r="$(craftrepo "$n")"; receipts "$r"
+  o="$(env CLAUDE_CHECKS_ENGINE="$stub" "$@" bash "$rc_script" --dir "$r" 2>/dev/null)"; rc=$?
+  eq "no reuse ($n): runs as today" "$rc $(jq -r .status <<<"$o") $(ran "$n")" "0 passed $want"
+}
+answer "$(entry a missing sh one.sh)"; reran missing "one "
+answer "$(entry a passed sh one.sh -x)"; reran diffargs "one "
+answer "$(entry a passed sh two.sh)"; reran othercmd "one "
+answer "$(entry a passed sh one.sh)" "$(entry b missing sh one.sh)"; reran twoentries "one "
+answer "$(entry a passed sh one.sh)"
+reran oldengine "one " STUB_MODE=old
+reran badjson "one " STUB_MODE=badjson
+reran nonzero "one " STUB_MODE=nonzero
+s0=$SECONDS; reran timeout "one " STUB_MODE=hang CLAUDE_CHECKS_REUSE_TIMEOUT=1
+[ $((SECONDS - s0)) -lt 15 ] && ok "reuse query is cut off" || bad "reuse query not cut off"
+reran offswitch "one " CLAUDE_CHECKS_REUSE=0
+reran noengine "one " CLAUDE_CHECKS_ENGINE="$T/nope.mjs"
+ln -s "$stub" "$T/stublink.mjs"; reran linkedengine "one " CLAUDE_CHECKS_ENGINE="$T/stublink.mjs"
+reran nonode "one " PATH="$(mkdir -p "$T/nonode"; for b in bash sh git python3 env dirname readlink; do ln -sf "$(command -v $b)" "$T/nonode/$b"; done; echo "$T/nonode")"
+answer "$(entry a passed sh one.sh)"; jq -c 'del(.sourceHash)' "$STUB_OUT" > "$STUB_OUT.n"; mv "$STUB_OUT.n" "$STUB_OUT"; reran nosourcehash "one "
+answer "$(entry a passed sh one.sh | jq -c '.runId=7')"; reran badrunid "one "
+echo '[]' > "$STUB_OUT"; reran notobject "one "
+
+for line in 'sh one.sh && true' 'sh one.sh; true' 'X=1 sh one.sh' 'sh one.sh $HOME' 'sh one.sh > /dev/null' 'sh one.s?' 'sh one.sh | cat'; do
+  n="shell-$RANDOM"; r="$(craftrepo "$n" "$line")"
+  read -r -a words <<<"$line"; answer "$(entry a passed "${words[@]}")"; crun --dir "$r" >/dev/null
+  eq "no reuse (shell syntax: $line)" "$(ran "$n")" "one "
+done
+
+answer "$(entry a passed sh one.sh)"
+r="$(craftrepo re-nocraft)"; git -C "$r" rm -q .craft/config.json; git -C "$r" commit -qm x; : > "$STUB_LOG"; crun --dir "$r" >/dev/null
+eq "no .craft/config.json: runs, engine not asked" "$(ran re-nocraft)|$(cat "$STUB_LOG")" "one |"
+r="$(craftrepo re-dirty)"; echo x >> "$r/one.sh"; out="$(crun --dir "$r")"; rc=$?
+eq "dirty tree still refused" "$rc $(jq -r .status <<<"$out") $(ls "$r/.git/claude-checks" 2>/dev/null | wc -l)" "3 dirty 0"
+
+# a passed entry whose receipt is missing, or files the source hash does not cover
+r="$(craftrepo re-noreceipt)"; rm -r "$r/.craft/runs"; crun --dir "$r" >/dev/null; eq "no reuse: receipt file absent" "$(ran re-noreceipt)" "one "
+r="$(craftrepo re-mode)"; sleep 0.1; chmod +x "$r/two.sh"; git -C "$r" commit -qam mode; crun --dir "$r" >/dev/null
+eq "no reuse: tracked file mode changed after the receipt" "$(ran re-mode)" "one "
+r="$(craftrepo re-touched)"; sleep 0.1; touch "$r/two.sh"; crun --dir "$r" >/dev/null
+eq "no reuse: tracked file written after the receipt" "$(ran re-touched)" "one "
+r="$(craftrepo re-engine)"; mkdir -p "$r/.craft/engine"; echo x > "$r/.craft/engine/lib.sh"; git -C "$r" add -A; git -C "$r" commit -qm e; receipts "$r"; crun --dir "$r" >/dev/null
+eq "no reuse: tracked file the source hash leaves out" "$(ran re-engine)" "one "
+# recrepo NAME: two change records committed before the receipts
+recrepo() {
+  local d; d="$(craftrepo "$1")"; mkdir -p "$d/docs/context/changes"
+  echo a > "$d/docs/context/changes/2026-01-01-aaaa-one.md"; echo b > "$d/docs/context/changes/2026-01-02-bbbb-two.md"
+  git -C "$d" add -A; git -C "$d" commit -qm rec; receipts "$d"; echo "$d"
+}
+recchange() {  # NAME LABEL EXPECT_RAN COMMAND...
+  local n="$1" label="$2" want="$3" r; shift 3; r="$(recrepo "$n")"; sleep 0.1
+  (cd "$r" && "$@" && git add -A && git commit -qm change --allow-empty); crun --dir "$r" >/dev/null
+  eq "$label" "$(ran "$n")" "$want"
+}
+recchange rec-same "reuse: records older than the receipt" "" true
+recchange rec-add "no reuse: change record added after the receipt" "one " sh -c 'echo TODO > docs/context/changes/2026-01-03-cccc-new.md'
+recchange rec-edit "no reuse: change record edited" "one " sh -c 'echo TODO >> docs/context/changes/2026-01-01-aaaa-one.md'
+recchange rec-del "no reuse: change record deleted" "one " git rm -q docs/context/changes/2026-01-01-aaaa-one.md
+recchange rec-ren "no reuse: change record renamed" "one " git mv docs/context/changes/2026-01-01-aaaa-one.md docs/context/changes/2026-01-09-zzzz-one.md
+recchange rec-all "no reuse: every record and the folder deleted" "one " git rm -qr docs/context/changes
+
+# a stamp for this HEAD that did not pass is never replaced by an older Craft pass
+for bad_status in failed dirty_after garbage passed; do
+  r="$(craftrepo "st-$bad_status")"; sp="$r/.git/claude-checks/$(git -C "$r" rev-parse HEAD).json"; mkdir -p "$r/.git/claude-checks"
+  if [ "$bad_status" = garbage ]; then echo '{nope' > "$sp"; else jq -nc --arg s "$bad_status" '{version:1,status:$s}' > "$sp"; fi
+  crun --dir "$r" >/dev/null
+  if [ "$bad_status" = passed ]; then eq "reuse: an earlier passing stamp does not block it" "$(ran "st-$bad_status")" ""
+  else eq "no reuse: existing $bad_status stamp for HEAD" "$(ran "st-$bad_status")" "one "; fi
+done
+
+r="$(craftrepo re-ctx 'node x.mjs context lint')"; echo "require('fs').appendFileSync('$T/re-ctx.ran','one\\n')" > "$r/x.js"; echo "import './x.js'" > "$r/x.mjs"; git -C "$r" add -A; git -C "$r" commit -qm x; receipts "$r"
+answer "$(entry a passed node x.mjs context lint)"; crun --dir "$r" >/dev/null; eq "no reuse: context lint reads Git history" "$(ran re-ctx)" "one "
+
+# a failed stamp for another commit with the same tree blocks too (an amend keeps the files)
+r="$(craftrepo st-amend 'sh gate.sh')"; printf 'echo gate >> %s\n[ -z "$BREAK" ]\n' "'$T/st-amend.ran'" > "$r/gate.sh"; git -C "$r" add -A; git -C "$r" commit -qm g; receipts "$r"
+answer "$(entry a passed sh gate.sh)"
+BREAK=1 CLAUDE_CHECKS_REUSE=0 crun --dir "$r" >/dev/null; old="$(git -C "$r" rev-parse HEAD)"; : > "$T/st-amend.ran"
+git -C "$r" commit -q --amend -m reworded
+BREAK=1 crun --dir "$r" >/dev/null; rc=$?
+eq "no reuse: amend after a failed run runs the checks" "$rc $(ran st-amend) $([ "$old" != "$(git -C "$r" rev-parse HEAD)" ] && echo new-head)" "1 gate  new-head"
+answer "$(entry a passed sh one.sh)"
+for other in same different; do
+  r="$(craftrepo "st-tree-$other")"; mkdir -p "$r/.git/claude-checks"; t="$(git -C "$r" rev-parse HEAD^{tree})"; [ "$other" = same ] || t=0000
+  jq -nc --arg t "$t" '{version:1,status:"failed",tree:$t}' > "$r/.git/claude-checks/1111.json"; echo '{nope' > "$r/.git/claude-checks/2222.json"
+  crun --dir "$r" >/dev/null
+  if [ "$other" = same ]; then eq "no reuse: failed stamp for another commit, same tree" "$(ran "st-tree-$other")" "one "
+  else eq "reuse: a failed stamp for a different tree and an unreadable one do not block" "$(ran "st-tree-$other")" ""; fi
+done
+
+# --build
+pkg() { local d; d="$(craftrepo "$1")"; git -C "$d" rm -q .claude/git-checks
+  jq -nc --arg l "sh one.sh" '{scripts:{lint:$l,build:"sh two.sh"}}' > "$d/package.json"; git -C "$d" add -A; git -C "$d" commit -qm p; receipts "$d"; echo "$d"; }
+r="$(pkg re-build-miss)"; answer "$(entry a passed npm run lint)" "$(entry b missing npm run build)"
+if command -v npm >/dev/null; then
+  crun --dir "$r" --build >/dev/null; eq "--build with build not passed reuses nothing" "$(ran re-build-miss)" "one two "
+  r="$(pkg re-build-hit)"; answer "$(entry a passed npm run lint)" "$(entry b passed npm run build)"
+  crun --dir "$r" --build >/dev/null; eq "--build with build passed reuses" "$(ran re-build-hit)" ""
+fi
+r="$(craftrepo re-build-none)"; answer "$(entry a passed sh one.sh)"; crun --dir "$r" --build >/dev/null
+eq "--build without a build command reuses nothing" "$(ran re-build-none)" "one "
+
+r="$(craftrepo re-after $'sh one.sh\ntouch newfile')"; answer "$(entry a passed sh one.sh)"; out="$(crun --dir "$r")"
+eq "reuse: the clean-tree check still applies" "$(jq -r .status <<<"$out")" dirty_after
+
+# --- engine discovery ---
+r="$(craftrepo re-vendored)"; mkdir -p "$r/.craft/engine/bin"; echo '.craft/engine/' >> "$r/.gitignore"; git -C "$r" commit -qam ig; cp "$stub" "$r/.craft/engine/bin/craft-stack.mjs"; receipts "$r"
+run --dir "$r" >/dev/null; eq "engine found in .craft/engine" "$(ran re-vendored)" ""
+plug="$T/plug"; mkdir -p "$plug/bin" "$T/cfg/plugins"; cp "$stub" "$plug/bin/craft-stack.mjs"
+plugins() { jq -nc --arg s "$1" --arg p "$2" --arg i "$plug" '{version:2,plugins:{"craft-stack@craft-stack":[{scope:$s,projectPath:$p,installPath:$i}]}}' > "$T/cfg/plugins/installed_plugins.json"; }
+r="$(craftrepo re-plug-user)"; plugins user ""; CLAUDE_CONFIG_DIR="$T/cfg" run --dir "$r" >/dev/null; eq "engine found: user plugin" "$(ran re-plug-user)" ""
+r="$(craftrepo re-plug-local)"; plugins local "$r"; CLAUDE_CONFIG_DIR="$T/cfg" run --dir "$r" >/dev/null; eq "engine found: this repo's local plugin" "$(ran re-plug-local)" ""
+r="$(craftrepo re-plug-other)"; plugins local "$T/elsewhere"; CLAUDE_CONFIG_DIR="$T/cfg" run --dir "$r" >/dev/null; eq "another project's plugin is not used" "$(ran re-plug-other)" "one "
+r="$(craftrepo re-plug-wt)"; plugins local "$r"; git -C "$r" worktree add -q -b w "$T/re-plug-wtl"; receipts "$T/re-plug-wtl"
+CLAUDE_CONFIG_DIR="$T/cfg" run --dir "$T/re-plug-wtl" >/dev/null; eq "engine found from a linked worktree" "$(ran re-plug-wt)" ""
+
+# only the first existing candidate is asked: its failure is never overruled by the vendored one
+first="$plug/bin/craft-stack.mjs"
+# twoengines NAME: an installed user plugin engine plus a vendored engine that says passed
+twoengines() {
+  local d; d="$(craftrepo "$1")"; mkdir -p "$d/.craft/engine/bin"; echo '.craft/engine/' >> "$d/.gitignore"
+  git -C "$d" commit -qam ig; cp "$stub" "$d/.craft/engine/bin/craft-stack.mjs"; receipts "$d"; echo "$d"
+}
+plugins user ""
+r="$(twoengines re-first-exit)"; echo 'process.exit(1);' > "$first"
+CLAUDE_CONFIG_DIR="$T/cfg" run --dir "$r" >/dev/null; eq "no reuse: first engine exits 1, vendored says passed" "$(ran re-first-exit)" "one "
+r="$(twoengines re-first-bad)"; echo "console.log('{nope');" > "$first"
+CLAUDE_CONFIG_DIR="$T/cfg" run --dir "$r" >/dev/null; eq "no reuse: first engine output malformed, vendored says passed" "$(ran re-first-bad)" "one "
+r="$(twoengines re-first-link)"; rm "$first"; ln -s "$stub" "$first"
+CLAUDE_CONFIG_DIR="$T/cfg" run --dir "$r" >/dev/null; eq "no reuse: first engine is a link, vendored says passed" "$(ran re-first-link)" "one "
+r="$(twoengines re-first-gone)"; rm "$first"
+CLAUDE_CONFIG_DIR="$T/cfg" run --dir "$r" >/dev/null; eq "missing plugin engine gives way to the vendored one" "$(ran re-first-gone)" ""
+
+# only an absent thing gives way: a list or engine that cannot be read means no reuse
+ip="$T/cfg/plugins/installed_plugins.json"; cp "$stub" "$first"
+r="$(twoengines re-list-bad)"; echo '{nope' > "$ip"
+CLAUDE_CONFIG_DIR="$T/cfg" run --dir "$r" >/dev/null; eq "no reuse: corrupt plugin list, vendored says passed" "$(ran re-list-bad)" "one "
+r="$(twoengines re-list-none)"; echo '{"version":2,"plugins":{}}' > "$ip"
+CLAUDE_CONFIG_DIR="$T/cfg" run --dir "$r" >/dev/null; eq "no craft-stack entry gives way to the vendored engine" "$(ran re-list-none)" ""
+if [ "$(id -u)" != 0 ]; then
+  plugins user ""
+  r="$(twoengines re-list-locked)"; chmod 000 "$ip"
+  CLAUDE_CONFIG_DIR="$T/cfg" run --dir "$r" >/dev/null; eq "no reuse: unreadable plugin list, vendored says passed" "$(ran re-list-locked)" "one "
+  chmod 644 "$ip"
+  r="$(twoengines re-bin-locked)"; chmod 000 "$plug/bin"
+  CLAUDE_CONFIG_DIR="$T/cfg" run --dir "$r" >/dev/null; eq "no reuse: unsearchable engine folder, vendored says passed" "$(ran re-bin-locked)" "one "
+  chmod 755 "$plug/bin"
+fi
+
+# --- real engine: a real pass is reused, older source never is ---
+real="${CHECKS_TEST_REAL_ENGINE:-$ORIG_HOME/craftDigital/craft-stack/bin/craft-stack.mjs}"
+if [ -f "$real" ]; then
+  r="$T/real"; git init -q "$r"; mkdir -p "$r/.claude" "$r/.craft"
+  echo "require('fs').appendFileSync('$T/real.ran','run\\n')" > "$r/check.js"; echo 'node check.js' > "$r/.claude/git-checks"
+  printf '.craft/runs/\n.craft/runtime/\n' > "$r/.gitignore"
+  echo '{"schemaVersion":1,"verification":{"commands":[{"id":"c","command":"node","args":["check.js"]}],"baseline":false},"limits":{"maxAttempts":3,"maxNoProgress":2}}' > "$r/.craft/config.json"
+  git -C "$r" add -A; git -C "$r" commit -qm init
+  cs() { (cd "$r" && env -u CLAUDE_CODE_SESSION_ID -u CRAFT_SESSION node "$real" "$@" --project "$r" 2>&1); }
+  mkdir -p "$r/.craft/runtime"
+  echo '{"goal":"Run the checks","playbook":"verify","executionMode":"standalone","criteria":[{"id":"c1","description":"The checks run"}]}' > "$r/.craft/runtime/START.json"
+  id="$(cs run start --file .craft/runtime/START.json --session sess1 | jq -r .runId)"
+  cs run record --summary Scouted. --run "$id" --session sess1 >/dev/null
+  cs run verify --run "$id" --session sess1 >/dev/null
+  cs run stop --run "$id" --session sess1 >/dev/null
+  : > "$T/real.ran"
+  CLAUDE_CHECKS_ENGINE="$real" run --dir "$r" >/dev/null
+  eq "real engine: a real pass is reused" "$(ran real)|$(jq -r '.results[0].reused.runId' "$r"/.git/claude-checks/"$(git -C "$r" rev-parse HEAD)".json)" "|$id"
+  eq "real engine: reused stamp valid" "$(valid "$r")" yes
+  rcpt="$(jq -r '.results[0].reused.receipt' "$r"/.git/claude-checks/*.json)"
+  # The receipt is made newer than every file, so only the engine's source hash can refuse.
+  echo '// edit' >> "$r/check.js"; git -C "$r" commit -qam edit; sleep 0.1; touch "$r/$rcpt"
+  # Control: a stub that says passed is believed here, so timestamps do not block this case.
+  answer "$(entry c passed node check.js | jq -c --arg p "$rcpt" '.receipt=$p')"; : > "$T/real.ran"; crun --dir "$r" >/dev/null
+  eq "real engine: control, only the source hash can refuse here" "$(ran real)" ""
+  rm -r "$r/.git/claude-checks"
+  CLAUDE_CHECKS_ENGINE="$real" run --dir "$r" >/dev/null
+  eq "real engine: after an edit and a commit the check runs again" "$(ran real)|$(jq -r '.results[0].reused' "$r"/.git/claude-checks/"$(git -C "$r" rev-parse HEAD)".json)" "run |null"
+else
+  echo "skip - real Craft Stack engine not found at $real"
+fi
+
+# --- git-checks fallback to the main checkout ---
+# mklinked NAME CHECKS: a repo whose .claude/git-checks is untracked and excluded, plus a linked worktree
+mklinked() {
+  local d="$T/$1"; git init -q "$d"; echo a > "$d/a.txt"; git -C "$d" add -A; git -C "$d" commit -qm init
+  mkdir -p "$d/.claude"; printf "$2" > "$d/.claude/git-checks"; echo .claude/ >> "$d/.git/info/exclude"
+  git -C "$d" worktree add -q -b w "$T/$1-wt"; echo "$T/$1-wt"
+}
+w="$(mklinked fb 'echo from-main\n')"
+eq "linked worktree uses the main checkout's file" "$(detect "$w" False)" '["echo from-main"]'
+out="$(run --dir "$w")"; eq "  and the run passes with it" "$(jq -r '.status+" "+.results[0].cmd' <<<"$out")" "passed echo from-main"
+eq "  and the gate reader agrees" "$(valid "$w")" yes
+mkdir -p "$w/.claude"; echo 'echo own' > "$w/.claude/git-checks"; eq "the worktree's own file wins" "$(detect "$w" False)" '["echo own"]'
+w="$(mklinked fbnone 'none\n')"; echo '{"scripts":{"lint":"l"}}' > "$w/package.json"; eq "fallback 'none' opts out" "$(detect "$w" False)" '[]'
+w="$(mklinked fbempty '')"; eq "empty fallback file is a detection error" "$(detect "$w" False 2>&1 | grep -c DetectionError | sed "s/^[1-9].*/ok/")" ok
+out="$(run --dir "$w")"; eq "  runner reports it" "$? $(jq -r .status <<<"$out")" "2 error"
+if [ "$(id -u)" != 0 ]; then
+  w="$(mklinked fbunread 'true\n')"; chmod 000 "$T/fbunread/.claude/git-checks"
+  eq "unreadable fallback file is a detection error" "$(detect "$w" False 2>&1 | grep -c DetectionError | sed "s/^[1-9].*/ok/")" ok
+  chmod 644 "$T/fbunread/.claude/git-checks"
+fi
+w="$(mklinked fbdir 'true\n')"; rm "$T/fbdir/.claude/git-checks"; mkdir "$T/fbdir/.claude/git-checks"
+eq "non-regular fallback is a detection error" "$(detect "$w" False 2>&1 | grep -c DetectionError | sed "s/^[1-9].*/ok/")" ok
+if [ "$(id -u)" != 0 ]; then
+  w="$(mklinked fblocked 'false\n')"; chmod 000 "$T/fblocked/.claude"
+  eq "unsearchable main .claude is a detection error" "$(detect "$w" False 2>&1 | grep -c DetectionError | sed "s/^[1-9].*/ok/")" ok
+  out="$(run --dir "$w")"; eq "  runner reports it, not none_detected" "$? $(jq -r .status <<<"$out")" "2 error"
+  chmod 755 "$T/fblocked/.claude"
+fi
+# bare repo: no main checkout, even with a stray file beside it
+src="$(mkrepo baresrc)"; git clone -q --bare "$src" "$T/holder/.git" 2>/dev/null; mkdir -p "$T/holder/.claude"; echo 'echo stray' > "$T/holder/.claude/git-checks"
+git -C "$T/holder/.git" worktree add -q -b w "$T/bare-wt"; eq "bare repo: no fallback" "$(detect "$T/bare-wt" False)" '[]'
+# submodule: its own checkout is not a linked worktree; a worktree of it falls back to the submodule checkout, not the superproject
+sup="$(mkrepo super)"; git -C "$sup" -c protocol.file.allow=always submodule --quiet add "$src" sub; git -C "$sup" commit -qm sub
+mkdir -p "$sup/.claude" "$sup/sub/.claude"; echo 'echo super' > "$sup/.claude/git-checks"
+eq "submodule checkout does not take the superproject's file" "$(detect "$sup/sub" False)" '[]'
+echo 'echo sub-main' > "$sup/sub/.claude/git-checks"; git -C "$sup/sub" worktree add -q -b w "$T/sub-wt"
+eq "worktree of a submodule uses the submodule checkout's file" "$(detect "$T/sub-wt" False)" '["echo sub-main"]'
 
 # --- this repository's own declaration ---
 repo_root="$(cd "$hooks/../../.." && pwd)"

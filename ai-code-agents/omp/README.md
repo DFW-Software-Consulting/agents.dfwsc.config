@@ -541,7 +541,7 @@ and name for a subagent) and runs only the scripts registered for that tool, in 
 first block winning and later scripts not running. They are the scripts under `claude/local-hooks`
 and `claude/hooks`; needs `bash`, `python3`, `jq` and `git` on PATH.
 
-When active (not `OMP_HOOK_BRIDGE=off`), the bridge sets `globalThis[Symbol.for("dfwsc.omp.gate-owner")] = { owner: "global-bridge", version: 1 }`. A per-repo dfwsc-stack install checks that marker at event time and defers to the global bridge, so its gates do not run twice.
+When active (not `OMP_HOOK_BRIDGE=off`), the bridge sets `globalThis[Symbol.for("dfwsc.omp.gate-owner")] = { owner: "global-bridge", version: 1 }`. A per-repo gate install checks that marker at event time and defers to the global bridge, so its gates do not run twice.
 
 | omp tool | Scripts (in order) | What the bridge sends |
 |----------|--------------------|-----------------------|

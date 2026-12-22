@@ -14,9 +14,9 @@ the model that ultimately runs. See [OMP task routing](../../ai-code-agents/omp/
 
 When active (not `OMP_HOOK_BRIDGE=off`), the omp bridge sets
 `globalThis[Symbol.for("dfwsc.omp.gate-owner")] = { owner: "global-bridge", version: 1 }`.
-A per-repo dfwsc-stack omp install checks that marker at event time and defers to
-the global bridge so its gates do not run twice; a session without the global
-bridge keeps using the per-repo gates.
+A per-repo omp gate install checks that marker at event time and defers to the
+global bridge so its gates do not run twice; a session without the global bridge
+keeps using the per-repo gates.
 
 ## Scripts
 | Script | Event, matcher | What it does | Off switch |

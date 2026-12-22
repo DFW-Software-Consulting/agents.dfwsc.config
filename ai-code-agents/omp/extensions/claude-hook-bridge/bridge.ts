@@ -25,7 +25,7 @@ type Pi = { on: (event: string, handler: (event: any, ctx: any) => unknown) => v
 
 export const OFF_ENV = "OMP_HOOK_BRIDGE"
 const OFF_NOTICE = `[claude-hook-bridge] switched off by ${OFF_ENV}=off in omp's environment: bash commands and the gated file, read, task and MCP calls are NOT being checked by the Claude hooks.`
-// Shared contract with dfwsc-stack's per-repo omp gates: they defer to the global bridge when this marker is present.
+// Shared contract with per-repo omp gate installs: they defer to the global bridge when this marker is present.
 const GATE_OWNER = Symbol.for("dfwsc.omp.gate-owner")
 
 export type BridgeDeps = {

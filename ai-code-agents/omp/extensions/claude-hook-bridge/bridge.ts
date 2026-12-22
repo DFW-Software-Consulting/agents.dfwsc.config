@@ -5,7 +5,7 @@
 // refused outright, as no hook can judge them. A tool no gate covers passes with no script run.
 // The scripts keep their own ~/.claude config and off-files, so one switch serves both tools.
 //
-// The lifecycle scripts (end of turn, prompt, session start, subagent start and hand-back, Brain failures)
+// The lifecycle scripts (end of turn, prompt, session start, subagent start and hand-back)
 // are advisory and live in events.ts: their failures only warn, they never trap the session.
 //
 // A script's own failure (crash, odd exit, garbage, timeout) allows the call with a warning, as Claude
@@ -74,7 +74,6 @@ export function makeExtension(deps: BridgeDeps = {}) {
     pi.on("turn_end", (event: any, ctx: any) =>
       lifecycle.onTurnEnd(event, ctx, typeof pi.sendMessage === "function" ? (content) => pi.sendMessage({ customType: HANDBACK_TYPE, content, display: false, attribution: "agent" }, { deliverAs: "followUp", triggerTurn: true }) : undefined),
     )
-    pi.on("tool_result", lifecycle.onToolResult)
     pi.on("tool_call", async (event: { toolName: string; toolCallId?: string; input: unknown }, ctx) => {
       const toolName = event?.toolName
       if (toolName === "yield") return await lifecycle.onYield(event, ctx)

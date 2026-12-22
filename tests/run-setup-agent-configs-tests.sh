@@ -5,7 +5,7 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 repo="$tmp/repo with spaces"; mkdir -p "$repo/ai-code-agents/claude"
 cp "$root/setup-agent-configs.sh" "$repo/"
-for kind in agents commands skills; do
+for kind in agents commands skills local-hooks hooks; do
   mkdir -p "$repo/ai-code-agents/claude/$kind"
   printf 'test\n' > "$repo/ai-code-agents/claude/$kind/example.md"
 done
@@ -58,8 +58,9 @@ run
 fresh
 ln -s "$source/example.md" "$target/example.md"
 shim="$tmp/bin"; mkdir -p "$shim"
-printf '#!/bin/sh\nexit 1\n' > "$shim/ln"; chmod +x "$shim/ln"
-PATH="$shim:$PATH" run
+printf 'ln() { return 1; }\n' > "$shim/bash-env"
+run_with_failed_ln() { out="$(PATH="$shim:$PATH" BASH_ENV="$shim/bash-env" bash "$repo/setup-agent-configs.sh" claude-personal 2>&1)"; rc=$?; }
+run_with_failed_ln
 [ "$rc" -ne 0 ] && [ ! -L "$target" ] && [ -L "$target/example.md" ] && ok "failed link creation restores the original directory" || bad "rollback"
 
 fresh
@@ -73,6 +74,8 @@ printf 'hard rules\n' > "$repo/ai-code-agents/omp/RULES.md"
 printf 'append\n' > "$repo/ai-code-agents/omp/APPEND_SYSTEM.md"
 printf 'skills:\n  enableAgentsUser: false\ndisabledProviders:\n  - openrouter\n  - huggingface\nmodels:\n  noJudge: true\n' > "$repo/ai-code-agents/omp/config.yml"
 printf '{"mcpServers":{}}\n' > "$repo/ai-code-agents/omp/mcp.json"
+mkdir -p "$repo/ai-code-agents/omp/skills"
+ln -s "../../claude/skills/example" "$repo/ai-code-agents/omp/skills/example"
 omp_home() { rm -rf "$HOME"; mkdir -p "$HOME"; }
 # Always run with a stub omp on PATH so no test reaches a real omp.
 stub="$tmp/stubbin"; mkdir -p "$stub"
@@ -94,6 +97,19 @@ STUB
 chmod +x "$stub/omp"; export OMP_LOG="$tmp/omp.log"
 run_omp() { out="$(PATH="${TEST_PATH:-$stub:$PATH}" bash "$repo/setup-agent-configs.sh" omp 2>&1)"; rc=$?; }
 oa="$HOME/.omp/agent"; osrc="$repo/ai-code-agents"
+omp_home
+mkdir -p "$oa"
+ln -s "$osrc/claude/hooks" "$oa/hooks"
+ln -s "$osrc/claude/local-hooks" "$oa/local-hooks"
+run_omp
+[ "$rc" -eq 0 ] && [ ! -e "$oa/hooks" ] && [ ! -e "$oa/local-hooks" ] \
+  && ok "stale DFW hook links are removed" || bad "stale DFW hook links"
+
+omp_home
+mkdir -p "$oa/hooks" "$oa/local-hooks"
+run_omp
+[ "$rc" -eq 0 ] && [ -d "$oa/hooks" ] && [ -d "$oa/local-hooks" ] \
+  && ok "real hook directories are preserved" || bad "real hook directories"
 
 omp_home
 run_omp
@@ -102,9 +118,11 @@ run_omp
   && [ -L "$oa/RULES.md" ] && [ "$oa/RULES.md" -ef "$osrc/omp/RULES.md" ] \
   && [ -L "$oa/APPEND_SYSTEM.md" ] && [ "$oa/APPEND_SYSTEM.md" -ef "$osrc/omp/APPEND_SYSTEM.md" ] \
   && ok "omp links rules and seeds mcp.json as a copy" || bad "omp rules/mcp"
-[ -L "$oa/skills" ] && [ "$oa/skills" -ef "$osrc/claude/skills" ] \
+[ -L "$oa/skills" ] && [ "$oa/skills" -ef "$osrc/omp/skills" ] \
   && [ -L "$oa/commands" ] && [ "$oa/commands" -ef "$osrc/claude/commands" ] \
-  && ok "omp skills and commands link to the claude folders" || bad "omp skills/commands links"
+  && [ -L "$oa/dfwsc-hooks" ] && [ "$oa/dfwsc-hooks" -ef "$osrc/claude" ] \
+  && [ ! -e "$oa/hooks" ] && [ ! -e "$oa/local-hooks" ] \
+  && ok "omp links filtered skills, commands and isolated hook assets" || bad "omp shared assets links"
 [ -f "$oa/config.yml" ] && [ ! -L "$oa/config.yml" ] && cmp -s "$oa/config.yml" "$osrc/omp/config.yml" \
   && ok "omp config.yml is a seeded copy, not a link" || bad "omp config.yml seed"
 [ ! -e "$oa/agents" ] && [ ! -L "$oa/agents" ] && [ ! -L "$oa/extensions" ] \

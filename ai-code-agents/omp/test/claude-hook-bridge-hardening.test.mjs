@@ -44,9 +44,31 @@ test("a hung script with a long-lived grandchild times out promptly and the grou
 test("defaultClaudeDir resolves through a symlinked extension folder", () => {
   const link = join(tmp, "ext-link")
   symlinkSync(bridge, link)
-  const viaLink = defaultClaudeDir({}, pathToFileURL(join(link, "run.ts")).href)
+  const viaLink = defaultClaudeDir({ HOME: join(tmp, "isolated-home") }, pathToFileURL(join(link, "run.ts")).href)
   assert.equal(realpathSync(viaLink), realpathSync(join(ompRoot, "../claude")))
   assert.ok(existsSync(join(viaLink, "local-hooks/git-guard.sh")))
+})
+test("defaultClaudeDir prefers managed assets and ignores a bare PI root", () => {
+  const agent = mkdtempSync(join(tmp, "agent-"))
+  const home = mkdtempSync(join(tmp, "home-"))
+  mkdirSync(join(home, ".omp/agent/dfwsc-hooks/local-hooks"), { recursive: true })
+  mkdirSync(join(agent, "local-hooks"), { recursive: true })
+  assert.equal(
+    defaultClaudeDir({ PI_CODING_AGENT_DIR: agent, HOME: home }),
+    join(home, ".omp/agent/dfwsc-hooks"),
+  )
+
+  mkdirSync(join(agent, "dfwsc-hooks", "local-hooks"), { recursive: true })
+  assert.equal(defaultClaudeDir({ PI_CODING_AGENT_DIR: agent, HOME: home }), join(agent, "dfwsc-hooks"))
+})
+test("defaultClaudeDir treats an explicit override as authoritative", () => {
+  const override = mkdtempSync(join(tmp, "override-"))
+  const home = mkdtempSync(join(tmp, "override-home-"))
+  mkdirSync(join(home, ".omp/agent/dfwsc-hooks/local-hooks"), { recursive: true })
+  assert.equal(
+    defaultClaudeDir({ OMP_HOOK_BRIDGE_CLAUDE_DIR: override, HOME: home }),
+    override,
+  )
 })
 
 test("an override pointing at an empty folder blocks and names the folder and the variable", async () => {
@@ -57,13 +79,26 @@ test("an override pointing at an empty folder blocks and names the folder and th
   assert.match(r.reason, /OMP_HOOK_BRIDGE_CLAUDE_DIR/)
 })
 
+test("an invalid explicit environment override fails closed", async () => {
+  const empty = mkdtempSync(join(tmp, "env-empty-"))
+  const home = mkdtempSync(join(tmp, "env-home-"))
+  mkdirSync(join(home, ".omp/agent/dfwsc-hooks/local-hooks"), { recursive: true })
+  const r = await runBridge({
+    ...base,
+    env: { ...base.env, OMP_HOOK_BRIDGE_CLAUDE_DIR: empty, HOME: home },
+  })
+  assert.equal(r.block, true)
+  assert.match(r.reason, /none of the Claude hook scripts/)
+  assert.match(r.reason, new RegExp(empty.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")))
+})
+
 test("a folder that does not exist blocks too", async () => {
   const r = await runBridge({ ...base, claudeDir: join(tmp, "nope") })
   assert.equal(r.block, true)
 })
 
 test("one missing script among present ones blocks and names it", async () => {
-  const real = defaultClaudeDir({})
+  const real = defaultClaudeDir({ HOME: join(tmp, "isolated-home") })
   const scripts = [...one("git-guard.sh"), ...one("not-there.sh")]
   const r = await runBridge({ ...base, claudeDir: real, scripts })
   assert.equal(r.block, true)

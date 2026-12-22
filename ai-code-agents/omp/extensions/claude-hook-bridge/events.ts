@@ -12,7 +12,6 @@
 //   SubagentStop / SubagentHandback       tool_call of the subagent's `yield`   the yield is refused, the subagent can fix its report
 //                                         turn_end of a subagent with a plain   a hidden follow-up turn carries the reason
 //                                         final message (no `yield`)
-//   PostToolUseFailure (mcp__brain__.*)   tool_result with isError       context for the model
 import { scriptsFor, type GateKind } from "./manifest.ts"
 import { buildEventPayload, type BridgeAgent } from "./payload.ts"
 import type { BridgeResult, ChainOptions, ChainStep } from "./run.ts"
@@ -198,26 +197,6 @@ export function makeLifecycle(deps: LifecycleDeps) {
     cleared.add(sid)
   }
 
-  // A failed Brain tool call: omp names the tool mcp__<server>_<tool>, the script matches Claude's mcp__brain__<tool>.
-  async function onToolResult(event: any, ctx: any) {
-    if (deps.off || event?.isError !== true || typeof event.toolName !== "string") return undefined
-    const m = /^mcp__brain_{1,2}(.+)$/.exec(event.toolName)
-    if (!m) return undefined
-    try {
-      const payload = buildEventPayload({
-        event: "PostToolUseFailure",
-        sessionId: sessionId(ctx),
-        agent: agentOf(ctx),
-        extra: { tool_name: `mcp__brain__${m[1]}`, tool_input: isRecord(event.input) ? event.input : {}, tool_use_id: event.toolCallId, error: messageText(event.content) ?? "" },
-      })
-      const r = await run(ctx, stepsOf("brain-failure", payload))
-      report(ctx, r)
-      return r.additionalContext ? { additionalContext: r.additionalContext } : undefined
-    } catch (error) {
-      failed(ctx, "the Brain schema hint", error)
-      return undefined
-    }
-  }
 
   // Ask the hand-back script about a subagent's report. Returns the refusal reason, or undefined when it passes (or
   // anything fails: advisory, so the warning is shown and the report goes through).
@@ -277,5 +256,5 @@ export function makeLifecycle(deps: LifecycleDeps) {
     return undefined
   }
 
-  return { onStop, onBeforeAgentStart, onClear, onToolResult, onYield, onTurnEnd }
+  return { onStop, onBeforeAgentStart, onClear, onYield, onTurnEnd }
 }

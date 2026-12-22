@@ -25,6 +25,8 @@ type Pi = { on: (event: string, handler: (event: any, ctx: any) => unknown) => v
 
 export const OFF_ENV = "OMP_HOOK_BRIDGE"
 const OFF_NOTICE = `[claude-hook-bridge] switched off by ${OFF_ENV}=off in omp's environment: bash commands and the gated file, read, task and MCP calls are NOT being checked by the Claude hooks.`
+// Shared contract with dfwsc-stack's per-repo omp gates: they defer to the global bridge when this marker is present.
+const GATE_OWNER = Symbol.for("dfwsc.omp.gate-owner")
 
 export type BridgeDeps = {
   run?: (o: BridgeOptions) => ReturnType<typeof runBridge>
@@ -44,6 +46,7 @@ export function makeExtension(deps: BridgeDeps = {}) {
   const run = deps.run ?? runBridge
   const runTool = deps.runTool ?? runChain
   const off = (deps.env ?? process.env)[OFF_ENV] === "off"
+  if (!off) Reflect.set(globalThis, GATE_OWNER, { owner: "global-bridge", version: 1 })
   // delegate-gate.sh judges the main agent only: it takes a payload without agent_id for the main session, so a
   // subagent's call (which keeps its tools) skips it, and so does any call while omp's own delegate gate is off.
   const bashScripts = (kind: string | undefined) => {

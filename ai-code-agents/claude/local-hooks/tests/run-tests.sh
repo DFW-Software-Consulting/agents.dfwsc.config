@@ -246,7 +246,10 @@ touch -d '13 hours ago' "$off"
 check "13h-old off-file does not disable gate" deny "$gate" "$edit"
 check "13h-old off-file does not disable require-agent-model" deny "$model" "$agent_nomodel"
 out="$(echo '{}' | $remind)"; if grep -q 'Delegation mode' <<<"$out"; then pass=$((pass + 1)); echo "ok   - 13h-old off-file: reminder still emitted"; else fail=$((fail + 1)); echo "FAIL - reminder missing: $out"; fi
-if printf '%s' "$edit" | $gate | grep -q 'expired' && echo '{}' | $remind | grep -q 'expired' && printf '%s' "$agent_nomodel" | $model | grep -q 'expired'; then
+expiry_gate_out="$(printf '%s' "$edit" | $gate)"
+expiry_remind_out="$(echo '{}' | $remind)"
+expiry_model_out="$(printf '%s' "$agent_nomodel" | $model)"
+if grep -q 'expired' <<<"$expiry_gate_out" && grep -q 'expired' <<<"$expiry_remind_out" && grep -q 'expired' <<<"$expiry_model_out"; then
   pass=$((pass + 1)); echo "ok   - expiry note shown in all three"; else fail=$((fail + 1)); echo "FAIL - expiry note missing"; fi
 [ -e "$off" ] && { pass=$((pass + 1)); echo "ok   - stale off-file not deleted"; } || { fail=$((fail + 1)); echo "FAIL - stale off-file deleted"; }
 rm -f "$off"

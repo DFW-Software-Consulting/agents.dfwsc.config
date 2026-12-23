@@ -37,7 +37,8 @@ Return exactly this envelope and nothing else of substance:
 
 - The stamp is tied to the commit. Any new commit or amend needs a new run.
 - Untracked files that are not gitignored count as dirty, before and after the run.
-- A repo opts into explicit checks with a `.claude/git-checks` file (one shell command per line, `#` comments allowed). Without it, checks come from `package.json` scripts. A file whose only non-comment line is `none` opts the repo out.
+- A repo opts into explicit checks with a `.claude/git-checks` file (one shell command per line, `#` comments allowed). Without it, checks come from `package.json` scripts. A file whose only non-comment line is `none` opts the repo out. A linked worktree without that file uses the main checkout's.
+- In a Craft Stack project, when Craft already passed every command on this exact source, none is run again: each result has `reused` with the run and receipt. Say so in the report. `CLAUDE_CHECKS_REUSE=0` runs everything.
 - The commands in that file or in `package.json` run as-is from the repository. Only use this skill on repositories the user trusts.
 - Gitignored files (dependencies, build output, local env files) are still visible to the checks, so a pass means "passes on this machine at this commit".
 - A check that hides its own edits from git (for example with `git update-index --assume-unchanged`) is not detected.

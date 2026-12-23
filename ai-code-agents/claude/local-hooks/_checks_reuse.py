@@ -83,13 +83,13 @@ def _engine(root):
         return override if _regular(override) else None
     found = []
     home = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+    list_path = os.path.join(home, "plugins", "installed_plugins.json")
     try:
-        try:
-            listed = _load(os.path.join(home, "plugins", "installed_plugins.json"))
-        except FileNotFoundError:
-            entries = []
-        else:
+        if os.path.lexists(list_path):
+            listed = _load(list_path)
             entries = listed["plugins"].get(PLUGIN, [])
+        else:
+            entries = []
         here = [os.path.realpath(p) for p in (root, cs.main_checkout(root)) if p]
         local = [e for e in entries if e.get("scope") in ("local", "project")
                  and e.get("projectPath") and os.path.realpath(e["projectPath"]) in here]
@@ -175,6 +175,48 @@ def _newest_change(root):
             return None
         newest = max(newest, os.lstat(os.path.join(root, path)).st_ctime_ns)
     return newest
+
+
+def source_state(root):
+    """Stat the source files Craft hashes, including transient edits."""
+    config = os.path.join(root, ".craft", "config.json")
+    if not _regular(config):
+        return None
+    try:
+        folder = "docs/context"
+        value = (_load(config).get("context") or {}).get("directory")
+    except (OSError, ValueError, AttributeError, TypeError):
+        return None
+    if isinstance(value, str) and value.strip():
+        folder = value.strip().replace("`", "")
+    records = os.path.join(root, folder, "changes")
+    while not os.path.lexists(records) and records != os.path.dirname(records):
+        records = os.path.dirname(records)
+    try:
+        listed = subprocess.run(
+            ["git", "-C", root, "ls-files", "-z", "--cached"],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=QUERY_SECONDS,
+            check=True,
+        ).stdout
+        paths = [os.fsdecode(raw) for raw in listed.split(b"\0") if raw]
+        if any(path == u or path.startswith(u + "/") for path in paths
+               for u in _UNHASHED):
+            return None
+        state = {}
+        for path in paths + [records]:
+            try:
+                st = os.lstat(os.path.join(root, path) if path != records else path)
+                state[path] = (st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+            except OSError:
+                state[path] = None
+        return state
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def source_changed(root, before):
+    """Whether a tracked source or change-record directory changed since before."""
+    return before is not None and source_state(root) != before
 
 
 def _passed_before(root, receipt, newest):

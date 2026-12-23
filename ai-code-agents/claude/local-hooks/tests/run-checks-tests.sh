@@ -5,7 +5,6 @@
 # commands; package.json detection is tested by calling the library directly.
 # Usage: local-hooks/tests/run-checks-tests.sh   (set TMPDIR to pick the temp location)
 set -uo pipefail
-ORIG_HOME="$HOME"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 hooks="$(cd "$here/.." && pwd)"
 export HOME; HOME="$(mktemp -d)"
@@ -485,6 +484,11 @@ eq "--build without a build command reuses nothing" "$(ran re-build-none)" "one 
 
 r="$(craftrepo re-after $'sh one.sh\ntouch newfile')"; answer "$(entry a passed sh one.sh)"; out="$(crun --dir "$r")"
 eq "reuse: the clean-tree check still applies" "$(jq -r .status <<<"$out")" dirty_after
+r="$(craftrepo re-transient $'cp two.sh two.saved\necho changed > two.sh\nsleep 0.1\ncp two.saved two.sh\nrm two.saved')"
+answer "$(entry a passed sh one.sh)"; out="$(crun --dir "$r")"; rc=$?
+eq "source edit reverted during checks: dirty_after" "$(jq -r .status <<<"$out")" dirty_after
+eq "source edit reverted during checks: exit 3" "$rc" 3
+eq "source edit reverted during checks: stamp is invalid" "$(valid "$r")" no
 
 # --- engine discovery ---
 r="$(craftrepo re-vendored)"; mkdir -p "$r/.craft/engine/bin"; echo '.craft/engine/' >> "$r/.gitignore"; git -C "$r" commit -qam ig; cp "$stub" "$r/.craft/engine/bin/craft-stack.mjs"; receipts "$r"
@@ -531,7 +535,7 @@ if [ "$(id -u)" != 0 ]; then
 fi
 
 # --- real engine: a real pass is reused, older source never is ---
-real="${CHECKS_TEST_REAL_ENGINE:-$ORIG_HOME/craftDigital/craft-stack/bin/craft-stack.mjs}"
+real="${CHECKS_TEST_REAL_ENGINE:-}"
 if [ -f "$real" ]; then
   r="$T/real"; git init -q "$r"; mkdir -p "$r/.claude" "$r/.craft"
   echo "require('fs').appendFileSync('$T/real.ran','run\\n')" > "$r/check.js"; echo 'node check.js' > "$r/.claude/git-checks"
@@ -559,7 +563,7 @@ if [ -f "$real" ]; then
   CLAUDE_CHECKS_ENGINE="$real" run --dir "$r" >/dev/null
   eq "real engine: after an edit and a commit the check runs again" "$(ran real)|$(jq -r '.results[0].reused' "$r"/.git/claude-checks/"$(git -C "$r" rev-parse HEAD)".json)" "run |null"
 else
-  echo "skip - real Craft Stack engine not found at $real"
+  echo "skip - real Craft Stack engine not configured"
 fi
 
 # --- git-checks fallback to the main checkout ---
@@ -569,12 +573,19 @@ mklinked() {
   mkdir -p "$d/.claude"; printf "$2" > "$d/.claude/git-checks"; echo .claude/ >> "$d/.git/info/exclude"
   git -C "$d" worktree add -q -b w "$T/$1-wt"; echo "$T/$1-wt"
 }
+mktracked() {
+  local d="$T/$1"; git init -q "$d"; echo a > "$d/a.txt"; mkdir -p "$d/.claude"
+  printf "$2" > "$d/.claude/git-checks"; git -C "$d" add -A; git -C "$d" commit -qm init
+  git -C "$d" worktree add -q -b w "$T/$1-wt"; echo "$T/$1-wt"
+}
 w="$(mklinked fb 'echo from-main\n')"
 eq "linked worktree uses the main checkout's file" "$(detect "$w" False)" '["echo from-main"]'
 out="$(run --dir "$w")"; eq "  and the run passes with it" "$(jq -r '.status+" "+.results[0].cmd' <<<"$out")" "passed echo from-main"
 eq "  and the gate reader agrees" "$(valid "$w")" yes
 mkdir -p "$w/.claude"; echo 'echo own' > "$w/.claude/git-checks"; eq "the worktree's own file wins" "$(detect "$w" False)" '["echo own"]'
 w="$(mklinked fbnone 'none\n')"; echo '{"scripts":{"lint":"l"}}' > "$w/package.json"; eq "fallback 'none' opts out" "$(detect "$w" False)" '[]'
+w="$(mktracked fbdeleted 'none\n')"; git -C "$w" rm -q .claude/git-checks; git -C "$w" commit -qm delete
+eq "deleted tracked list does not inherit main checkout" "$(detect "$w" False)" '[]'
 w="$(mklinked fbempty '')"; eq "empty fallback file is a detection error" "$(detect "$w" False 2>&1 | grep -c DetectionError | sed "s/^[1-9].*/ok/")" ok
 out="$(run --dir "$w")"; eq "  runner reports it" "$? $(jq -r .status <<<"$out")" "2 error"
 if [ "$(id -u)" != 0 ]; then

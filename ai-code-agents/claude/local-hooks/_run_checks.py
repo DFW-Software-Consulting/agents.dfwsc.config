@@ -226,6 +226,8 @@ def run(argv):
     except Exception:  # any doubt: run everything
         pass
 
+    source_before = _checks_reuse.source_state(root)
+
     timeout = get_timeout()
     results, tails = [], []
     for c in cmds:
@@ -244,11 +246,14 @@ def run(argv):
     if status == "passed":
         new_head = git(root, "rev-parse", "HEAD")[1].strip()
         after = dirty_paths(root)
-        if new_head != head or after:
+        changed_during = _checks_reuse.source_changed(root, source_before)
+        if new_head != head or after or changed_during:
             status, exit_code = "dirty_after", 3
             extra = {"dirty": after[:20], "old_head": head, "new_head": new_head,
                      "error": "the checks changed the repository; the result does "
                               "not describe the commit"}
+            if changed_during and not after and new_head == head:
+                extra["error"] = "the checks edited source files while running; the result does not describe the commit"
 
     stamp = {
         "version": cs.VERSION, "head": head, "tree": tree,

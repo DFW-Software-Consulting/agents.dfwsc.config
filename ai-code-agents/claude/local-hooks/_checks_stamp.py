@@ -112,9 +112,22 @@ def main_checkout(repo_root):
     return main
 
 
+def _check_list_was_tracked(repo_root):
+    try:
+        p = subprocess.run(
+            ["git", "-C", repo_root, "log", "-1", "--format=%H", "--",
+             ".claude/git-checks"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, text=True,
+        )
+    except OSError:
+        return False
+    return p.returncode == 0 and bool(p.stdout.strip())
+
+
 def detect_commands(repo_root, build=False):
     explicit = os.path.join(repo_root, ".claude", "git-checks")
-    if not os.path.lexists(explicit):
+    if not os.path.lexists(explicit) and not _check_list_was_tracked(repo_root):
         # A linked worktree never gets an untracked or excluded file.
         main = main_checkout(repo_root)
         if main:

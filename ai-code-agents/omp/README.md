@@ -622,6 +622,23 @@ How omp's arguments map (from `omp://tools/*.md` and the omp source; v19.6.0):
 - Subagent calls carry `agent_id`, so the Claude read-size and task acceptance-criteria scripts skip
   them. The native OMP task-routing guard still applies to any `task` call the bridge receives.
 
+### Turning the git guard bypass off (`/git-guard`)
+
+`omp/extensions/git-guard/` controls the existing Claude git-guard escape hatch without changing the hook or its
+off-file contract:
+
+- `/git-guard off` creates `~/.claude/git-guard.off` (or `CLAUDE_GIT_GUARD_OFF_FILE`) with an mtime that makes
+  the existing 12-hour hook TTL expire one hour from invocation. This shared off-file bypass affects both
+  `git-guard.sh` and `commit-gate.sh`. `/git-guard on` removes it. When `CLAUDE_GIT_GUARD=off` is set,
+  the environment bypass is permanent and does not expire; unset the variable to restore protections.
+- `/git-guard` and `/git-guard status` report whether the bypass is on and its remaining time,
+  with equivalent output. They also report an active `CLAUDE_GIT_GUARD=off` environment bypass.
+  Remaining time keeps hour and minute precision; expiry is clock-based,
+  no timer runs, and an expired file is simply ignored by the existing hook. Invalid arguments print usage and make
+  no change. Notifications use omp's UI when available and stderr otherwise.
+
+The extension is discovered with the other native omp extensions once the configuration link is refreshed.
+
 ### Native task-routing guard
 OMP uses the discoverable agent definition or `task.agentModelOverrides`, not a
 per-call `model`. Leave `model` out; this guard does not enable or validate

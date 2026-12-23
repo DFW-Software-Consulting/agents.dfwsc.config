@@ -629,7 +629,8 @@ off-file contract:
 
 - `/git-guard off` creates `~/.claude/git-guard.off` (or `CLAUDE_GIT_GUARD_OFF_FILE`) with an mtime that makes
   the existing 12-hour hook TTL expire one hour from invocation. This shared off-file bypass affects both
-  `git-guard.sh` and `commit-gate.sh`. `/git-guard on` removes it.
+  `git-guard.sh` and `commit-gate.sh`. `/git-guard on` removes it. When `CLAUDE_GIT_GUARD=off` is set,
+  the environment bypass is permanent and does not expire; unset the variable to restore protections.
 - `/git-guard` and `/git-guard status` report whether the bypass is on and its remaining time,
   with equivalent output. They also report an active `CLAUDE_GIT_GUARD=off` environment bypass.
   Remaining time keeps hour and minute precision; expiry is clock-based,

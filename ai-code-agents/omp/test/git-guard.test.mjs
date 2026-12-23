@@ -105,6 +105,10 @@ test("status reports an environment-forced bypass", () => {
   assert.match(bareStatus, /off \(CLAUDE_GIT_GUARD=off\)/)
   assert.equal(h.run("status"), bareStatus)
 })
+test("off reports that an environment-forced bypass does not expire", () => {
+  const h = harness({ env: { CLAUDE_GIT_GUARD: "off" } })
+  assert.match(h.run("off"), /environment bypass is permanent and does not expire/)
+})
 test("on removes the file but reports an environment-forced bypass", () => {
   const h = harness({ env: { CLAUDE_GIT_GUARD: "off" } })
   h.run("off")

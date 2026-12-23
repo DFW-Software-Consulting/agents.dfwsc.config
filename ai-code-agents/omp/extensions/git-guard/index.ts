@@ -50,6 +50,9 @@ export function makeExtension(deps: Deps = {}) {
             return say(ctx, "git guard: on. The normal git protections apply from the next command.")
           }
           const until = turnOff(path, now())
+          if (env.CLAUDE_GIT_GUARD === "off") {
+            return say(ctx, "git guard: off (CLAUDE_GIT_GUARD=off). The environment bypass is permanent and does not expire; unset CLAUDE_GIT_GUARD to restore protections.")
+          }
           say(ctx, `git guard: off (${formatRemaining(Math.max(0, until - now()))}). It comes back on by itself; /git-guard on ends it early.`)
         } catch (error: unknown) {
           const detail = error instanceof Error ? error.message : String(error)

@@ -1,4 +1,5 @@
 ---
+disable-model-invocation: true
 allowed-tools: Bash(~/.claude/bin/usage-pause:*)
 description: Turn the 5-hour usage pause on or off for this account, or show its status.
 argument-hint: "[on|off|status] [work|personal]"

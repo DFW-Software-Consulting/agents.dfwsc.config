@@ -8,6 +8,7 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
+import { spawnEvent } from "./spawn-event.mjs"
 
 const ompRoot = join(dirname(fileURLToPath(import.meta.url)), "..")
 const dir = join(ompRoot, "extensions/free-model-watch")
@@ -347,6 +348,12 @@ const ctxOf = (kind = "main") => {
   const notes = []
   return { notes, agent: { kind }, hasUI: true, ui: { notify: (m, t) => notes.push([m, t]) } }
 }
+const makeTestExtension = (deps = {}) => {
+  if (deps.configPath) return makeExtension(deps)
+  const configPath = join(tmp(), "config.yml")
+  writeFileSync(configPath, "# isolated test config\n")
+  return makeExtension({ ...deps, configPath })
+}
 const start = async (ext, ctx) => {
   const pi = fakePi()
   ext(pi)
@@ -371,7 +378,7 @@ test("extension: with no check injected it runs the real check in this process, 
   // Found with a real `omp -p -e`: process.execPath is omp itself, so the old child never ran the script.
   const s = setup()
   const ctx = ctxOf()
-  await start(makeExtension({ stateDir: s.stateDir, configPath: s.configPath, now: () => NOW, fetchImpl: fakeFetch() }), ctx)
+  await start(makeTestExtension({ stateDir: s.stateDir, configPath: s.configPath, now: () => NOW, fetchImpl: fakeFetch() }), ctx)
   assert.equal(await waitFor(() => existsSync(join(s.stateDir, "state.json"))), true, "state.json appears after session start")
   assert.equal(state(s).checkedAt, NOW)
   assert.equal(Object.keys(state(s).models).length, 3)
@@ -380,7 +387,7 @@ test("extension: with no check injected it runs the real check in this process, 
 test("extension: a failed real check is recorded in the state and nothing is shown", async () => {
   const s = setup()
   const ctx = ctxOf()
-  await start(makeExtension({ stateDir: s.stateDir, configPath: s.configPath, now: () => NOW, fetchImpl: fakeFetch({ fail: "offline" }) }), ctx)
+  await start(makeTestExtension({ stateDir: s.stateDir, configPath: s.configPath, now: () => NOW, fetchImpl: fakeFetch({ fail: "offline" }) }), ctx)
   assert.equal(await waitFor(() => existsSync(join(s.stateDir, "state.json"))), true)
   assert.equal(state(s).lastFailure.message, "offline")
   assert.deepEqual(ctx.notes, [])
@@ -389,7 +396,7 @@ test("extension: a failed real check is recorded in the state and nothing is sho
 test("extension: a check that crashes is recorded for status, silent in the session, and startup survives", async () => {
   const stateDir = join(tmp(), "state")
   const ctx = ctxOf()
-  await start(makeExtension({ stateDir, now: () => NOW, check: async () => { throw new Error("kaput\x1b[31m") } }), ctx)
+  await start(makeTestExtension({ stateDir, now: () => NOW, check: async () => { throw new Error("kaput\x1b[31m") } }), ctx)
   assert.equal(await waitFor(() => W.loadError(stateDir) !== null), true)
   assert.equal(W.loadError(stateDir).where, "check")
   assert.doesNotMatch(W.loadError(stateDir).message, /[\x00-\x1f]/)
@@ -402,7 +409,7 @@ test("extension: a check that crashes is recorded for status, silent in the sess
 test("extension: a throwing state reader is recorded as a session_start error and does not throw", async () => {
   const stateDir = join(tmp(), "state")
   const ctx = { agent: { kind: "main" }, get ui() { throw new Error("ui exploded") } }
-  await start(makeExtension({ stateDir, now: () => NOW, check: async () => {} }), ctx)
+  await start(makeTestExtension({ stateDir, now: () => NOW, check: async () => {} }), ctx)
   assert.equal(W.loadError(stateDir)?.where, "session_start")
 })
 
@@ -411,7 +418,7 @@ test("extension: fresh state shows nothing and starts no check", async () => {
   seedState(stateDir, { checkedAt: NOW - HOUR })
   const c = counter()
   const ctx = ctxOf()
-  await start(makeExtension({ stateDir, now: () => NOW, check: c.check }), ctx)
+  await start(makeTestExtension({ stateDir, now: () => NOW, check: c.check }), ctx)
   await idle()
   assert.equal(c.n, 0)
   assert.deepEqual(ctx.notes, [])
@@ -422,7 +429,7 @@ test("extension: old state, or no state at all, starts one check in the backgrou
     const stateDir = join(tmp(), "state")
     if (seed) seedState(stateDir, { checkedAt: NOW - 7 * HOUR })
     const c = counter()
-    await start(makeExtension({ stateDir, now: () => NOW, check: c.check }), ctxOf())
+    await start(makeTestExtension({ stateDir, now: () => NOW, check: c.check }), ctxOf())
     assert.equal(await waitFor(() => c.n === 1), true)
     await idle()
     assert.equal(c.n, 1)
@@ -438,7 +445,7 @@ test("extension: startup does not wait for a deliberately slow check", async () 
     finished = true
   }
   const t = Date.now()
-  await start(makeExtension({ stateDir, now: () => NOW, check: slow }), ctxOf())
+  await start(makeTestExtension({ stateDir, now: () => NOW, check: slow }), ctxOf())
   assert.ok(Date.now() - t < 300, `session_start took ${Date.now() - t} ms while the check takes 1500 ms`)
   assert.equal(finished, false)
 })
@@ -447,7 +454,7 @@ test("extension: a recent failure is respected", async () => {
   const stateDir = join(tmp(), "state")
   seedState(stateDir, { checkedAt: NOW - 7 * HOUR, nextTryAfter: NOW + 10 * 60 * 1000 })
   const c = counter()
-  await start(makeExtension({ stateDir, now: () => NOW, check: c.check }), ctxOf())
+  await start(makeTestExtension({ stateDir, now: () => NOW, check: c.check }), ctxOf())
   await idle()
   assert.equal(c.n, 0)
 })
@@ -457,7 +464,7 @@ test("extension: subagents do nothing, even with news and old state", async () =
   seedState(stateDir, { checkedAt: NOW - 7 * HOUR, newsSeq: 1, news: [{ seq: 1, kind: "new", id: "muse-ember-1.1-free", terms: "no-training" }] })
   const c = counter()
   const ctx = ctxOf("sub")
-  await start(makeExtension({ stateDir, now: () => NOW, check: c.check }), ctx)
+  await start(makeTestExtension({ stateDir, now: () => NOW, check: c.check }), ctx)
   await idle()
   assert.equal(c.n, 0)
   assert.deepEqual(ctx.notes, [])
@@ -467,11 +474,11 @@ test("extension: unseen news is shown once at start, from saved state only", asy
   const stateDir = join(tmp(), "state")
   seedState(stateDir, { newsSeq: 1, news: [{ seq: 1, kind: "new", id: "muse-ember-1.1-free", terms: "no-training" }] })
   const ctx = ctxOf()
-  await start(makeExtension({ stateDir, now: () => NOW, check: async () => {} }), ctx)
+  await start(makeTestExtension({ stateDir, now: () => NOW, check: async () => {} }), ctx)
   assert.equal(ctx.notes.length, 1)
   assert.match(ctx.notes[0][0], /muse-ember-1\.1-free/)
   const again = ctxOf()
-  await start(makeExtension({ stateDir, now: () => NOW, check: async () => {} }), again)
+  await start(makeTestExtension({ stateDir, now: () => NOW, check: async () => {} }), again)
   assert.deepEqual(again.notes, [], "already seen")
 })
 
@@ -480,7 +487,7 @@ test("extension: news found by a check that finishes during the session is shown
   seedState(stateDir, { checkedAt: NOW - 7 * HOUR })
   const late = async () => seedState(stateDir, { checkedAt: NOW, newsSeq: 1, news: [{ seq: 1, kind: "new", id: "late-free", terms: "no-training" }] })
   const ctx = ctxOf()
-  await start(makeExtension({ stateDir, now: () => NOW, check: late }), ctx)
+  await start(makeTestExtension({ stateDir, now: () => NOW, check: late }), ctx)
   assert.equal(await waitFor(() => ctx.notes.length > 0), true)
   assert.match(ctx.notes[0][0], /late-free/)
 })
@@ -490,7 +497,7 @@ test("extension: a corrupt state file is silent", async () => {
   mkdirSync(stateDir, { recursive: true })
   writeFileSync(join(stateDir, "state.json"), "{ not json")
   const ctx = ctxOf()
-  await start(makeExtension({ stateDir, now: () => NOW, check: async () => {} }), ctx)
+  await start(makeTestExtension({ stateDir, now: () => NOW, check: async () => {} }), ctx)
   assert.deepEqual(ctx.notes, [])
 })
 
@@ -582,10 +589,10 @@ test("extension: news stays unseen when notify is missing or throws, and is mark
   for (const ui of [undefined, { notify: () => { throw new Error("no ui") } }]) {
     const stateDir = join(tmp(), "state")
     seedState(stateDir, news)
-    await start(makeExtension({ stateDir, now: () => NOW, check: async () => {} }), { agent: { kind: "main" }, ui })
+    await start(makeTestExtension({ stateDir, now: () => NOW, check: async () => {} }), { agent: { kind: "main" }, ui })
     assert.equal(W.loadSeen(stateDir).seq, 0)
     const ctx = ctxOf()
-    await start(makeExtension({ stateDir, now: () => NOW, check: async () => {} }), ctx)
+    await start(makeTestExtension({ stateDir, now: () => NOW, check: async () => {} }), ctx)
     assert.equal(ctx.notes.length, 1, "shown on the next start")
     assert.equal(W.loadSeen(stateDir).seq, 1)
   }
@@ -596,7 +603,7 @@ test("extension: in print mode (hasUI false) the check runs but the news stays u
   seedState(stateDir, { checkedAt: NOW - 7 * HOUR, newsSeq: 1, news: [{ seq: 1, kind: "new", id: "muse-ember-1.1-free", terms: "no-training" }] })
   const c = counter()
   const ctx = { ...ctxOf(), hasUI: false }
-  await start(makeExtension({ stateDir, now: () => NOW, check: c.check }), ctx)
+  await start(makeTestExtension({ stateDir, now: () => NOW, check: c.check }), ctx)
   assert.equal(await waitFor(() => c.n === 1), true)
   assert.deepEqual(ctx.notes, [])
   assert.equal(W.loadSeen(stateDir).seq, 0)
@@ -676,7 +683,7 @@ test("autoSwitch: a second session after the first finds the new model already f
 test("extension: at session start the switch is made from saved state and the user is told from -> to", async () => {
   const s = autoSetup(GONE_CASE)
   const ctx = ctxOf()
-  await start(makeExtension({ stateDir: s.stateDir, configPath: s.configPath, now: () => NOW, check: async () => {} }), ctx)
+  await start(makeTestExtension({ stateDir: s.stateDir, configPath: s.configPath, now: () => NOW, check: async () => {} }), ctx)
   assert.ok(readFileSync(s.configPath, "utf8").includes("  sub-small: opencode-go/muse-ember-1.1-free"))
   assert.ok(ctx.notes.some(([m]) => /subq-savant-1\.4-free/.test(m) && /muse-ember-1\.1-free/.test(m)), JSON.stringify(ctx.notes))
 })
@@ -686,7 +693,7 @@ test("extension: after a background check finds the model gone, the switch is ma
   seedState(s.stateDir, { checkedAt: NOW - 7 * HOUR, models: { "subq-savant-1.4-free": FREE("no-training") }, missing: { "subq-savant-1.4-free": 1 } })
   const ctx = ctxOf()
   const models = [model("muse-ember-1.1-free", "Muse Ember 1.1", 0, goTraining(false)), model("deepseek-v4.1-flash", "DS", 0.15)]
-  await start(makeExtension({ stateDir: s.stateDir, configPath: s.configPath, now: () => NOW, fetchImpl: fakeFetch({ models }) }), ctx)
+  await start(makeTestExtension({ stateDir: s.stateDir, configPath: s.configPath, now: () => NOW, fetchImpl: fakeFetch({ models }) }), ctx)
   assert.ok(await waitFor(() => readFileSync(s.configPath, "utf8").includes("sub-small: opencode-go/muse-ember-1.1-free")))
 })
 
@@ -694,7 +701,7 @@ test("extension: with autoSwitch off the extension still only warns", async () =
   const cfg = CONFIG + "freeModelWatch:\n  autoSwitch: false\n"
   const s = autoSetup(GONE_CASE, cfg)
   const ctx = ctxOf()
-  await start(makeExtension({ stateDir: s.stateDir, configPath: s.configPath, now: () => NOW, check: async () => {} }), ctx)
+  await start(makeTestExtension({ stateDir: s.stateDir, configPath: s.configPath, now: () => NOW, check: async () => {} }), ctx)
   assert.equal(readFileSync(s.configPath, "utf8"), cfg)
 })
 
@@ -887,7 +894,7 @@ test("extension notice names the presets changed and the dropped effort note", a
   const s = setup(ROLES_CONFIG)
   seedGone(s.stateDir, { "zeta-free": FREE("no-training", []) })
   const ctx = ctxOf()
-  await start(makeExtension({ stateDir: s.stateDir, configPath: s.configPath, now: () => NOW, check: async () => {} }), ctx)
+  await start(makeTestExtension({ stateDir: s.stateDir, configPath: s.configPath, now: () => NOW, check: async () => {} }), ctx)
   const msg = ctx.notes.map(([m]) => m).join("\n")
   assert.match(msg, /preset/)
   assert.match(msg, /p1/)
@@ -1005,4 +1012,186 @@ test("autoSwitch hysteresis: after a future countedAt, back-to-back checks still
   await run(s, gone, NOW + HOUR * 7 + 1000)
   assert.equal(state(s).missing["a-free"], 1)
   assert.equal(W.autoSwitch({ ...s, now: NOW }).to, undefined)
+})
+// ---- asynchronous free-model refresh contract ------------------------------------------------------------
+const toolModel = (id, name, over = {}) => model(id, name, 0, {
+  capabilities: { tools: { supported: true } },
+  ...goTraining(false),
+  ...over,
+})
+const WATCH_CONFIG = `${CONFIG}freeModelWatch:
+  onEveryStart: true
+`
+const watchSetup = (config = WATCH_CONFIG) => setup(config)
+const spawnFor = (handlers, declared = "@sub-small, @sub-work") =>
+  handlers.before_subagent_spawn(spawnEvent({
+    declared,
+    roles: { "sub-small": "opencode-go/subq-savant-1.4-free", "sub-work": "openai-codex/gpt-6.2-sol" },
+  }))
+
+test("onEveryStart refreshes despite recent state, assigns the first eligible tool model, and runs once per launch", async () => {
+  const s = watchSetup()
+  seedState(s.stateDir, { checkedAt: NOW, nextTryAfter: NOW + HOUR, models: { "old-free": FREE("no-training") } })
+  const candidate = toolModel("muse-free", "Muse Free")
+  let checks = 0
+  const ctx = ctxOf()
+  const pi = fakePi()
+  makeTestExtension({
+    stateDir: s.stateDir, configPath: s.configPath, now: () => NOW,
+    check: async () => { checks++; return run(s, fakeFetch({ models: [candidate], html: docs({ "Muse Free": "No data training." }) })) },
+  })(pi)
+  await pi.handlers.session_start({}, ctx)
+  assert.equal(await waitFor(() => readFileSync(s.configPath, "utf8").includes("sub-small: opencode-go/muse-free")), true)
+  assert.equal(checks, 1)
+  assert.deepEqual((await spawnFor(pi.handlers)).model, ["opencode-go/muse-free", "openai-codex/gpt-6.2-sol"])
+})
+
+test("refresh preserves paid and nonmatching preset sub-small roles while replacing every known-free source", async () => {
+  const config = `modelRoles:
+  sub-small: opencode-go/old-free
+retry:
+  fallbackChains:
+    opencode-go/old-free: [ opencode-go/deepseek-v4.1-flash ]
+modelPresets:
+  active:
+    modelRoles:
+      sub-small: opencode-go/other-free:high
+  paid:
+    modelRoles:
+      sub-small: opencode-go/paid-glm
+`
+  const s = watchSetup(`${config}\nfreeModelWatch:\n  onEveryStart: true\n`)
+  seedState(s.stateDir, {
+    checkedAt: NOW,
+    models: { "muse-free": { ...FREE("no-training", ["high"]), tools: true } },
+  })
+  const pi = fakePi()
+  makeTestExtension({ stateDir: s.stateDir, configPath: s.configPath, now: () => NOW, check: async () => {} })(pi)
+  await pi.handlers.session_start({}, ctxOf())
+  assert.equal(await waitFor(() => readFileSync(s.configPath, "utf8").includes("sub-small: opencode-go/muse-free")), true)
+  const text = readFileSync(s.configPath, "utf8")
+  assert.match(text, /sub-small: opencode-go\/muse-free/)
+  assert.match(text, /sub-small: opencode-go\/muse-free:high/)
+  assert.match(text, /sub-small: opencode-go\/paid-glm/)
+  assert.match(text, /opencode-go\/muse-free: \[ opencode-go\/deepseek-v4.1-flash \]/)
+})
+
+test("same-session spawn routing replaces every changed source, preserves supported effort and later fallbacks", async () => {
+  const config = `modelRoles:
+  sub-small: opencode-go/old-free
+modelPresets:
+  active:
+    modelRoles:
+      sub-small: opencode-go/other-free:high
+`
+  const s = watchSetup(`${config}\nfreeModelWatch:\n  onEveryStart: true\n`)
+  seedState(s.stateDir, {
+    checkedAt: NOW,
+    models: { "muse-free": { ...FREE("no-training", ["high"]), tools: true } },
+  })
+  const pi = fakePi()
+  makeTestExtension({ stateDir: s.stateDir, configPath: s.configPath, now: () => NOW, check: async () => {} })(pi)
+  await pi.handlers.session_start({}, ctxOf())
+  await waitFor(() => readFileSync(s.configPath, "utf8").includes("sub-small: opencode-go/muse-free"))
+  const out = await pi.handlers.before_subagent_spawn({
+    modelRole: "sub-small",
+    patterns: ["opencode-go/other-free:high", "opencode-go/paid-glm:low", "openai-codex/fallback"],
+  })
+  assert.deepEqual(out.model, ["opencode-go/muse-free:high", "opencode-go/paid-glm:low", "openai-codex/fallback"])
+})
+
+test("a pending refresh never blocks startup or spawn, and later refresh preserves fallback and unrelated roles", { timeout: 5000 }, async () => {
+  const s = watchSetup()
+  let release
+  const pending = new Promise((resolve) => { release = resolve })
+  const pi = fakePi()
+  makeTestExtension({
+    stateDir: s.stateDir, configPath: s.configPath, now: () => NOW,
+    check: async () => { await pending; return run(s, fakeFetch({ models: [toolModel("muse-free", "Muse Free")], html: docs({ "Muse Free": "No data training." }) })) },
+  })(pi)
+  const started = Date.now()
+  await pi.handlers.session_start({}, ctxOf())
+  assert.ok(Date.now() - started < 300)
+  assert.equal(typeof pi.handlers.before_subagent_spawn, "function")
+  assert.equal(await pi.handlers.before_subagent_spawn(spawnEvent({
+    declared: "@sub-small", roles: { "sub-small": "opencode-go/subq-savant-1.4-free" },
+  })), undefined)
+  release()
+  assert.equal(await waitFor(() => readFileSync(s.configPath, "utf8").includes("sub-small: opencode-go/muse-free")), true)
+  const out = await spawnFor(pi.handlers)
+  assert.deepEqual(out.model, ["opencode-go/muse-free", "openai-codex/gpt-6.2-sol"])
+  assert.equal(await pi.handlers.before_subagent_spawn(spawnEvent({
+    declared: "@sub-work", roles: { "sub-work": "openai-codex/gpt-6.2-sol" },
+  })), undefined)
+})
+
+test("refresh selection rejects paid, unknown, non-tool and training models unless allowTrains is opted in", async () => {
+  const rejected = [
+    model("paid-model", "Paid", 0.01, { capabilities: { tools: { supported: true } } }),
+    toolModel("iceman-contributor-free", "Iceman Contributor Free", { ...goTraining(true) }),
+    toolModel("mystery-free", "Mystery"),
+    toolModel("no-tools-free", "No Tools", { capabilities: { tools: { supported: false } } }),
+  ]
+  const s = watchSetup()
+  seedState(s.stateDir, { checkedAt: NOW, models: {} })
+  const pi = fakePi()
+  makeTestExtension({
+    stateDir: s.stateDir, configPath: s.configPath, now: () => NOW,
+    check: async () => run(s, fakeFetch({ models: rejected, html: docs({ "Iceman Contributor Free": "Permission to train models.", "Mystery": "Unclear.", "No Tools": "No data training." }) })),
+  })(pi)
+  await pi.handlers.session_start({}, ctxOf())
+  await idle()
+  assert.equal(readFileSync(s.configPath, "utf8"), WATCH_CONFIG)
+})
+
+test("allowTrains permits a training candidate first, then a later no-training candidate promotes it", async () => {
+  const s = watchSetup(WATCH_CONFIG.replace("onEveryStart: true", "onEveryStart: true\n  allowTrains: true"))
+  const train = toolModel("train-free", "Train Free", { ...goTraining(true) })
+  const safe = toolModel("safe-free", "Safe Free")
+  const pi = fakePi()
+  let models = [train]
+  makeTestExtension({
+    stateDir: s.stateDir, configPath: s.configPath, now: () => NOW,
+    check: async () => run(s, fakeFetch({ models, html: docs({ "Train Free": "Permission to train models.", "Safe Free": "No data training." }) })),
+  })(pi)
+  await pi.handlers.session_start({}, ctxOf())
+  assert.equal(await waitFor(() => readFileSync(s.configPath, "utf8").includes("sub-small: opencode-go/train-free")), true)
+  models = [train, safe]
+  await pi.handlers.session_start({}, ctxOf())
+  assert.equal(await waitFor(() => readFileSync(s.configPath, "utf8").includes("sub-small: opencode-go/safe-free")), true)
+})
+
+test("disabled or failed watch leaves config untouched, and legacy config keeps its existing recent-state behavior", async () => {
+  for (const [config, expectedChecks, failure] of [
+    [`${CONFIG}freeModelWatch:\n  onEveryStart: false\n`, 0, false],
+    [`${CONFIG}freeModelWatch:\n  onEveryStart: true\n  autoSwitch: false\n`, 1, false],
+    [WATCH_CONFIG, 1, true],
+  ]) {
+    const s = watchSetup(config)
+    seedState(s.stateDir, { checkedAt: NOW, nextTryAfter: NOW + HOUR })
+    let checks = 0
+    const pi = fakePi()
+    makeTestExtension({
+      stateDir: s.stateDir, configPath: s.configPath, now: () => NOW,
+      check: async () => { checks++; if (failure) throw new Error("offline"); return { ok: true } },
+    })(pi)
+    await pi.handlers.session_start({}, ctxOf())
+    await idle()
+    assert.equal(checks, expectedChecks)
+    assert.equal(readFileSync(s.configPath, "utf8"), config)
+  }
+  const s = setup(CONFIG)
+  seedState(s.stateDir, { checkedAt: NOW })
+  let checks = 0
+  const pi = fakePi()
+  makeTestExtension({ stateDir: s.stateDir, configPath: s.configPath, now: () => NOW, check: async () => { checks++ } })(pi)
+  await pi.handlers.session_start({}, ctxOf())
+  await idle()
+  assert.equal(checks, 0)
+  const sub = fakePi()
+  let subChecks = 0
+  makeTestExtension({ stateDir: s.stateDir, configPath: s.configPath, now: () => NOW, check: async () => { subChecks++ } })(sub)
+  await sub.handlers.session_start({}, ctxOf("sub"))
+  await idle()
+  assert.equal(subChecks, 0)
 })

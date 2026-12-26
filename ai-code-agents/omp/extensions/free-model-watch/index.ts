@@ -9,8 +9,9 @@
 // Nothing is shown for a failure, but a failed check is recorded in state.json and a crashed one in
 // extension-error.json, both visible with `cli.mjs status`. When the sub-small or default opencode-go model is no longer free it switches to a no-training free one (`autoSwitch`, opt out with
 // `freeModelWatch.autoSwitch: false` in the config) and says so; `use` stays the manual command.
+import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
-import { autoSwitch, clearError, defaultConfigPath, defaultStateDir, loadSeen, loadState, noticeFor, recordError, runCheck, saveSeen, shouldCheck } from "./watch.mjs"
+import { autoSwitch, clearError, defaultConfigPath, defaultStateDir, freeModelWatchSettings, loadSeen, loadState, noticeFor, recordError, refreshSubSmall, runCheck, saveSeen, shouldCheck } from "./watch.mjs"
 
 export type WatchDeps = {
   stateDir?: string
@@ -27,9 +28,22 @@ const CLI = fileURLToPath(new URL("./cli.mjs", import.meta.url))
 
 export function makeExtension(deps: WatchDeps = {}) {
   return (pi: Pi) => {
+    let routes: Record<string, { id: string, efforts: string[] }> = {}
+    pi.on("before_subagent_spawn", (event) => {
+      if (!Object.keys(routes).length || event?.modelRole !== "sub-small") return undefined
+      const patterns = Array.isArray(event.patterns) ? event.patterns : []
+      const pattern = patterns[0]
+      const m = /^(opencode-go\/[^:]+)(?::([a-z]+))?$/.exec(pattern ?? "")
+      const route = m && routes[m[1]]
+      if (!route) return undefined
+      const effort = m[2] && route.efforts.includes(m[2]) ? `:${m[2]}` : ""
+      return { model: [`opencode-go/${route.id}${effort}`, ...patterns.slice(1)] }
+    })
     pi.on("session_start", (_event, ctx) => {
+      routes = {}
       if (ctx?.agent?.kind === "sub") return
       const stateDir = deps.stateDir ?? defaultStateDir()
+      routes = {}
       try {
         const ui = ctx?.ui
         const show = () => {
@@ -50,7 +64,27 @@ export function makeExtension(deps: WatchDeps = {}) {
           }
         }
         const configPath = deps.configPath ?? defaultConfigPath()
+        let configText = ""
+        try { configText = readFileSync(configPath, "utf8") } catch {}
+        const mode = freeModelWatchSettings(configText)
+        const refresh = () => {
+          if (!mode.onEveryStart) return
+          try {
+            const r = mode.autoSwitch
+              ? refreshSubSmall({ stateDir, configPath, now: (deps.now ?? Date.now)(), allowTrains: mode.allowTrains })
+              : { reason: "autoSwitch is off" }
+            if (r.to && r.changed?.length) {
+              routes = Object.fromEntries(r.changed.map((change) => [
+                change.from.split(":")[0],
+                { id: change.to.split(":")[0].replace(/^opencode-go\//, ""), efforts: r.efforts ?? [] },
+              ]))
+            }
+            if (r.to && r.changed?.length && typeof ctx?.ui?.notify === "function")
+              ctx.ui.notify(`Free OpenCode Go models: sub-small switched ${r.from} -> ${r.to} (config backed up to ${r.backup}).`, "info")
+          } catch (e) { recordError(stateDir, "refresh", e) }
+        }
         const switchIfGone = () => {
+          if (mode.onEveryStart) return
           try {
             const r = autoSwitch({ stateDir, configPath, now: (deps.now ?? Date.now)() })
             if (r.to && typeof ctx?.ui?.notify === "function") {
@@ -65,14 +99,16 @@ export function makeExtension(deps: WatchDeps = {}) {
         switchIfGone()
         show()
         const now = deps.now ?? Date.now
-        if (shouldCheck(loadState(stateDir), now())) {
+        if (mode.onEveryStart || shouldCheck(loadState(stateDir), now())) {
           const check = deps.check ?? (() => runCheck({ stateDir, configPath, fetchImpl: deps.fetchImpl ?? globalThis.fetch, now: now() }))
           // Deferred so the handler returns first; everything inside is caught and recorded.
           setTimeout(() => {
             Promise.resolve()
               .then(check)
-              .then(() => {
+              .then((result) => {
+                if (result?.ok === false || result?.skipped) return
                 clearError(stateDir)
+                refresh()
                 switchIfGone()
                 show()
               })

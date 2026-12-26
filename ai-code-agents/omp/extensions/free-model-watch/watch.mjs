@@ -60,7 +60,7 @@ export function loadState(stateDir) {
   const models = {}
   for (const [id, m] of Object.entries(raw.models && typeof raw.models === "object" ? raw.models : {})) {
     if (!validId(id)) continue
-    models[id] = { name: clean(m?.name, 100), terms: termsOf(m?.terms) }
+    models[id] = { name: clean(m?.name, 100), terms: termsOf(m?.terms), tools: m?.tools === true, deprecated: m?.deprecated === true }
     if (Array.isArray(m?.efforts)) models[id].efforts = m.efforts.filter((e) => typeof e === "string" && /^[a-z]{1,10}$/.test(e)).slice(0, 10)
   }
   const num = (v) => (Number.isFinite(v) ? v : null)
@@ -120,6 +120,8 @@ export function parseModels(json) {
         type: m.type,
         free: m.type === "chat" && inP === 0 && outP === 0,
         training: typeof m.go?.training === "boolean" ? m.go.training : null,
+        tools: m.capabilities?.tools?.supported === true,
+        deprecated: m.deprecated === true,
       }
     })
   if (!out.some((m) => m.type === "chat")) throw new Error("model list has no chat models with a valid id")
@@ -314,7 +316,7 @@ export async function runCheck({ stateDir, configPath, fetchImpl = globalThis.fe
 function buildState(prev, all, terms, roleIds, now) {
   const currentId = roleIds[0] ?? null
   const free = {}
-  for (const m of all) if (m.free) free[m.id] = { name: m.name, terms: classify(m, terms), efforts: m.efforts }
+  for (const m of all) if (m.free) free[m.id] = { name: m.name, terms: classify(m, terms), efforts: m.efforts, tools: m.tools, deprecated: m.deprecated }
   const byId = new Map(all.map((m) => [m.id, m]))
   let seq = prev?.newsSeq ?? 0
   const fresh = []
@@ -480,6 +482,59 @@ export function autoSwitchEnabled(configText) {
     else if (inBlock && /^\s+autoSwitch:\s*(["']?)(false|no|off)\1\s*(#.*)?$/i.test(line)) return false
   }
   return true
+}
+export function freeModelWatchSettings(configText) {
+  let inBlock = false
+  const out = { onEveryStart: false, allowTrains: false, autoSwitch: true }
+  for (const line of String(configText).split("\n")) {
+    if (/^freeModelWatch:\s*$/.test(line)) inBlock = true
+    else if (/^\S/.test(line)) inBlock = false
+    else if (inBlock) {
+      const m = /^\s+(onEveryStart|allowTrains|autoSwitch):\s*(["']?)(true|yes|on|false|no|off)\2\s*(#.*)?$/i.exec(line)
+      if (m) {
+        const key = m[1].toLowerCase()
+        if (key === "oneverystart") out.onEveryStart = /^(true|yes|on)$/i.test(m[3])
+        else if (key === "allowtrains") out.allowTrains = /^(true|yes|on)$/i.test(m[3])
+        else out.autoSwitch = /^(true|yes|on)$/i.test(m[3])
+      }
+    }
+  }
+  return out
+}
+
+export function refreshSubSmall({ stateDir, configPath, now = Date.now(), allowTrains = false, beforeWrite }) {
+  const state = loadState(stateDir)
+  if (!state?.checkedAt) return { reason: "no saved free list yet" }
+  let text
+  try { text = readFileSync(configPath, "utf8") } catch { return { reason: "config unreadable" } }
+  const held = roleHoldings(text).filter((h) => h.role === "sub-small")
+  if (!held.length) return { reason: "no sub-small opencode-go model" }
+  const eligible = Object.entries(state.models)
+    .filter(([, m]) => m.tools && !m.deprecated && (m.terms === "no-training" || (allowTrains && m.terms === "trains")))
+    .sort(([a, x], [b, y]) => {
+      const xn = x.terms === "no-training" ? 0 : 1
+      const yn = y.terms === "no-training" ? 0 : 1
+      return xn - yn || a.localeCompare(b)
+    })
+  if (!eligible.length) return { reason: "no eligible tool-capable free model" }
+  const replaceable = held.filter((h) => wasFree(state, h.id))
+  if (!replaceable.length) return { reason: "no sub-small model known to be free" }
+  const current = replaceable[0].id
+  const currentEntry = state.models[current]
+  const currentEligible = currentEntry && currentEntry.tools && !currentEntry.deprecated &&
+    (currentEntry.terms === "no-training" || (allowTrains && currentEntry.terms === "trains"))
+  const chosen = currentEligible && currentEntry.terms === "no-training"
+    ? current
+    : eligible[0][0]
+  if (chosen === current && held.every((h) => h.id === chosen)) return { reason: "already eligible", to: chosen }
+  const fromIds = new Set(replaceable.map((h) => h.id).filter((id) => id !== chosen))
+  const lock = acquireLock(stateDir, now, LOCK_STALE_MS, "switch.lock")
+  if (!lock) return { reason: "another session is switching" }
+  let r
+  try {
+    r = useModel({ stateDir, configPath, model: chosen, now, allowTrains, beforeWrite, roles: ["sub-small"], fromIds })
+  } finally { releaseLock(lock) }
+  return r.changed.length ? { from: [...fromIds].join(", "), to: chosen, efforts: state.models[chosen].efforts ?? [], ...r } : { reason: "already switched", to: chosen }
 }
 
 // Moves sub-small and default off an opencode-go model that was free and is gone, onto the first free no-training model

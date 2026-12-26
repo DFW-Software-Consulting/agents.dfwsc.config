@@ -155,11 +155,11 @@ checks it for the seed and every preset over `sub-small`, `sub-work`, `claude-sm
 `plan`, `slow` and `advisor` are not checked: no agent file uses them. `sub-small` is the free OpenCode Go
 model: free for a limited time, a daily request limit, requests retained by the provider but not used for
 training (https://opencode.ai/docs/go/). Never use the `*-contributor` models there: their prompts are used
-to train models. Its own chain is haiku, then deepseek-v4.1-flash. omp looks the next fallback up from the model that is active when a failure happens (confirmed from the omp 19.8.6 binary's retry code, not exercised live), so when Haiku also fails, Haiku's own chain applies and reaches `openai-codex/gpt-6-luna`, a small ChatGPT model. A lookup spends ChatGPT quota only after the free model and Haiku have both failed.
+to train models. The free-model watcher refreshes each eligible no-training model's chain to the remaining eligible models in deterministic order, then `anthropic/claude-haiku-5-5`; when no eligible model remains, it leaves a Haiku-only fallback and restores the free walk when one returns. A lookup spends Claude quota only after the free pool has been exhausted.
 
 Per-tier Claude fallback (JC, 2026-12-20): when a non-Claude tier model fails (error, rate limit, out of usage), its chain tries the matching Claude model first: small (`subq-savant-1.4-free`) to Haiku, work (`gpt-5.6-luna`) to Sonnet, deep (`gpt-6.1-sol`) to Opus. Chains are keyed by model, so every role that uses that model inherits the fallback (`task` and `smol` on luna reach Sonnet). The tier test walks the whole transitive chain, including past each counterpart, and tier-checks every model it reaches. The only models allowed at or above the parent are an explicit exact list keyed by setup, role and model (`TIER_EXCEPTIONS`): the matching Claude model and what its own chain reaches. Today that is `codex-sol` only: `sub-work`, `task` and `smol` (luna) reach Sonnet and then `gpt-6.2-sol`, the parent itself; `sub-deep` (`gpt-6.1-sol`) reaches Opus and then `gpt-6.3-astra`, a tier above the parent. The test fails if a violation is missing from the list or an entry no longer applies.
 
-What happens after the first Claude fallback also fails, per tier: small (free model) goes Haiku, then deepseek-v4.1-flash, then Haiku's chain to `gpt-6-luna`; work (luna) goes Sonnet, then `gpt-6.2-sol` (Sonnet's chain), with `opencode-go/gpt-5.6-luna` and Haiku next in luna's own chain; deep (`gpt-6.1-sol`) goes Opus, then `gpt-6.3-astra` (Opus's chain), with `claude-sonnet-5-5:high` next in sol's own chain. A test pins that each tier's first fallback is its Claude counterpart and that a non-allowlisted edge to a higher model still fails.
+What happens after the first Claude fallback also fails, per tier: small free workers exhaust the watcher-maintained no-training pool, then Haiku; work (luna) goes Sonnet, then `gpt-6.2-sol` (Sonnet's chain), with `opencode-go/gpt-5.6-luna` and Haiku next in luna's own chain; deep (`gpt-6.1-sol`) goes Opus, then `gpt-6.3-astra` (Opus's chain), with `claude-sonnet-5-5:high` next in sol's own chain. A test pins that each tier's first fallback is its Claude counterpart and that a non-allowlisted edge to a higher model still fails.
 
 `tiny` is not seeded: on this machine it points at a local model (`local/qwen3-1.7b`)
 that another machine would not have. Set it with `omp config set modelRoles.tiny <selector>`.
@@ -858,10 +858,15 @@ unclear or contradictory; never treated as no-training).
   line is shown then. Several sessions starting together run one check (lock file, recovered when stale); the check
   has a 30 second overall timeout; after a failure the next try waits 30 minutes. Failures are silent in the
   session and recorded in the state file (a failed check in `state.json`, a crashed check or handler in
-  `extension-error.json`); `cli.mjs status` shows both. The line is a UI notification: it appears in an interactive
-  session (checked in tmux) and is not shown in `omp -p` print mode, where the check still runs and the news stays unseen for the next
+  `extension-error.json`); `cli.mjs status` shows both. The line is a UI notification: it appears in an interactive session (checked in tmux) and is not shown in `omp -p` print mode, where the check still runs and the news stays unseen for the next
   interactive session. It goes live when this branch is merged (the
   `extensions` folder is linked into `~/.omp/agent`); there is no timer to install.
+  Set `freeModelWatch.onEveryStart: true` to refresh the saved catalog on every main-session start, even when it is recent;
+  the refresh remains asynchronous. Only free chat models marked tool-capable and non-deprecated are eligible, with
+  `no-training` preferred. `allowTrains: true` explicitly includes training models; unknown terms, paid, non-chat,
+  deprecated and non-tool models remain excluded. Each eligible model is retained in the deterministic fallback walk
+  before Claude Haiku, and a failed or empty refresh leaves the last good configuration unchanged. Legacy cached
+  entries without capability metadata are also left untouched until a successful catalog refresh supplies it.
 - **Sources, no credential.** `https://opencode.ai/zen/go/v1/models` (prices, type, `go.training`) and
   `https://opencode.ai/docs/go/` (privacy notes), fetched with a generic User-Agent. The page text is parsed as data.
 - **State** in `~/.local/state/omp-free-models/` (`state.json`, `seen.json`, `backups/`), written atomically. A failed

@@ -43,6 +43,13 @@ test("contributor free model is not exempt", () => {
   assert.equal(exemptResult("opencode-go", "iceman-contributor-free", result("reserve")).state, "reserve")
 })
 
+test("watcher-approved free candidates are exempt only with the explicit local allowlist", () => {
+  const approved = new Set(["opencode-go/beam-contributor", "opencode-go/iceman-contributor-free"])
+  assert.equal(exemptResult("opencode-go", "beam-contributor", result("reserve"), undefined, approved).state, "healthy")
+  assert.equal(exemptResult("opencode-go", "arbitrary-contributor-free", result("reserve"), undefined, approved).state, "reserve")
+  assert.equal(exemptResult("opencode-go", "beam-contributor", result("reserve")).state, "reserve")
+})
+
 const clear = [{ credentialId: "c", blockedUntilMs: undefined }]
 const blocked = [{ credentialId: "c", blockedUntilMs: Date.now() + 60000, providerTimed: true }]
 

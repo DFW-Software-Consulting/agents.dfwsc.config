@@ -278,10 +278,10 @@ test("a non-allowlisted edge to a model above the parent is not exempt", () => {
   assert.ok(both.models.includes(SONNET))
 })
 
-// Lookups (small workers) fall back to Haiku before any ChatGPT/Codex model (JC, 2026-12-20). Haiku's own chain then reaches gpt-6-luna.
-test("lookup chains have the exact order: subq, haiku, deepseek", () => {
-  assert.deepEqual(chains["opencode-go/subq-savant-1.4-free"], ["anthropic/claude-haiku-5-5", "opencode-go/deepseek-v4.1-flash"])
-  assert.deepEqual(chains["opencode-go/deepseek-v4.1-flash"], ["anthropic/claude-haiku-5-5"])
+// Lookups exhaust the watcher-maintained no-training free pool before Claude Haiku.
+test("lookup chains end at Haiku without a direct paid DeepSeek fallback", () => {
+  assert.deepEqual(chains["opencode-go/subq-savant-1.4-free"], ["anthropic/claude-haiku-5-5"])
+  assert.equal(chains["opencode-go/deepseek-v4.1-flash"], undefined)
 })
 
 // Every agent omp ships (omp agents unpack, 19.7.0) with the model it gets when no override is set.

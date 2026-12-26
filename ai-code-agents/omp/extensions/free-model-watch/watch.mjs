@@ -61,6 +61,8 @@ export function loadState(stateDir) {
   for (const [id, m] of Object.entries(raw.models && typeof raw.models === "object" ? raw.models : {})) {
     if (!validId(id)) continue
     models[id] = { name: clean(m?.name, 100), terms: termsOf(m?.terms) }
+    if (typeof m?.tools === "boolean") models[id].tools = m.tools
+    if (typeof m?.deprecated === "boolean") models[id].deprecated = m.deprecated
     if (Array.isArray(m?.efforts)) models[id].efforts = m.efforts.filter((e) => typeof e === "string" && /^[a-z]{1,10}$/.test(e)).slice(0, 10)
   }
   const num = (v) => (Number.isFinite(v) ? v : null)
@@ -120,6 +122,8 @@ export function parseModels(json) {
         type: m.type,
         free: m.type === "chat" && inP === 0 && outP === 0,
         training: typeof m.go?.training === "boolean" ? m.go.training : null,
+        tools: m.capabilities?.tools?.supported === true,
+        deprecated: m.deprecated === true || m.status === "deprecated",
       }
     })
   if (!out.some((m) => m.type === "chat")) throw new Error("model list has no chat models with a valid id")
@@ -294,6 +298,11 @@ export async function runCheck({ stateDir, configPath, fetchImpl = globalThis.fe
       work.catch(() => {})
       const { all, terms } = await Promise.race([work, timeout])
       const next = buildState(prev, all, terms, readConfigRoleIds(configPath), now)
+      try {
+        syncFreeRoutes(configPath, prev, next, stateDir)
+      } catch {
+        // A concurrent config edit or local write failure must not turn a successful catalog into a failed check.
+      }
       writeAtomic(join(stateDir, "state.json"), JSON.stringify(next, null, 2) + "\n")
       return { ok: true, news: next.news.filter((n) => n.seq > (prev?.newsSeq ?? 0)), state: next }
     } catch (e) {
@@ -311,10 +320,156 @@ export async function runCheck({ stateDir, configPath, fetchImpl = globalThis.fe
   }
 }
 
+function syncFreeRoutes(configPath, prev, next, stateDir) {
+  const lock = acquireLock(stateDir, Date.now(), LOCK_STALE_MS, "switch.lock")
+  if (!lock) return false
+  try {
+    return syncFreeRoutesLocked(configPath, prev, next)
+  } finally {
+    releaseLock(lock)
+  }
+}
+
+function syncFreeRoutesLocked(configPath, prev, next) {
+  let target
+  try {
+    target = realpathSync(configPath)
+  } catch {
+    return
+  }
+  const before = readFileSync(target, "utf8")
+  if (!autoSwitchEnabled(before) || !/^\s*task:\s*$/m.test(before)) return false
+
+  const allowTrains = freeModelWatchAllowsTrains(before)
+  // A legacy or damaged cache has no trustworthy capability metadata. Do not rewrite a last-good config
+  // from an incomplete cache; only a successful catalog refresh can establish these fields.
+  if (Object.values(next.models ?? {}).some((model) => typeof model?.tools !== "boolean" || typeof model?.deprecated !== "boolean")) return false
+  const eligible = Object.entries(next.models ?? {})
+    .filter(([id, model]) => validId(id) && model?.tools === true && model?.deprecated !== true &&
+      (model?.terms === "no-training" || (allowTrains && model?.terms === "trains")))
+    .map(([id]) => id)
+    .sort()
+  const previous = new Set([
+    ...Object.keys(prev?.models ?? {}).filter(validId),
+    ...Object.keys(prev?.missing ?? {}).filter(validId),
+  ])
+  const holdings = roleHoldings(before).map((holding) => holding.id)
+    .filter((id) => validId(id) && (eligible.includes(id) || wasFree(prev, id)))
+  const routeIds = [...new Set([...holdings, ...eligible])]
+  if (!routeIds.length) return false
+
+  const lines = before.split("\n")
+  const chainStart = lines.findIndex((line) => /^\s*fallbackChains:\s*$/.test(line))
+  if (chainStart < 0) return
+  const blockIndent = /^\s*/.exec(lines[chainStart])[0].length
+  const entryIndent = " ".repeat(blockIndent + 2)
+  const keyRe = new RegExp(`^${entryIndent}opencode-go/([A-Za-z0-9][A-Za-z0-9._-]{0,80}):\\s*\\[.*\\]\\s*$`)
+  const entries = new Map()
+  for (let i = chainStart + 1; i < lines.length; i++) {
+    const line = lines[i]
+    if (line.trim() && /^\s*/.exec(line)[0].length <= blockIndent) break
+    const match = keyRe.exec(line)
+    if (match) entries.set(match[1], i)
+  }
+
+  const stale = new Set([...previous].filter((id) => !eligible.includes(id) && (prev?.models?.[id]?.terms === "no-training" || (allowTrains && prev?.models?.[id]?.terms === "trains"))))
+  const generated = new Map()
+  const ordered = [...new Set([
+    ...holdings.filter((id) => eligible.includes(id)),
+    ...eligible,
+  ])]
+  for (const primary of routeIds) {
+    const start = ordered.indexOf(primary)
+    const rest = start >= 0 ? ordered.slice(start + 1) : ordered
+    const targets = [...rest.map((id) => `opencode-go/${id}`), "anthropic/claude-haiku-5-5"]
+    generated.set(primary, `${entryIndent}opencode-go/${primary}: [ ${targets.join(", ")} ]`)
+  }
+  for (const id of stale) {
+    const index = entries.get(id)
+    if (index !== undefined) {
+      lines.splice(index, 1)
+      for (const [key, value] of entries) if (value > index) entries.set(key, value - 1)
+      entries.delete(id)
+    }
+  }
+  for (const [id, line] of generated) {
+    const index = entries.get(id)
+    if (index !== undefined) lines[index] = line
+    else {
+      let at = chainStart + 1
+      while (at < lines.length) {
+        const candidate = lines[at]
+        if (candidate.trim() && /^\s*/.exec(candidate)[0].length <= blockIndent) break
+        if (candidate.trim() && !keyRe.test(candidate)) break
+        at++
+      }
+      lines.splice(at, 0, line)
+      for (const [key, value] of entries) if (value >= at) entries.set(key, value + 1)
+      entries.set(id, at)
+    }
+  }
+
+  const overrideStart = lines.findIndex((line) => /^\s*agentModelOverrides:\s*$/.test(line))
+  if (overrideStart >= 0) {
+    const primary = holdings.find((id) => eligible.includes(id))
+    const orderedCandidates = [...new Set([
+      ...(primary ? [primary] : []),
+      ...eligible,
+    ])]
+    const alternatives = (primary ? orderedCandidates.slice(1) : orderedCandidates)
+      .map((id) => `opencode-go/${id}`)
+    const selectors = [...(primary ? ["@sub-small"] : []), ...alternatives, "@claude-small"].join(", ")
+    const names = ["scout", "sonic", "Explore", "check", "codebase-locator"]
+    const indent = /^\s*/.exec(lines[overrideStart])[0].length + 2
+    const seen = new Set()
+    let end = overrideStart + 1
+    while (end < lines.length && (!lines[end].trim() || /^\s*/.exec(lines[end])[0].length > indent - 2)) {
+      const match = new RegExp(`^(\\s+)(${names.map(esc).join("|")}):\\s*(.*)$`).exec(lines[end])
+      if (match) {
+        const raw = match[3].replace(/^["']|["']$/g, "")
+        const custom = raw.split(",").map((entry) => entry.trim()).some((entry) =>
+          !["@sub-small", "@claude-small"].includes(entry) &&
+          !(entry.startsWith("opencode-go/") && validId(entry.slice("opencode-go/".length)) &&
+            (eligible.includes(entry.slice("opencode-go/".length)) || previous.has(entry.slice("opencode-go/".length)))))
+        if (!custom) lines[end] = `${match[1]}${match[2]}: "${selectors}"`
+        seen.add(match[2])
+      }
+      end++
+    }
+    const missing = names.filter((name) => !seen.has(name))
+    if (missing.length) lines.splice(end, 0, ...missing.map((name) => `${" ".repeat(indent)}${name}: "${selectors}"`))
+  }
+
+  const after = lines.join("\n")
+  if (after === before) return false
+  if (readFileSync(target, "utf8") !== before) return false
+  const mode = statSync(target).mode & 0o7777
+  const tmp = `${target}.${process.pid}.${randomBytes(3).toString("hex")}.tmp`
+  writeFileSync(tmp, after)
+  chmodSync(tmp, mode)
+  renameSync(tmp, target)
+  return true
+}
+
+export function syncCachedRoutes({ stateDir = defaultStateDir(), configPath = defaultConfigPath() } = {}) {
+  const state = loadState(stateDir)
+  if (!state || state.checkedAt == null) return { changed: false, reason: "no saved check yet" }
+  let target
+  try {
+    target = realpathSync(configPath)
+  } catch {
+    return { changed: false, reason: "config is unavailable" }
+  }
+  const changed = syncFreeRoutes(configPath, state, state, stateDir) === true
+  return { changed, reason: changed ? undefined : "already synchronized" }
+}
+
 function buildState(prev, all, terms, roleIds, now) {
   const currentId = roleIds[0] ?? null
   const free = {}
-  for (const m of all) if (m.free) free[m.id] = { name: m.name, terms: classify(m, terms), efforts: m.efforts }
+  for (const m of all) if (m.free) free[m.id] = {
+    name: m.name, terms: classify(m, terms), efforts: m.efforts, tools: m.tools, deprecated: m.deprecated,
+  }
   const byId = new Map(all.map((m) => [m.id, m]))
   let seq = prev?.newsSeq ?? 0
   const fresh = []
@@ -480,6 +635,33 @@ export function autoSwitchEnabled(configText) {
     else if (inBlock && /^\s+autoSwitch:\s*(["']?)(false|no|off)\1\s*(#.*)?$/i.test(line)) return false
   }
   return true
+}
+
+export function freeModelWatchSettings(configText) {
+  let inBlock = false
+  const settings = { onEveryStart: false, allowTrains: false }
+  for (const line of String(configText).split("\n")) {
+    if (/^freeModelWatch:\s*$/.test(line)) inBlock = true
+    else if (/^\S/.test(line)) inBlock = false
+    else if (inBlock) {
+      const match = /^\s+(onEveryStart|allowTrains):\s*(["']?)(true|yes|on|false|no|off)\2\s*(#.*)?$/i.exec(line)
+      if (!match) continue
+      const enabled = /^(true|yes|on)$/i.test(match[3])
+      if (match[1].toLowerCase() === "oneverystart") settings.onEveryStart = enabled
+      else settings.allowTrains = enabled
+    }
+  }
+  return settings
+}
+
+export function freeModelWatchAllowsTrains(configText) {
+  let inBlock = false
+  for (const line of String(configText).split("\n")) {
+    if (/^freeModelWatch:\s*$/.test(line)) inBlock = true
+    else if (/^\S/.test(line)) inBlock = false
+    else if (inBlock && /^\s+allowTrains:\s*(["']?)(true|yes|on)\1\s*(#.*)?$/i.test(line)) return true
+  }
+  return false
 }
 
 // Moves sub-small and default off an opencode-go model that was free and is gone, onto the first free no-training model

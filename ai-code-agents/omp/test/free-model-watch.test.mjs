@@ -1006,3 +1006,206 @@ test("autoSwitch hysteresis: after a future countedAt, back-to-back checks still
   assert.equal(state(s).missing["a-free"], 1)
   assert.equal(W.autoSwitch({ ...s, now: NOW }).to, undefined)
 })
+const SMALL_SYNC_CONFIG = `# keep this unrelated setting byte-for-byte
+modelRoles:
+  default: anthropic/claude-opus-5-5:high
+  sub-small: opencode-go/subq-savant-1.4-free
+  sub-work: openai-codex/gpt-6.2-sol
+task:
+  agentModelOverrides:
+    scout: "@sub-small, @claude-small"
+    sonic: "@sub-small, @claude-small"
+unrelated:
+  enabled: true
+retry:
+  fallbackChains:
+    opencode-go/subq-savant-1.4-free: [ anthropic/claude-sonnet-5-5 ]
+    openai-codex/gpt-6-luna: [ anthropic/claude-haiku-5-5 ]
+`
+
+const renderedChain = (text, id) => {
+  const line = text.split("\n").find((l) => l.trimStart().startsWith(`${id}:`))
+  return line?.slice(line.indexOf(":") + 1).trim()
+}
+const renderedOverride = (text, agent) => {
+  const line = text.split("\n").find((l) => l.includes(`${agent}:`))
+  return line?.slice(line.indexOf(":") + 1).trim()
+}
+const syncModels = (models) => fakeFetch({
+  models: models.map((m) => m.type === "chat" && m.cost.text.input.price === 0
+    ? { ...m, capabilities: { ...m.capabilities, tools: { supported: true } } }
+    : m),
+  html: docs(Object.fromEntries(models.filter((m) => m.type === "chat" && m.cost.text.input.price === 0).map((m) => [m.name, "No data training."]))),
+})
+
+test("refresh sync keeps an eligible primary, puts remaining eligible ids in deterministic order, and ends each retry chain at Haiku", async () => {
+  const s = setup(SMALL_SYNC_CONFIG)
+  const models = [
+    model("subq-savant-1.4-free", "SubQ Savant 1.4 Free", 0, goTraining(false)),
+    model("zeta-free", "Zeta Free", 0, goTraining(false)),
+    model("alpha-free", "Alpha Free", 0, goTraining(false)),
+    model("deepseek-v4.1-flash", "DeepSeek", 0.15),
+    model("trainer-free", "Trainer Free", 0, goTraining(true)),
+    model("nonchat-free", "Nonchat Free", 0, { type: "embedding" }),
+  ]
+  await run(s, syncModels(models))
+  const out = readFileSync(s.configPath, "utf8")
+  const expectedRoute = '"@sub-small, opencode-go/alpha-free, opencode-go/zeta-free, @claude-small"'
+  for (const name of ["scout", "sonic", "Explore", "check", "codebase-locator"]) {
+    assert.equal(renderedOverride(out, name), expectedRoute, `${name} tries every free candidate before Haiku`)
+  }
+  assert.equal(renderedChain(out, "opencode-go/subq-savant-1.4-free"), "[ opencode-go/alpha-free, opencode-go/zeta-free, anthropic/claude-haiku-5-5 ]")
+  assert.equal(renderedChain(out, "opencode-go/alpha-free"), "[ opencode-go/zeta-free, anthropic/claude-haiku-5-5 ]")
+  assert.equal(renderedChain(out, "opencode-go/zeta-free"), "[ anthropic/claude-haiku-5-5 ]")
+  assert.doesNotMatch(out, /deepseek-v4\.1-flash.*alpha-free|trainer-free|nonchat-free/)
+  assert.match(out, /unrelated:\n  enabled: true/)
+})
+
+test("refresh rebuilds the small retry walk when an alternative disappears, without discarding the eligible primary", async () => {
+  const s = setup(SMALL_SYNC_CONFIG)
+  const first = [
+    model("subq-savant-1.4-free", "SubQ Savant 1.4 Free", 0, goTraining(false)),
+    model("alpha-free", "Alpha Free", 0, goTraining(false)),
+    model("zeta-free", "Zeta Free", 0, goTraining(false)),
+  ]
+  await run(s, syncModels(first))
+  const second = [
+    model("subq-savant-1.4-free", "SubQ Savant 1.4 Free", 0, goTraining(false)),
+    model("zeta-free", "Zeta Free", 0, goTraining(false)),
+  ]
+  await run(s, syncModels(second), NOW + HOUR)
+  const out = readFileSync(s.configPath, "utf8")
+  assert.equal(renderedChain(out, "opencode-go/subq-savant-1.4-free"), "[ opencode-go/zeta-free, anthropic/claude-haiku-5-5 ]")
+  assert.equal(renderedChain(out, "opencode-go/zeta-free"), "[ anthropic/claude-haiku-5-5 ]")
+  assert.equal(renderedChain(out, "opencode-go/alpha-free"), undefined, "stale disappeared model chain is removed")
+  assert.match(out, /sub-small: opencode-go\/subq-savant-1\.4-free/)
+})
+
+test("refresh with zero eligible models leaves a safe Haiku fallback, and a later recovery restores the free walk", async () => {
+  const s = setup(SMALL_SYNC_CONFIG)
+  const ineligible = [
+    model("trainer-free", "Trainer Free", 0, goTraining(true)),
+    model("mystery-free", "Mystery Free", 0, goTraining(true)),
+    model("deepseek-v4.1-flash", "DeepSeek", 0.15),
+  ]
+  await run(s, syncModels(ineligible))
+  let out = readFileSync(s.configPath, "utf8")
+  assert.equal(renderedChain(out, "opencode-go/subq-savant-1.4-free"), "[ anthropic/claude-haiku-5-5 ]")
+  assert.equal(renderedOverride(out, "scout"), '"@claude-small"', "missing primary is excluded from the managed startup route")
+  assert.doesNotMatch(out, /trainer-free|mystery-free|deepseek-v4\.1-flash/)
+  const recovered = [
+    model("subq-savant-1.4-free", "SubQ Savant 1.4 Free", 0, goTraining(false)),
+    model("alpha-free", "Alpha Free", 0, goTraining(false)),
+  ]
+  await run(s, syncModels(recovered), NOW + 2 * HOUR)
+  out = readFileSync(s.configPath, "utf8")
+  assert.equal(renderedChain(out, "opencode-go/subq-savant-1.4-free"), "[ opencode-go/alpha-free, anthropic/claude-haiku-5-5 ]")
+  assert.equal(renderedChain(out, "opencode-go/alpha-free"), "[ anthropic/claude-haiku-5-5 ]")
+})
+
+test("refresh opt-out preserves the config, and an unchanged eligible list performs no second write", async () => {
+  const optedOut = `${SMALL_SYNC_CONFIG}freeModelWatch:\n  autoSwitch: false\n`
+  const s = setup(optedOut)
+  const models = [
+    model("subq-savant-1.4-free", "SubQ Savant 1.4 Free", 0, goTraining(false)),
+    model("alpha-free", "Alpha Free", 0, goTraining(false)),
+  ]
+  await run(s, syncModels(models))
+  const untouched = readFileSync(s.configPath, "utf8")
+  assert.equal(untouched, optedOut)
+  const t = setup(SMALL_SYNC_CONFIG)
+  await run(t, syncModels(models))
+  const first = readFileSync(t.configPath, "utf8")
+  assert.equal(renderedChain(first, "opencode-go/subq-savant-1.4-free"), "[ opencode-go/alpha-free, anthropic/claude-haiku-5-5 ]")
+  await run(t, syncModels(models), NOW + HOUR)
+  assert.equal(readFileSync(t.configPath, "utf8"), first, "idempotent refresh does not rewrite config")
+})
+test("refresh honors explicit allowTrains for the opted-in beam/iceman pair", async () => {
+  const cfg = `${SMALL_SYNC_CONFIG.replaceAll("opencode-go/subq-savant-1.4-free", "opencode-go/beam-contributor")}freeModelWatch:\n  allowTrains: true\n`
+  const s = setup(cfg)
+  const models = [
+    model("beam-contributor", "Beam Contributor", 0, goTraining(true)),
+    model("iceman-contributor-free", "Iceman Contributor Free", 0, goTraining(true)),
+  ]
+  await run(s, syncModels(models))
+  const out = readFileSync(s.configPath, "utf8")
+  const expected = "[ opencode-go/iceman-contributor-free, anthropic/claude-haiku-5-5 ]"
+  assert.equal(renderedChain(out, "opencode-go/beam-contributor"), expected)
+  assert.equal(renderedOverride(out, "scout"), '"@sub-small, opencode-go/iceman-contributor-free, @claude-small"')
+})
+
+test("refresh inserts managed chains before an unrelated sibling and preserves custom overrides", async () => {
+  const cfg = `${SMALL_SYNC_CONFIG.replace(
+    "    opencode-go/subq-savant-1.4-free: [ anthropic/claude-sonnet-5-5 ]",
+    "    openai-codex/custom: [ anthropic/claude-sonnet-5-5 ]",
+  )}\n`
+  const custom = cfg.replace('    scout: "@sub-small, @claude-small"', '    scout: "@custom-role, @claude-small"')
+  const s = setup(custom)
+  await run(s, syncModels([
+    model("subq-savant-1.4-free", "SubQ Savant 1.4 Free", 0, goTraining(false)),
+    model("alpha-free", "Alpha Free", 0, goTraining(false)),
+  ]))
+  const out = readFileSync(s.configPath, "utf8")
+  assert.ok(out.indexOf("opencode-go/subq-savant-1.4-free:") < out.indexOf("openai-codex/custom:"), "managed chain remains before sibling")
+  assert.equal(renderedOverride(out, "scout"), '"@custom-role, @claude-small"')
+})
+
+test("syncCachedRoutes applies trusted cached state without a network fetch", () => {
+  const s = setup(SMALL_SYNC_CONFIG)
+  seedState(s.stateDir, { checkedAt: NOW, models: {
+    "subq-savant-1.4-free": { ...FREE("no-training"), tools: true, deprecated: false },
+    "alpha-free": { ...FREE("no-training"), tools: true, deprecated: false },
+  } })
+  const r = W.syncCachedRoutes({ stateDir: s.stateDir, configPath: s.configPath })
+  assert.equal(r.changed, true)
+  const out = readFileSync(s.configPath, "utf8")
+  assert.equal(renderedChain(out, "opencode-go/subq-savant-1.4-free"), "[ opencode-go/alpha-free, anthropic/claude-haiku-5-5 ]")
+})
+test("legacy cached models without capability metadata leave config unchanged until a successful refresh", async () => {
+  const s = setup(SMALL_SYNC_CONFIG)
+  const before = readFileSync(s.configPath, "utf8")
+  seedState(s.stateDir, {
+    checkedAt: NOW,
+    models: { "subq-savant-1.4-free": FREE("no-training"), "alpha-free": FREE("no-training") },
+  })
+  assert.equal(W.syncCachedRoutes({ stateDir: s.stateDir, configPath: s.configPath }).changed, false)
+  assert.equal(readFileSync(s.configPath, "utf8"), before)
+  const failed = await run(s, fakeFetch({ fail: "offline" }), NOW + HOUR)
+  assert.equal(failed.ok, false)
+  assert.equal(readFileSync(s.configPath, "utf8"), before)
+  await run(s, syncModels([
+    model("subq-savant-1.4-free", "SubQ Savant 1.4 Free", 0, goTraining(false)),
+    model("alpha-free", "Alpha Free", 0, goTraining(false)),
+  ]), NOW + 2 * HOUR)
+  assert.equal(renderedChain(readFileSync(s.configPath, "utf8"), "opencode-go/subq-savant-1.4-free"), "[ opencode-go/alpha-free, anthropic/claude-haiku-5-5 ]")
+})
+
+test("onEveryStart forces one asynchronous refresh despite a fresh saved check, while opt-out stays untouched", async () => {
+  const config = `${SMALL_SYNC_CONFIG}freeModelWatch:
+  onEveryStart: true
+`
+  const s = setup(config)
+  seedState(s.stateDir, { checkedAt: NOW, models: { "subq-savant-1.4-free": FREE("no-training") } })
+  let checks = 0
+  const pi = { handlers: {}, on(name, handler) { this.handlers[name] = handler } }
+  makeExtension({
+    stateDir: s.stateDir, configPath: s.configPath, now: () => NOW,
+    check: async () => { checks++; return run(s, syncModels([
+      model("subq-savant-1.4-free", "SubQ Savant 1.4 Free", 0, goTraining(false)),
+      model("alpha-free", "Alpha Free", 0, goTraining(false)),
+    ])) },
+  })(pi)
+  await pi.handlers.session_start({}, ctxOf())
+  await waitFor(() => checks === 1)
+  assert.equal(renderedChain(readFileSync(s.configPath, "utf8"), "opencode-go/subq-savant-1.4-free"), "[ opencode-go/alpha-free, anthropic/claude-haiku-5-5 ]")
+  const optedOut = setup(`${SMALL_SYNC_CONFIG}freeModelWatch:
+  onEveryStart: false
+`)
+  seedState(optedOut.stateDir, { checkedAt: NOW, models: { "subq-savant-1.4-free": FREE("no-training") } })
+  let skipped = 0
+  const offPi = { handlers: {}, on(name, handler) { this.handlers[name] = handler } }
+  makeExtension({ stateDir: optedOut.stateDir, configPath: optedOut.configPath, now: () => NOW, check: async () => { skipped++ } })(offPi)
+  await offPi.handlers.session_start({}, ctxOf())
+  await idle()
+  assert.equal(skipped, 0)
+})

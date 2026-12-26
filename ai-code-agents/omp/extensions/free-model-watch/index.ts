@@ -9,8 +9,9 @@
 // Nothing is shown for a failure, but a failed check is recorded in state.json and a crashed one in
 // extension-error.json, both visible with `cli.mjs status`. When the sub-small or default opencode-go model is no longer free it switches to a no-training free one (`autoSwitch`, opt out with
 // `freeModelWatch.autoSwitch: false` in the config) and says so; `use` stays the manual command.
+import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
-import { autoSwitch, clearError, defaultConfigPath, defaultStateDir, loadSeen, loadState, noticeFor, recordError, runCheck, saveSeen, shouldCheck } from "./watch.mjs"
+import { autoSwitch, clearError, defaultConfigPath, defaultStateDir, freeModelWatchSettings, loadSeen, loadState, noticeFor, recordError, runCheck, saveSeen, shouldCheck, syncCachedRoutes } from "./watch.mjs"
 
 export type WatchDeps = {
   stateDir?: string
@@ -50,9 +51,15 @@ export function makeExtension(deps: WatchDeps = {}) {
           }
         }
         const configPath = deps.configPath ?? defaultConfigPath()
+        let configText = ""
+        if (deps.configPath !== undefined || stateDir === defaultStateDir()) {
+          try { configText = readFileSync(configPath, "utf8") } catch {}
+        }
+        const settings = freeModelWatchSettings(configText)
         const switchIfGone = () => {
           try {
             const r = autoSwitch({ stateDir, configPath, now: (deps.now ?? Date.now)() })
+            syncCachedRoutes({ stateDir, configPath })
             if (r.to && typeof ctx?.ui?.notify === "function") {
               const presets = r.presets?.length ? ` (presets changed: ${r.presets.join(", ")})` : ""
               const notes = r.notes?.length ? ` Note: ${r.notes.join("; ")}.` : ""
@@ -65,13 +72,14 @@ export function makeExtension(deps: WatchDeps = {}) {
         switchIfGone()
         show()
         const now = deps.now ?? Date.now
-        if (shouldCheck(loadState(stateDir), now())) {
+        if (settings.onEveryStart || shouldCheck(loadState(stateDir), now())) {
           const check = deps.check ?? (() => runCheck({ stateDir, configPath, fetchImpl: deps.fetchImpl ?? globalThis.fetch, now: now() }))
           // Deferred so the handler returns first; everything inside is caught and recorded.
           setTimeout(() => {
             Promise.resolve()
               .then(check)
-              .then(() => {
+              .then((result) => {
+                if (result?.ok === false) return
                 clearError(stateDir)
                 switchIfGone()
                 show()

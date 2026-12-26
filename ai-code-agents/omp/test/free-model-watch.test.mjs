@@ -1195,3 +1195,174 @@ test("disabled or failed watch leaves config untouched, and legacy config keeps 
   await idle()
   assert.equal(subChecks, 0)
 })
+
+test("refresh rejects public status deprecated models but keeps beta, absent, and boolean statuses safe", async () => {
+  const s = watchSetup()
+  const models = [
+    toolModel("a-deprecated-free", "Deprecated Free", { status: "deprecated", deprecated: false }),
+    toolModel("aa-legacy-deprecated-free", "Legacy Deprecated Free", { deprecated: true }),
+    toolModel("b-beta-free", "Beta Free", { status: "beta" }),
+    toolModel("c-boolean-free", "Boolean Free", { status: false }),
+    toolModel("d-absent-free", "Absent Free"),
+  ]
+  const html = docs({
+    "Deprecated Free": "No data training.",
+    "Legacy Deprecated Free": "No data training.",
+    "Beta Free": "No data training.",
+    "Boolean Free": "No data training.",
+    "Absent Free": "No data training.",
+  })
+  const pi = fakePi()
+  makeTestExtension({
+    stateDir: s.stateDir, configPath: s.configPath, now: () => NOW,
+    check: async () => run(s, fakeFetch({ models, html })),
+  })(pi)
+  await pi.handlers.session_start({}, ctxOf())
+  assert.equal(await waitFor(() => /sub-small: opencode-go\/(?:a-deprecated-free|b-beta-free)/.test(readFileSync(s.configPath, "utf8"))), true)
+  const text = readFileSync(s.configPath, "utf8")
+  assert.doesNotMatch(text, /sub-small: opencode-go\/(?:a-deprecated-free|aa-legacy-deprecated-free)/)
+  assert.equal(state(s).models["aa-legacy-deprecated-free"].deprecated, true)
+})
+
+test("overlapping real checks share one lock, then both route stale efforts and preserve fallback after one rewrite", async () => {
+  const s = watchSetup()
+  const candidate = toolModel("muse-free", "Muse Free", { capabilities: { tools: { supported: true }, reasoning: { supported: true, effort: ["high"] } } })
+  const html = docs({ "Muse Free": "No data training." })
+  let release
+  const gated = new Promise((resolve) => { release = resolve })
+  let fetches = 0
+  const fetchImpl = async (url) => {
+    fetches++
+    await gated
+    return String(url).includes("/docs/") ? resp(html) : resp({ object: "list", data: [candidate] })
+  }
+  const a = fakePi()
+  const b = fakePi()
+  let enterSecondCheck
+  const secondCheckEntered = new Promise((resolve) => { enterSecondCheck = resolve })
+  makeTestExtension({ stateDir: s.stateDir, configPath: s.configPath, now: () => NOW, fetchImpl, check: () => run(s, fetchImpl, NOW) })(a)
+  makeTestExtension({
+    stateDir: s.stateDir, configPath: s.configPath, now: () => NOW, fetchImpl,
+    check: () => { enterSecondCheck(); return run(s, fetchImpl, NOW) },
+  })(b)
+  await a.handlers.session_start({}, ctxOf())
+  assert.equal(await waitFor(() => fetches === 2), true, "first check reached both fetches")
+  await b.handlers.session_start({}, ctxOf())
+  await secondCheckEntered
+  assert.equal(fetches, 2, "second session was blocked by check.lock before release")
+  assert.equal(existsSync(join(s.stateDir, "check.lock")), true)
+  const stale = spawnEvent({
+    declared: "@sub-small",
+    roles: { "sub-small": "opencode-go/subq-savant-1.4-free:high, opencode-go/paid-fallback:low, openai-codex/fallback" },
+  })
+  assert.equal(await a.handlers.before_subagent_spawn(stale), undefined)
+  assert.equal(await b.handlers.before_subagent_spawn(stale), undefined)
+  release()
+  const routed = spawnEvent({
+    declared: "@sub-small",
+    roles: { "sub-small": "opencode-go/subq-savant-1.4-free:high, opencode-go/paid-fallback:low, openai-codex/fallback" },
+  })
+  let routedA
+  let routedB
+  assert.equal(await waitFor(() => {
+    routedA = a.handlers.before_subagent_spawn(routed)
+    routedB = b.handlers.before_subagent_spawn(routed)
+    return Boolean(routedA && routedB)
+  }), true, "both sessions install routes after the shared check settles")
+  assert.deepEqual(routedA.model, ["opencode-go/muse-free:high", "opencode-go/paid-fallback:low", "openai-codex/fallback"])
+  assert.deepEqual(routedB.model, ["opencode-go/muse-free:high", "opencode-go/paid-fallback:low", "openai-codex/fallback"])
+  assert.equal(fetches, 2)
+  assert.equal(readdirSync(join(s.stateDir, "backups")).length, 1)
+  assert.match(readFileSync(s.configPath, "utf8"), /default: anthropic\/claude-opus-5-5:high/)
+})
+
+test("overlap routes only stale free preset sources when the top-level source is paid", async () => {
+  const config = `modelRoles:
+  default: anthropic/claude-opus-5-5:high
+  sub-small: opencode-go/paid-model
+modelPresets:
+  stale:
+    modelRoles:
+      sub-small: opencode-go/stale-free:high
+  ready:
+    modelRoles:
+      sub-small: opencode-go/muse-free
+freeModelWatch:
+  onEveryStart: true
+`
+  const s = watchSetup(config)
+  const candidate = toolModel("muse-free", "Muse Free", { capabilities: { tools: { supported: true }, reasoning: { supported: true, effort: ["high"] } } })
+  const html = docs({ "Muse Free": "No data training." })
+  let release
+  const gated = new Promise((resolve) => { release = resolve })
+  let fetches = 0
+  const fetchImpl = async (url) => {
+    fetches++
+    await gated
+    return String(url).includes("/docs/") ? resp(html) : resp({ object: "list", data: [candidate] })
+  }
+  const a = fakePi()
+  const b = fakePi()
+  let secondCheckEntered
+  const secondCheck = new Promise((resolve) => { secondCheckEntered = resolve })
+  makeTestExtension({ stateDir: s.stateDir, configPath: s.configPath, now: () => NOW, fetchImpl, check: () => run(s, fetchImpl, NOW) })(a)
+  makeTestExtension({ stateDir: s.stateDir, configPath: s.configPath, now: () => NOW + 1000, fetchImpl, check: () => { secondCheckEntered(); return run(s, fetchImpl, NOW + 1000) } })(b)
+  await a.handlers.session_start({}, ctxOf())
+  assert.equal(await waitFor(() => fetches === 2), true)
+  await b.handlers.session_start({}, ctxOf())
+  await secondCheck
+  assert.equal(fetches, 2)
+  release()
+  let out
+  assert.equal(await waitFor(() => {
+    out = b.handlers.before_subagent_spawn(spawnEvent({
+      declared: "@sub-small",
+      roles: { "sub-small": "opencode-go/stale-free:high, opencode-go/paid-fallback:low" },
+    }))
+    return Boolean(out)
+  }), true)
+  assert.deepEqual(out.model, ["opencode-go/muse-free:high", "opencode-go/paid-fallback:low"])
+  assert.match(readFileSync(s.configPath, "utf8"), /sub-small: opencode-go\/paid-model/)
+  assert.equal(fetches, 2)
+})
+
+test("a failed refresh never routes or switches from a stale saved eligible candidate", async () => {
+  const s = watchSetup()
+  seedState(s.stateDir, {
+    checkedAt: NOW - 7 * HOUR,
+    models: { "stale-free": { ...FREE("no-training", ["high"]), tools: true, deprecated: false } },
+  })
+  const before = readFileSync(s.configPath, "utf8")
+  let release
+  const gated = new Promise((resolve) => { release = resolve })
+  let fetches = 0
+  const fetchImpl = async () => {
+    fetches++
+    await gated
+    throw new Error("offline")
+  }
+  const a = fakePi()
+  const b = fakePi()
+  let enterSecondCheck
+  const secondCheckEntered = new Promise((resolve) => { enterSecondCheck = resolve })
+  makeTestExtension({ stateDir: s.stateDir, configPath: s.configPath, now: () => NOW, fetchImpl, check: () => run(s, fetchImpl, NOW) })(a)
+  makeTestExtension({
+    stateDir: s.stateDir, configPath: s.configPath, now: () => NOW, fetchImpl,
+    check: () => { enterSecondCheck(); return run(s, fetchImpl, NOW) },
+  })(b)
+  await a.handlers.session_start({}, ctxOf())
+  assert.equal(await waitFor(() => fetches === 2), true)
+  await b.handlers.session_start({}, ctxOf())
+  await secondCheckEntered
+  assert.equal(fetches, 2)
+  release()
+  assert.equal(await waitFor(() => state(s).lastFailure?.message === "offline"), true, "failed check settled")
+  assert.equal(await waitFor(() => !existsSync(join(s.stateDir, "check.lock"))), true, "lock released")
+  assert.equal(readFileSync(s.configPath, "utf8"), before)
+  const stale = spawnEvent({
+    declared: "@sub-small",
+    roles: { "sub-small": "opencode-go/subq-savant-1.4-free:high, openai-codex/fallback" },
+  })
+  assert.equal(await a.handlers.before_subagent_spawn(stale), undefined)
+  assert.equal(await b.handlers.before_subagent_spawn(stale), undefined)
+})

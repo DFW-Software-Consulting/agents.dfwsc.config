@@ -11,7 +11,7 @@
 // `freeModelWatch.autoSwitch: false` in the config) and says so; `use` stays the manual command.
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
-import { autoSwitch, clearError, defaultConfigPath, defaultStateDir, freeModelWatchSettings, loadSeen, loadState, noticeFor, recordError, refreshSubSmall, runCheck, saveSeen, shouldCheck } from "./watch.mjs"
+import { autoSwitch, clearError, defaultConfigPath, defaultStateDir, eligibleSubSmall, freeModelWatchSettings, loadSeen, loadState, noticeFor, recordError, refreshSubSmall, roleHoldings, runCheck, saveSeen, shouldCheck, waitForFreshCheck, waitForLockRelease, wasFree } from "./watch.mjs"
 
 export type WatchDeps = {
   stateDir?: string
@@ -67,17 +67,30 @@ export function makeExtension(deps: WatchDeps = {}) {
         let configText = ""
         try { configText = readFileSync(configPath, "utf8") } catch {}
         const mode = freeModelWatchSettings(configText)
-        const refresh = () => {
+        const startupHoldings = roleHoldings(configText).filter((h) => h.role === "sub-small")
+        const refresh = async () => {
           if (!mode.onEveryStart) return
           try {
             const r = mode.autoSwitch
               ? refreshSubSmall({ stateDir, configPath, now: (deps.now ?? Date.now)(), allowTrains: mode.allowTrains })
               : { reason: "autoSwitch is off" }
+            if (!mode.autoSwitch) return
+            if (r.reason === "another session is switching") await waitForLockRelease(stateDir)
+            const current = roleHoldings(readFileSync(configPath, "utf8")).filter((h) => h.role === "sub-small")
+            const state = loadState(stateDir)
+            const byKey = new Map(current.map((h) => [`${h.preset ?? ""}:${h.role}`, h]))
+            const changed = startupHoldings
+              .filter((source) => state && wasFree(state, source.id))
+              .map((source) => ({ source, target: byKey.get(`${source.preset ?? ""}:${source.role}`) }))
+              .filter(({ source, target }) => target && target.id !== source.id && eligibleSubSmall(state, target.id, mode.allowTrains))
             if (r.to && r.changed?.length) {
               routes = Object.fromEntries(r.changed.map((change) => [
                 change.from.split(":")[0],
                 { id: change.to.split(":")[0].replace(/^opencode-go\//, ""), efforts: r.efforts ?? [] },
               ]))
+            } else {
+              for (const { source, target } of changed)
+                routes[`opencode-go/${source.id}`] = { id: target.id, efforts: state.models[target.id].efforts ?? [] }
             }
             if (r.to && r.changed?.length && typeof ctx?.ui?.notify === "function")
               ctx.ui.notify(`Free OpenCode Go models: sub-small switched ${r.from} -> ${r.to} (config backed up to ${r.backup}).`, "info")
@@ -105,10 +118,14 @@ export function makeExtension(deps: WatchDeps = {}) {
           setTimeout(() => {
             Promise.resolve()
               .then(check)
-              .then((result) => {
-                if (result?.ok === false || result?.skipped) return
+              .then(async (result) => {
+                if (result?.ok === false) return
+                if (result?.skipped === "locked") {
+                  const fresh = await waitForFreshCheck(stateDir, result.lockNonce)
+                  if (!fresh) return
+                } else if (result?.skipped) return
                 clearError(stateDir)
-                refresh()
+                await refresh()
                 switchIfGone()
                 show()
               })

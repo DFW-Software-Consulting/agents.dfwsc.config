@@ -861,12 +861,20 @@ unclear or contradictory; never treated as no-training).
   `extension-error.json`); `cli.mjs status` shows both. The line is a UI notification: it appears in an interactive session (checked in tmux) and is not shown in `omp -p` print mode, where the check still runs and the news stays unseen for the next
   interactive session. It goes live when this branch is merged (the
   `extensions` folder is linked into `~/.omp/agent`); there is no timer to install.
-  Set `freeModelWatch.onEveryStart: true` to refresh the saved catalog on every main-session start, even when it is recent;
-  the refresh remains asynchronous. Only free chat models marked tool-capable and non-deprecated are eligible, with
-  `no-training` preferred. `allowTrains: true` explicitly includes training models; unknown terms, paid, non-chat,
-  deprecated and non-tool models remain excluded. Each eligible model is retained in the deterministic fallback walk
-  before Claude Haiku, and a failed or empty refresh leaves the last good configuration unchanged. Legacy cached
-  entries without capability metadata are also left untouched until a successful catalog refresh supplies it.
+  Set `freeModelWatch.onEveryStart: true` to refresh the saved catalog on every main-session start, even when it is recent:
+  ```yaml
+  freeModelWatch:
+    onEveryStart: true
+    # Optional; defaults to false. Change to true to allow contributor/training models.
+    allowTrains: false
+  ```
+  The refresh remains asynchronous and never blocks the first prompt. Only free chat models marked tool-capable and non-deprecated
+  with known terms are eligible, with `no-training` preferred; unknown terms, paid, non-chat, deprecated and non-tool models remain
+  excluded unless `allowTrains: true` explicitly admits contributor models. Each eligible model is retained in the deterministic
+  fallback walk before Claude Haiku. `onEveryStart` manages only free `sub-small` sources (including presets), never `default`;
+  paid or never-known-free choices remain preserved. A same-session `before_subagent_spawn` event remaps the old OpenCode Go
+  first pattern while preserving later free-pool and Haiku fallback patterns. Failed, empty, or legacy-metadata refreshes leave
+  the last good configuration unchanged.
 - **Sources, no credential.** `https://opencode.ai/zen/go/v1/models` (prices, type, `go.training`) and
   `https://opencode.ai/docs/go/` (privacy notes), fetched with a generic User-Agent. The page text is parsed as data.
 - **State** in `~/.local/state/omp-free-models/` (`state.json`, `seen.json`, `backups/`), written atomically. A failed

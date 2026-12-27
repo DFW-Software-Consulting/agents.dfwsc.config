@@ -82,6 +82,44 @@ test("incomplete, tool-less, and deprecated watcher metadata is rejected", async
   assert.deepEqual([...approved], ["opencode-go/beam-contributor"])
 })
 
+test("approved free candidates work with a thinking suffix while unapproved :high stays guarded", async () => {
+  const { approvedFreeModels } = await import(join(root, "extensions/claude-hook-bridge/task-routing.ts"))
+  const config = "opencode-go/beam-contributor\nfreeModelWatch:\n  allowTrains: true\n"
+  const approved = approvedFreeModels(config, { models: {
+    "beam-contributor": { terms: "trains", tools: true, deprecated: false },
+  } })
+  assert.equal(taskRoutingProblem({
+    agents: [{ name: "a", model: ["opencode-go/beam-contributor:high"] }],
+    modelRoles: {},
+    approvedFreeModels: approved,
+  }, "a", undefined, "lookup"), undefined)
+  assert.notEqual(taskRoutingProblem({
+    agents: [{ name: "a", model: ["opencode-go/iceman-contributor-free:high"] }],
+    modelRoles: {},
+    approvedFreeModels: approved,
+  }, "a", undefined, "lookup"), undefined)
+})
+
+test("cached approval does not read config or state on a cache hit", async () => {
+  const { cachedApprovedFreeModels } = await import(join(root, "extensions/claude-hook-bridge/task-routing.ts"))
+  const config = "opencode-go/beam-contributor\nfreeModelWatch:\n  allowTrains: true\n"
+  const state = { models: { "beam-contributor": { terms: "trains", tools: true, deprecated: false } } }
+  let configReads = 0
+  let stateReads = 0
+  const cache = {}
+  const read = () => cachedApprovedFreeModels(
+    cache,
+    "config-signature",
+    "state-signature",
+    () => { configReads++; return config },
+    () => { stateReads++; return state },
+  )
+  assert.ok(read().has("opencode-go/beam-contributor"))
+  assert.ok(read().has("opencode-go/beam-contributor"))
+  assert.equal(configReads, 1)
+  assert.equal(stateReads, 1)
+})
+
 test("cached approval notices atomic grant and revocation of state and opt-in", async () => {
   const { cachedApprovedFreeModels } = await import(join(root, "extensions/claude-hook-bridge/task-routing.ts"))
   const dir = mkdtempSync(join(tmpdir(), "task-routing-cache-"))
@@ -97,7 +135,13 @@ test("cached approval notices atomic grant and revocation of state and opt-in", 
     writeFileSync(configPath, config)
     writeFileSync(statePath, state)
     const cache = {}
-    const read = () => cachedApprovedFreeModels(cache, signature(configPath), signature(statePath), readFileSync(configPath, "utf8"), JSON.parse(readFileSync(statePath, "utf8")))
+    const read = () => cachedApprovedFreeModels(
+      cache,
+      signature(configPath),
+      signature(statePath),
+      () => readFileSync(configPath, "utf8"),
+      () => JSON.parse(readFileSync(statePath, "utf8")),
+    )
     assert.ok(read().has("opencode-go/beam-contributor"))
     writeFileSync(join(dir, "state.next"), JSON.stringify({ models: {} }))
     rmSync(statePath)

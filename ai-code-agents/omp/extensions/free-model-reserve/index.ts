@@ -10,7 +10,7 @@
 import { readFileSync, statSync } from "node:fs"
 import { defaultConfigPath, defaultStateDir, loadState } from "../free-model-watch/watch.mjs"
 import { cachedApprovedFreeModels, type ApprovedFreeCache } from "../claude-hook-bridge/task-routing.ts"
-import { exemptResult } from "./decide.ts"
+import { exemptResult, GO_PROVIDER } from "./decide.ts"
 
 type Pi = { on: (event: string, handler: (event: any, ctx: any) => unknown) => void }
 const MARK = Symbol.for("omp.freeModelReserve.wrapped")
@@ -25,7 +25,8 @@ export function makeExtension(deps: { env?: Record<string, string | undefined> }
         const original = health.model.bind(health)
         const limits = ctx.modelRegistry.authStorage.limits
         const approvalCache: ApprovedFreeCache = {}
-        const approval = () => {
+        const approval = (provider: string) => {
+          if (provider !== GO_PROVIDER) return new Set<string>()
           const configPath = defaultConfigPath()
           const statePath = `${defaultStateDir()}/state.json`
           const signature = (path: string) => {
@@ -37,14 +38,20 @@ export function makeExtension(deps: { env?: Record<string, string | undefined> }
             }
           }
           try {
-            return cachedApprovedFreeModels(approvalCache, signature(configPath), signature(statePath), readFileSync(configPath, "utf8"), loadState(defaultStateDir()))
+            return cachedApprovedFreeModels(
+              approvalCache,
+              signature(configPath),
+              signature(statePath),
+              () => readFileSync(configPath, "utf8"),
+              () => loadState(defaultStateDir()),
+            )
           } catch {
             return new Set<string>()
           }
         }
         health.model = async (provider: string, options: any) => {
           const result = await original(provider, options)
-          const approved = approval()
+          const approved = approval(provider)
           if (result?.state !== "depleted") return exemptResult(provider, options?.modelId, result, undefined, approved)
           let blocks: unknown
           try {

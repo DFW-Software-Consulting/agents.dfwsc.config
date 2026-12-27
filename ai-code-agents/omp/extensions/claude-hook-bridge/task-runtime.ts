@@ -38,8 +38,8 @@ export async function readTaskRouting(cwd: string, modelMentionEntries?: () => r
       cache,
       fileSignature(configPath),
       fileSignature(statePath),
-      readFileSync(configPath, "utf8"),
-      loadState(defaultStateDir()),
+      () => readFileSync(configPath, "utf8"),
+      () => loadState(defaultStateDir()),
     )
   } catch {
     // Missing or malformed local watcher state leaves the conservative seed classification in place.

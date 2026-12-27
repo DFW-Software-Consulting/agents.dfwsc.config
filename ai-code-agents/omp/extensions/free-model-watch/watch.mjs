@@ -345,7 +345,8 @@ function syncFreeRoutesLocked(configPath, prev, next) {
   // from an incomplete cache; only a successful catalog refresh can establish these fields.
   if (Object.values(next.models ?? {}).some((model) => typeof model?.tools !== "boolean" || typeof model?.deprecated !== "boolean")) return false
   // Only the active top-level modelRoles.sub-small controls the managed route. Preset roles are inactive here.
-  if (!currentSubSmall(before)) return false
+  const activeSmall = currentSubSmall(before)
+  if (!activeSmall) return false
   const eligible = Object.entries(next.models ?? {})
     .filter(([id, model]) => validId(id) && model?.tools === true && model?.deprecated !== true &&
       (model?.terms === "no-training" || (allowTrains && model?.terms === "trains")))
@@ -411,9 +412,12 @@ function syncFreeRoutesLocked(configPath, prev, next) {
     }
   }
 
+  // Manage overrides only for the active top-level sub-small: keep @sub-small first while it is eligible, or drop it
+  // when a formerly free model is gone. A paid or never-free Go choice is deliberate, so its overrides stay byte-identical.
+  const manageOverrides = eligible.includes(activeSmall) || wasFree(prev, activeSmall)
   const overrideStart = lines.findIndex((line) => /^\s*agentModelOverrides:\s*$/.test(line))
-  if (overrideStart >= 0) {
-    const primary = holdings.find((id) => eligible.includes(id))
+  if (overrideStart >= 0 && manageOverrides) {
+    const primary = eligible.includes(activeSmall) ? activeSmall : undefined
     const orderedCandidates = [...new Set([
       ...(primary ? [primary] : []),
       ...eligible,

@@ -1116,6 +1116,27 @@ test("refresh rebuilds the small retry walk when an alternative disappears, with
   assert.match(out, /sub-small: opencode-go\/subq-savant-1\.4-free/)
 })
 
+test("refresh leaves managed overrides byte-identical for a deliberately paid opencode-go sub-small", async () => {
+  const paid = SMALL_SYNC_CONFIG.replace(
+    "sub-small: opencode-go/subq-savant-1.4-free",
+    "sub-small: opencode-go/deepseek-v4.1-flash",
+  )
+  const s = setup(paid)
+  const models = [
+    model("alpha-free", "Alpha Free", 0, goTraining(false)),
+    model("zeta-free", "Zeta Free", 0, goTraining(false)),
+  ]
+  await run(s, syncModels(models))
+  const out = readFileSync(s.configPath, "utf8")
+  assert.equal(renderedOverride(out, "scout"), '"@sub-small, @claude-small"')
+  assert.equal(renderedOverride(out, "sonic"), '"@sub-small, @claude-small"')
+  for (const name of ["Explore", "check", "codebase-locator"]) assert.equal(renderedOverride(out, name), undefined, `${name} override stays absent`)
+  assert.equal(renderedChain(out, "opencode-go/alpha-free"), "[ opencode-go/zeta-free, anthropic/claude-haiku-5-5 ]")
+  assert.equal(renderedChain(out, "opencode-go/zeta-free"), "[ anthropic/claude-haiku-5-5 ]")
+  await run(s, syncModels(models), NOW + HOUR)
+  assert.equal(readFileSync(s.configPath, "utf8"), out, "paid choice stays untouched on a later refresh too")
+})
+
 test("refresh with zero eligible models leaves a safe Haiku fallback, and a later recovery restores the free walk", async () => {
   const s = setup(SMALL_SYNC_CONFIG)
   const ineligible = [

@@ -72,12 +72,19 @@ export type ApprovedFreeCache = {
   models?: ReadonlySet<string>
 }
 
-export function cachedApprovedFreeModels(cache: ApprovedFreeCache, configSignature: string, stateSignature: string, configText: string, state: unknown): ReadonlySet<string> {
+export function cachedApprovedFreeModels(
+  cache: ApprovedFreeCache,
+  configSignature: string,
+  stateSignature: string,
+  configText: () => string,
+  state: () => unknown,
+): ReadonlySet<string> {
   if (cache.models && cache.configSignature === configSignature && cache.stateSignature === stateSignature) return cache.models
+  const models = approvedFreeModels(configText(), state())
   cache.configSignature = configSignature
   cache.stateSignature = stateSignature
-  cache.models = approvedFreeModels(configText, state)
-  return cache.models
+  cache.models = models
+  return models
 }
 const reasonLabel = /^\s*(?:(?:[-*+]|\d+[.)])\s+)?(?:\*\*|__)?model\s+reason(?:\*\*|__)?\s*:\s*(.*)$/i
 const placeholder = /^(?:todo|tbd|na|n\/a|none|placeholder|fixme)$/
@@ -109,7 +116,9 @@ function hasModelReason(text: string, models: Set<string>, agent: string): boole
   return false
 }
 function isSmallModel(model: string, approvedFree: ReadonlySet<string> | undefined): boolean {
-  return smallModel.test(model) || Boolean(freeModelId.test(model) && approvedFree?.has(model.toLowerCase()))
+  if (smallModel.test(model)) return true
+  const match = freeModelId.exec(model)
+  return Boolean(match && approvedFree?.has(`opencode-go/${match[1].toLowerCase()}`))
 }
 
 

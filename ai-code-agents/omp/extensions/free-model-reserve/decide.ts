@@ -8,7 +8,7 @@ export const GO_PROVIDER = "opencode-go"
 // Only a free opencode-go model. A contributor model is not exempt.
 export function isExemptModel(provider: unknown, modelId: unknown, approvedFreeModels?: ReadonlySet<string>): boolean {
   if (provider !== GO_PROVIDER || typeof modelId !== "string") return false
-  const id = modelId.toLowerCase()
+  const id = modelId.split(":", 1)[0].toLowerCase()
   return id === "subq-savant-1.4-free" || Boolean(approvedFreeModels?.has(`${GO_PROVIDER}/${id}`))
 }
 

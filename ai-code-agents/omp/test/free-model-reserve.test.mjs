@@ -3,6 +3,8 @@
 // provider keep the reserve. Fakes only: no network, no model calls.
 
 import assert from "node:assert/strict"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
@@ -14,6 +16,38 @@ const { makeExtension } = await import(join(ompRoot, "extensions/free-model-rese
 const FREE = "subq-savant-1.4-free"
 const acct = (state) => ({ credentialId: "c", credentialType: "api_key", state, remainingFraction: 0.08 })
 const result = (state) => ({ state, accounts: [acct(state)] })
+
+async function withLocalFreeModelConfig(allowTrains, run) {
+  const root = mkdtempSync(join(tmpdir(), "free-model-reserve-"))
+  const stateDir = join(root, "state")
+  const configPath = join(root, "config.yml")
+  mkdirSync(stateDir)
+  writeFileSync(configPath, `modelRoles:
+  sub-small: opencode-go/subq-savant-1.4-free
+  free-candidate: opencode-go/iceman-contributor-free
+freeModelWatch:
+  allowTrains: ${allowTrains ? "true" : "false"}
+`)
+  writeFileSync(join(stateDir, "state.json"), JSON.stringify({
+    checkedAt: Date.now(),
+    models: {
+      "iceman-contributor-free": { terms: "trains", tools: true, deprecated: false },
+    },
+  }))
+  const previousConfig = process.env.OMP_FREE_MODELS_CONFIG
+  const previousState = process.env.OMP_FREE_MODELS_STATE_DIR
+  process.env.OMP_FREE_MODELS_CONFIG = configPath
+  process.env.OMP_FREE_MODELS_STATE_DIR = stateDir
+  try {
+    return await run()
+  } finally {
+    if (previousConfig === undefined) delete process.env.OMP_FREE_MODELS_CONFIG
+    else process.env.OMP_FREE_MODELS_CONFIG = previousConfig
+    if (previousState === undefined) delete process.env.OMP_FREE_MODELS_STATE_DIR
+    else process.env.OMP_FREE_MODELS_STATE_DIR = previousState
+    rmSync(root, { recursive: true, force: true })
+  }
+}
 
 test("isExemptModel: only opencode-go ids ending in -free, never contributor", () => {
   assert.equal(isExemptModel("opencode-go", FREE), true)
@@ -110,30 +144,44 @@ function harness({ calls = [], states = {}, blocks = clear } = {}) {
 }
 
 test("wiring: after session_start the preflight sees free as healthy and paid as reserve; the original is still called", async () => {
-  const h = harness()
-  makeExtension({})(h.pi)
-  await h.handlers.session_start({}, h.ctx())
-  assert.equal((await h.health.model("opencode-go", { modelId: FREE, reserveFraction: 0.1 })).state, "healthy")
-  assert.equal((await h.health.model("opencode-go", { modelId: "deepseek-v4.1-flash" })).state, "reserve")
-  assert.equal((await h.health.model("opencode-go", { modelId: "iceman-contributor-free" })).state, "reserve")
-  assert.equal((await h.health.model("openai-codex", { modelId: "gpt-6.3-astra" })).state, "reserve")
-  assert.equal(h.calls.length, 4)
+  await withLocalFreeModelConfig(false, async () => {
+    const h = harness()
+    makeExtension({})(h.pi)
+    await h.handlers.session_start({}, h.ctx())
+    assert.equal((await h.health.model("opencode-go", { modelId: FREE, reserveFraction: 0.1 })).state, "healthy")
+    assert.equal((await h.health.model("opencode-go", { modelId: "deepseek-v4.1-flash" })).state, "reserve")
+    assert.equal((await h.health.model("opencode-go", { modelId: "iceman-contributor-free" })).state, "reserve")
+    assert.equal((await h.health.model("openai-codex", { modelId: "gpt-6.3-astra" })).state, "reserve")
+    assert.equal(h.calls.length, 4)
+  })
+})
+
+test("wiring: explicit local allowTrains enables the cached free candidate", async () => {
+  await withLocalFreeModelConfig(true, async () => {
+    const h = harness()
+    makeExtension({})(h.pi)
+    await h.handlers.session_start({}, h.ctx())
+    assert.equal((await h.health.model("opencode-go", { modelId: "iceman-contributor-free" })).state, "healthy")
+    assert.equal((await h.health.model("opencode-go", { modelId: "beam-contributor" })).state, "reserve")
+  })
 })
 
 test("wiring: a spent plan keeps the free model; a refused free request (credential blocked) falls back every time, with no loop", async () => {
-  const spent = harness({ states: { [`opencode-go/${FREE}`]: "depleted", "opencode-go/deepseek-v4.1-flash": "depleted" } })
-  makeExtension({})(spent.pi)
-  await spent.handlers.session_start({}, spent.ctx())
-  assert.equal((await spent.health.model("opencode-go", { modelId: FREE, sessionId: "s" })).state, "healthy")
-  assert.equal((await spent.health.model("opencode-go", { modelId: "deepseek-v4.1-flash", sessionId: "s" })).state, "depleted")
-  const refused = harness({ states: { [`opencode-go/${FREE}`]: "depleted" }, blocks: blocked })
-  makeExtension({})(refused.pi)
-  await refused.handlers.session_start({}, refused.ctx())
-  for (let i = 0; i < 3; i++) assert.equal((await refused.health.model("opencode-go", { modelId: FREE })).state, "depleted")
-  const broken = harness({ states: { [`opencode-go/${FREE}`]: "depleted" }, blocks: "throw" })
-  makeExtension({})(broken.pi)
-  await broken.handlers.session_start({}, broken.ctx())
-  assert.equal((await broken.health.model("opencode-go", { modelId: FREE })).state, "depleted")
+  await withLocalFreeModelConfig(false, async () => {
+    const spent = harness({ states: { [`opencode-go/${FREE}`]: "depleted", "opencode-go/deepseek-v4.1-flash": "depleted" } })
+    makeExtension({})(spent.pi)
+    await spent.handlers.session_start({}, spent.ctx())
+    assert.equal((await spent.health.model("opencode-go", { modelId: FREE, sessionId: "s" })).state, "healthy")
+    assert.equal((await spent.health.model("opencode-go", { modelId: "deepseek-v4.1-flash", sessionId: "s" })).state, "depleted")
+    const refused = harness({ states: { [`opencode-go/${FREE}`]: "depleted" }, blocks: blocked })
+    makeExtension({})(refused.pi)
+    await refused.handlers.session_start({}, refused.ctx())
+    for (let i = 0; i < 3; i++) assert.equal((await refused.health.model("opencode-go", { modelId: FREE })).state, "depleted")
+    const broken = harness({ states: { [`opencode-go/${FREE}`]: "depleted" }, blocks: "throw" })
+    makeExtension({})(broken.pi)
+    await broken.handlers.session_start({}, broken.ctx())
+    assert.equal((await broken.health.model("opencode-go", { modelId: FREE })).state, "depleted")
+  })
 })
 
 test("wiring: wrapped once even when session_start runs for the parent and each subagent", async () => {

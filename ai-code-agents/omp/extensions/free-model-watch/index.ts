@@ -73,9 +73,8 @@ export function makeExtension(deps: WatchDeps = {}) {
         const refresh = async () => {
           if (!mode.onEveryStart) return
           try {
-            const r = mode.autoSwitch
-              ? refreshSubSmall({ stateDir, configPath, now: (deps.now ?? Date.now)(), allowTrains: mode.allowTrains })
-              : { reason: "autoSwitch is off" }
+            if (!mode.autoSwitch) return
+            const r = refreshSubSmall({ stateDir, configPath, now: (deps.now ?? Date.now)(), allowTrains: mode.allowTrains })
             if (r.reason === "another session is switching") await waitForLockRelease(stateDir)
             const current = roleHoldings(readFileSync(configPath, "utf8")).filter((h) => h.role === "sub-small")
             const state = loadState(stateDir)

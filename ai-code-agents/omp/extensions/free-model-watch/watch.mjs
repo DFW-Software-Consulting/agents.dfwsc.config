@@ -74,10 +74,13 @@ export function loadState(stateDir) {
   for (const [id, n] of Object.entries(raw.missing && typeof raw.missing === "object" ? raw.missing : {})) if (validId(id) && Number.isInteger(n) && n > 0) missing[id] = Math.min(n, 1000)
   const countedAt = num(raw.countedAt)
   const current = raw.current && validId(raw.current.id) && STATUSES.has(raw.current.status) ? { id: raw.current.id, status: raw.current.status } : null
+  const explicitSelections = {}
+  for (const [id, selection] of Object.entries(raw.explicitSelections && typeof raw.explicitSelections === "object" ? raw.explicitSelections : {}))
+    if (validId(id) && TERMS.has(selection?.terms)) explicitSelections[id] = { terms: selection.terms }
   return {
     version: 1, checkedAt: num(raw.checkedAt), checkNonce: typeof raw.checkNonce === "string" ? raw.checkNonce : null, lastAttemptAt: num(raw.lastAttemptAt), nextTryAfter: num(raw.nextTryAfter),
     lastFailure: raw.lastFailure ? { at: num(raw.lastFailure.at), message: clean(raw.lastFailure.message) } : null,
-    models, news, newsSeq: Number.isFinite(raw.newsSeq) ? raw.newsSeq : 0, current, everFree, missing, countedAt,
+    models, news, newsSeq: Number.isFinite(raw.newsSeq) ? raw.newsSeq : 0, current, everFree, missing, countedAt, explicitSelections,
   }
 }
 // Startup problems of the extension (a handler that threw, a check that crashed) are kept here, so `status` can show
@@ -219,6 +222,20 @@ const readConfigRoleIds = (configPath) => {
 }
 // Evidence a model was once free: its id ends in -free, or the saved state recorded it as free earlier.
 export const wasFree = (state, id) => /-free$/.test(id) || (state?.everFree ?? []).includes(id) || Boolean(state?.models?.[id])
+
+function rememberExplicitSelection(stateDir, id, terms, lockHeld = false) {
+  const lock = lockHeld ? null : acquireLock(stateDir, Date.now(), LOCK_STALE_MS, "check.lock")
+  if (!lockHeld && !lock) throw new Error("a free-model check is in progress; try again")
+  try {
+    const path = join(stateDir, "state.json")
+    const raw = readJson(path)
+    if (!raw || typeof raw !== "object") throw new Error("saved state disappeared; try again")
+    const explicitSelections = raw.explicitSelections && typeof raw.explicitSelections === "object" ? raw.explicitSelections : {}
+    writeAtomic(path, JSON.stringify({ ...raw, explicitSelections: { ...explicitSelections, [id]: { terms } } }, null, 2) + "\n")
+  } finally {
+    if (lock) releaseLock(lock)
+  }
+}
 
 // ---- lock -------------------------------------------------------------------------------------------------------
 const alive = (pid) => {
@@ -441,10 +458,14 @@ function syncFreeRoutesLocked(configPath, prev, next) {
 
   // Manage overrides only for the active top-level sub-small: keep @sub-small first while it is eligible, or drop it
   // when a formerly free model is gone. A paid or never-free Go choice is deliberate, so its overrides stay byte-identical.
-  const manageOverrides = eligible.includes(activeSmall) || wasFree(prev, activeSmall)
+  // Keep a deliberately selected model that is still present, tool-capable and non-deprecated even when its terms
+  // require the CLI opt-in. This is explicit CLI evidence bound to the acknowledged terms, not blanket eligibility.
+  const activeEntry = next.models?.[activeSmall]
+  const preservedActive = retainsExplicitCurrent(prev, activeSmall, activeEntry)
+  const manageOverrides = eligible.includes(activeSmall) || preservedActive || wasFree(prev, activeSmall)
   const overrideStart = lines.findIndex((line) => /^\s*agentModelOverrides:\s*$/.test(line))
   if (overrideStart >= 0 && manageOverrides) {
-    const primary = eligible.includes(activeSmall) ? activeSmall : undefined
+    const primary = eligible.includes(activeSmall) || preservedActive ? activeSmall : undefined
     const orderedCandidates = [...new Set([
       ...(primary ? [primary] : []),
       ...eligible,
@@ -542,9 +563,14 @@ function buildState(prev, all, terms, roleIds, now, checkNonce = null) {
     if (counts) missing[id] = Math.min(before + 1, 1000)
     else if (before > 0) missing[id] = before
   }
+  const explicitSelections = {}
+  for (const [id, selection] of Object.entries(prev?.explicitSelections ?? {})) {
+    if (free[id] && free[id].terms === selection.terms && free[id].tools === true && free[id].deprecated === false)
+      explicitSelections[id] = { terms: selection.terms }
+  }
   return {
     version: 1, checkedAt: now, checkNonce, lastAttemptAt: now, nextTryAfter: null, lastFailure: null,
-    models: free, news: [...(prev?.news ?? []), ...fresh].slice(-NEWS_KEEP), newsSeq: seq, current, everFree, missing, countedAt: counts ? now : prev.countedAt,
+    models: free, news: [...(prev?.news ?? []), ...fresh].slice(-NEWS_KEEP), newsSeq: seq, current, everFree, missing, countedAt: counts ? now : prev.countedAt, explicitSelections,
   }
 }
 
@@ -623,38 +649,51 @@ export function rewriteConfig(text, newId, efforts = [], opts = {}) {
   return { text: lines.join("\n"), changed, chain, notes }
 }
 
-export function useModel({ stateDir, configPath, model, now = Date.now(), allowTrains = false, allowUnknown = false, beforeWrite, roles, fromIds }) {
+export function useModel({ stateDir, configPath, model, now = Date.now(), allowTrains = false, allowUnknown = false, beforeWrite, roles, fromIds, explicit = true }) {
   const id = String(model ?? "").replace(/^opencode-go\//, "")
   if (!id) throw new Error("usage: use <model> [--allow-trains] [--allow-unknown]")
-  if (!validId(id)) throw new Error("invalid model id: letters, digits, '.', '_' and '-' only")
-  const state = loadState(stateDir)
-  if (!state || state.checkedAt == null) throw new Error("no saved check yet; run the check first")
-  const entry = state.models?.[id]
-  if (!entry) throw new Error(`${id} is not a known free model in the saved list; run the check, or pick one it lists`)
-  if (entry.terms === "trains" && !allowTrains) throw new Error(`Refusing ${id}: it trains on your prompts. Pass --allow-trains to use it anyway.`)
-  if (entry.terms === "unknown" && !allowUnknown) throw new Error(`Refusing ${id}: its data terms are unknown. Pass --allow-unknown to use it anyway.`)
+  if (!validId(id)) throw new Error("invalid model id: letters, digits, '.' '_' and '-' only")
+  const selectionLock = explicit ? acquireLock(stateDir, Date.now(), LOCK_STALE_MS, "check.lock") : null
+  if (explicit && !selectionLock) throw new Error("a free-model check is in progress; try again")
+  try {
+    const state = loadState(stateDir)
+    if (!state || state.checkedAt == null) throw new Error("no saved check yet; run the check first")
+    const entry = state.models?.[id]
+    if (!entry) throw new Error(`${id} is not a known free model in the saved list; run the check, or pick one it lists`)
+    if (entry.terms === "trains" && !allowTrains) throw new Error(`Refusing ${id}: it trains on your prompts. Pass --allow-trains to use it anyway.`)
+    if (entry.terms === "unknown" && !allowUnknown) throw new Error(`Refusing ${id}: its data terms are unknown. Pass --allow-unknown to use it anyway.`)
 
-  const target = realpathSync(configPath)
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const before = readFileSync(target, "utf8")
-    const out = rewriteConfig(before, id, entry.efforts ?? [], { roles, fromIds })
-    if (out.changed.length === 0) {
-      if (out.text === before && !before.split("\n").some((l) => new RegExp(`^\\s+(?:${(roles ?? ["sub-small"]).map(esc).join("|")}):\\s*opencode-go/`).test(l))) throw new Error(`no ${(roles ?? ["sub-small"]).join(" or ")} role in the config points at an opencode-go model; nothing to switch`)
-      return { changed: [], backup: null, chain: false, notes: ["already using it"] }
+    const target = realpathSync(configPath)
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const before = readFileSync(target, "utf8")
+      const out = rewriteConfig(before, id, entry.efforts ?? [], { roles, fromIds })
+      if (out.changed.length === 0) {
+        if (out.text === before && !before.split("\n").some((l) => new RegExp(`^\\s+(?:${(roles ?? ["sub-small"]).map(esc).join("|")}):\\s*opencode-go/`).test(l))) throw new Error(`no ${(roles ?? ["sub-small"]).join(" or ")} role in the config points at an opencode-go model; nothing to switch`)
+        if (explicit) rememberExplicitSelection(stateDir, id, entry.terms, true)
+        return { changed: [], backup: null, chain: false, notes: ["already using it"] }
+      }
+      const backup = join(stateDir, "backups", `config-${new Date(now).toISOString().replace(/[:.]/g, "-")}.yml`)
+      mkdirSync(dirname(backup), { recursive: true })
+      copyFileSync(target, backup)
+      beforeWrite?.()
+      if (readFileSync(target, "utf8") !== before) continue
+      const mode = statSync(target).mode & 0o7777
+      const tmp = `${target}.${process.pid}.${randomBytes(3).toString("hex")}.tmp`
+      writeFileSync(tmp, out.text)
+      chmodSync(tmp, mode)
+      try {
+        renameSync(tmp, target)
+        if (explicit) rememberExplicitSelection(stateDir, id, entry.terms, true)
+      } catch (e) {
+        try { copyFileSync(backup, target) } catch {}
+        throw e
+      }
+      return { changed: out.changed, backup, chain: out.chain, notes: out.notes }
     }
-    const backup = join(stateDir, "backups", `config-${new Date(now).toISOString().replace(/[:.]/g, "-")}.yml`)
-    mkdirSync(dirname(backup), { recursive: true })
-    copyFileSync(target, backup)
-    beforeWrite?.()
-    if (readFileSync(target, "utf8") !== before) continue // edited since we read it: start over on the new content
-    const mode = statSync(target).mode & 0o7777
-    const tmp = `${target}.${process.pid}.${randomBytes(3).toString("hex")}.tmp`
-    writeFileSync(tmp, out.text)
-    chmodSync(tmp, mode)
-    renameSync(tmp, target)
-    return { changed: out.changed, backup, chain: out.chain, notes: out.notes }
+    throw new Error("the config kept changing while switching; try again")
+  } finally {
+    if (selectionLock) releaseLock(selectionLock)
   }
-  throw new Error("the config kept changing while switching; try again")
 }
 
 const AUTO_ROLES = ["sub-small", "default"]
@@ -695,6 +734,12 @@ export const isEligibleFree = (model, allowTrains = false) =>
 export const eligibleSubSmall = (state, id, allowTrains = false) =>
   isEligibleFree(state?.models?.[id], allowTrains)
 
+export const retainsExplicitCurrent = (state, id, entry = state?.models?.[id]) => {
+  const selection = state?.explicitSelections?.[id]
+  return Boolean(selection && entry && selection.terms === entry.terms && entry.tools === true && entry.deprecated === false &&
+    (entry.terms === "trains" || entry.terms === "unknown"))
+}
+
 export function refreshSubSmall({ stateDir, configPath, now = Date.now(), allowTrains = false, beforeWrite }) {
   const state = loadState(stateDir)
   if (!state?.checkedAt) return { reason: "no saved free list yet" }
@@ -715,7 +760,7 @@ export function refreshSubSmall({ stateDir, configPath, now = Date.now(), allowT
   const current = replaceable[0].id
   const currentEntry = state.models[current]
   const currentEligible = isEligibleFree(currentEntry, allowTrains)
-  const chosen = currentEligible && currentEntry.terms === "no-training"
+  const chosen = (currentEligible && currentEntry.terms === "no-training") || retainsExplicitCurrent(state, current, currentEntry)
     ? current
     : eligible[0][0]
   if (chosen === current && held.every((h) => h.id === chosen)) return { reason: "already eligible", to: chosen }
@@ -724,7 +769,7 @@ export function refreshSubSmall({ stateDir, configPath, now = Date.now(), allowT
   if (!lock) return { reason: "another session is switching" }
   let r
   try {
-    r = useModel({ stateDir, configPath, model: chosen, now, allowTrains, beforeWrite, roles: ["sub-small"], fromIds })
+    r = useModel({ stateDir, configPath, model: chosen, now, allowTrains, beforeWrite, roles: ["sub-small"], fromIds, explicit: false })
   } finally { releaseLock(lock) }
   return r.changed.length ? { from: [...fromIds].join(", "), to: chosen, efforts: state.models[chosen].efforts ?? [], ...r } : { reason: "already switched", to: chosen }
 }
@@ -760,7 +805,7 @@ export function autoSwitch({ stateDir, configPath, now = Date.now(), lockStaleMs
         state.models[id].terms === "no-training")
       .sort()[0]
     if (!to) return { from, reason: "no no-training free model is available to switch to" }
-    const r = useModel({ stateDir, configPath, model: to, now, roles: AUTO_ROLES, fromIds: goneIds, beforeWrite })
+    const r = useModel({ stateDir, configPath, model: to, now, roles: AUTO_ROLES, fromIds: goneIds, beforeWrite, explicit: false })
     if (!r.changed.length) return { reason: "already switched" }
     return {
       from, to, roles: [...new Set(r.changed.map((c) => c.role))], presets: [...new Set(r.changed.map((c) => c.preset).filter(Boolean))],

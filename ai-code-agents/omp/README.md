@@ -17,7 +17,6 @@ maintain:
 Setup configures only the default agent directory, `~/.omp/agent`. In omp v19.6.0 (`docs/extension-loading.md`), `omp --profile <name>` loads extensions from `~/.omp/profiles/<name>/agent/extensions`, and `PI_CODING_AGENT_DIR` moves the agent directory only for the default profile. A named profile or relocated agent directory therefore needs its own copy of this setup; the hook bridge resolves its managed `dfwsc-hooks` folder from that agent directory, without colliding with OMP's native `hooks` discovery.
 
 The target is not part of `all`. Existing customized `AGENTS.md`, `RULES.md` and `APPEND_SYSTEM.md` files are refused, not overwritten; move them aside and rerun.
-The target is not part of `all`. Existing customized `AGENTS.md`, `RULES.md` and `APPEND_SYSTEM.md` files are refused, not overwritten; move them aside and rerun.
 
 ### Opt-in Codex standby runtime (this checkout only)
 

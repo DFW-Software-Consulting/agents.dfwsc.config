@@ -8,10 +8,8 @@ const USAGE = "Usage: /codex-standby [on|off|status]"
 export function makeExtension(deps: Deps = {}) {
   return (pi: Pi) => {
     let controller: StandbyController | undefined
-    let boundCtx: any
     const bind = (ctx: any) => {
       if (controller) return controller
-      boundCtx = ctx
       const read = reportReader(ctx, deps.readReports, deps.now)
       const options: ControllerDeps = { now: deps.now, read, pollMs: deps.pollMs, maxPollMs: deps.maxPollMs, sleep: deps.sleep }
       controller = new StandbyController(options)
@@ -31,7 +29,6 @@ export function makeExtension(deps: Deps = {}) {
       if (!ctx?.codexStandby?.bind) tell(ctx, "Codex Standby bridge is unavailable in this OMP runtime; status only, no model calls will be held.")
       tell(ctx, formatStatus(await target.refreshStatus()))
     } })
-    void boundCtx
   }
 }
 export default makeExtension()

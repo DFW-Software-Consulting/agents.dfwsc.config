@@ -448,6 +448,7 @@ test("Guard off-to-on during a hold plus Standby off routes to Claude", async ()
   try {
     writeOff(fx.guardPath, fx.clock.now(), 60_000);
     await fx.runStandby("on");
+    await fx.clock.advanceTo(fx.clock.now() + 30_000); // admission reuses a report younger than the 30s TTL
     fx.setCodexReport(8, fx.reset);
     const { settled } = fx.send("guard off to on probe");
     await fx.until(() => fx.clock.waiting > 0 || fx.admitted.length > 0, "standby did not hold the model dispatch");
@@ -466,6 +467,7 @@ test("Guard on-to-off during a hold plus Standby off sends Codex", async () => {
   const fx = await fixture();
   try {
     await fx.runStandby("on");
+    await fx.clock.advanceTo(fx.clock.now() + 30_000); // admission reuses a report younger than the 30s TTL
     fx.setCodexReport(8, fx.reset);
     const { settled } = fx.send("guard on to off probe");
     await fx.until(() => fx.clock.waiting > 0 || fx.admitted.length > 0, "standby did not hold the model dispatch");
@@ -496,6 +498,7 @@ test("aborted held dispatch settles as aborted and is not sent when standby auto
   const fx = await fixture();
   try {
     await fx.runStandby("on");
+    await fx.clock.advanceTo(fx.clock.now() + 30_000); // admission reuses a report younger than the 30s TTL
     fx.setCodexReport(8, fx.reset);
     const { settled } = fx.send("abort held probe");
     await fx.until(() => fx.clock.waiting > 0 || fx.admitted.length > 0, "standby did not hold the model dispatch");

@@ -46,11 +46,11 @@ test("above threshold admits parent and a real child gate", async () => {
 test("mid-task crossing holds before the next provider attempt while completed tool side effect stays once", async () => {
   let current = report(11), reads = 0, sideEffects = 0;
   let wake!: () => void;
-  const c = new StandbyController({ now: () => 1, read: async () => { reads++; return current; }, pollMs: 1, maxPollMs: 1, sleep: () => new Promise<void>(resolve => { wake = resolve; }) });
+  let t = 1; const c = new StandbyController({ now: () => t, read: async () => { reads++; return current; }, pollMs: 1, maxPollMs: 1, sleep: () => new Promise<void>(resolve => { wake = resolve; }) });
   c.setEnabled(true);
   await c.beforeAttempt();
   sideEffects++;
-  current = report(10);
+  t += 30_000; current = report(10);
   const pending = c.beforeAttempt();
   await until(() => typeof wake === "function");
   assert.equal(sideEffects, 1);

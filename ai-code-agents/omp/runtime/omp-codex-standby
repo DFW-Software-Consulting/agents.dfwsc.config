@@ -15,8 +15,13 @@ SOURCE_AGENT=$(CDPATH= cd -- "$SOURCE_AGENT_RAW" 2>/dev/null && pwd) || {
 # with this checkout's versions. The loader's realpath de-duplication means the
 # explicit paths below and ambient discovery register each extension once.
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/omp-codex-standby.XXXXXX")
+CHILD=
 cleanup() { rm -rf "$TMP"; }
-trap cleanup EXIT HUP INT TERM
+forward() { [[ -n "$CHILD" ]] && kill -"$1" "$CHILD" 2>/dev/null || true; }
+trap cleanup EXIT
+trap 'forward INT' INT
+trap 'forward TERM' TERM
+trap 'forward HUP' HUP
 AGENT="$TMP/agent"
 mkdir -p "$AGENT/extensions"
 for entry in "$SOURCE_AGENT"/* "$SOURCE_AGENT"/.[!.]* "$SOURCE_AGENT"/..?*; do
@@ -39,9 +44,18 @@ for name in codex-guard codex-standby codex-usage-switch session-slots; do
 done
 
 export PI_CODING_AGENT_DIR="$AGENT"
-exec "$ROOT/omp-src" \
+# No exec: an exec would skip the EXIT trap and leak $TMP. Run the child, forward
+# signals to it, and return its status. `<&0` keeps the TUI attached to stdin.
+"$ROOT/omp-src" \
   --extension "$ROOT/../extensions/codex-guard/index.ts" \
   --extension "$ROOT/../extensions/codex-standby/index.ts" \
   --extension "$ROOT/../extensions/codex-usage-switch/index.ts" \
   --extension "$ROOT/../extensions/session-slots/index.ts" \
-  "$@"
+  "$@" <&0 &
+CHILD=$!
+status=0
+while true; do
+  wait "$CHILD" && status=0 || status=$?
+  kill -0 "$CHILD" 2>/dev/null || break
+done
+exit "$status"

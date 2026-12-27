@@ -19,7 +19,6 @@ export async function readFreshUsage(ctx: any, signal?: AbortSignal, readReports
     const privateReader = ctx?.codexStandby?.reports
     const reports = typeof privateReader === "function" ? await privateReader(signal) : await readReports(ctx, CODEX)
     const eligible: { left: number; reset?: number; fetched: number }[] = []
-    let unavailable = false
     for (const report of reports) {
       const fetched = number(report?.fetchedAt)
       if (fetched === undefined || now - fetched > 30 * 60_000 || fetched > now + 60_000) continue

@@ -26,7 +26,7 @@ test("status has a live countdown and independent sessions do not share state", 
 })
 test("above 10% proceeds immediately, below and exactly 10% hold, and a crossing releases once", async () => {
   const h = harness(11); h.c.setEnabled(true); await h.c.beforeAttempt(); assert.equal(h.waits.length, 0)
-  h.set(10); let released = 0; const pending = h.c.beforeAttempt().then(() => released++); await Promise.resolve(); assert.equal(released, 0); h.set(11); await pending; assert.equal(released, 1)
+  h.tick(31_000); h.set(10); let released = 0; const pending = h.c.beforeAttempt().then(() => released++); await Promise.resolve(); assert.equal(released, 0); h.set(11); await pending; assert.equal(released, 1)
 })
 
 test("two-hour fake-clock hold survives an extended reset and then continues once", async () => {
@@ -86,4 +86,21 @@ test("off then on re-arms polling and status refresh reads current usage", async
   assert.ok(reads >= 2)
   wake?.()
   c.shutdown()
+})
+
+test("admission reuses a report fetched within the TTL, but not after the TTL or a hold wake", async () => {
+  const h = harness(50); h.c.setEnabled(true)
+  await h.c.beforeAttempt(); await h.c.beforeAttempt(); await h.c.beforeAttempt(); assert.equal(h.reads.length, 1)
+  h.tick(29_000); await h.c.beforeAttempt(); assert.equal(h.reads.length, 1)
+  h.tick(31_000); await h.c.beforeAttempt(); assert.equal(h.reads.length, 2)
+  h.set(9); h.tick(100_000); await h.c.beforeAttempt(); assert.equal(h.reads.length >= 4, true, "hold probes then wake reads fresh")
+  const afterWake = h.reads.length; h.set(50); await h.c.beforeAttempt(); assert.equal(h.reads.length, afterWake, "wake report is fresh and reusable")
+  h.tick(100_000 + 31_000); await h.c.beforeAttempt(); assert.equal(h.reads.length, afterWake + 1)
+})
+
+test("a held report is never reused for admission and a reset-passed report is refetched", async () => {
+  let now = 0; let remaining = 50; let reads = 0
+  const c = new StandbyController({ now: () => now, read: async () => { reads++; return { remaining, resetsAt: 5_000, fetchedAt: now } }, sleep: async () => { remaining = 50 } })
+  c.setEnabled(true); await c.beforeAttempt(); assert.equal(reads, 1)
+  now = 6_000; await c.beforeAttempt(); assert.equal(reads, 2)
 })

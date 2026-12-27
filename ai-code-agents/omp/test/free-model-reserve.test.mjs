@@ -17,23 +17,27 @@ const FREE = "subq-savant-1.4-free"
 const acct = (state) => ({ credentialId: "c", credentialType: "api_key", state, remainingFraction: 0.08 })
 const result = (state) => ({ state, accounts: [acct(state)] })
 
-async function withLocalFreeModelConfig(allowTrains, run) {
+async function withLocalFreeModelConfig(allowTrains, run, options = {}) {
   const root = mkdtempSync(join(tmpdir(), "free-model-reserve-"))
   const stateDir = join(root, "state")
   const configPath = join(root, "config.yml")
+  const subSmall = options.subSmall ?? FREE
+  const selectedTerms = options.selectedTerms
   mkdirSync(stateDir)
   writeFileSync(configPath, `modelRoles:
-  sub-small: opencode-go/subq-savant-1.4-free
-  free-candidate: opencode-go/iceman-contributor-free
+  sub-small: opencode-go/${subSmall}
+  free-candidate: opencode-go/${options.modelId ?? "iceman-contributor-free"}
 freeModelWatch:
   allowTrains: ${allowTrains ? "true" : "false"}
 `)
-  writeFileSync(join(stateDir, "state.json"), JSON.stringify({
+  const state = {
     checkedAt: Date.now(),
     models: {
-      "iceman-contributor-free": { terms: "trains", tools: true, deprecated: false },
+      [options.modelId ?? "iceman-contributor-free"]: { terms: options.modelTerms ?? "trains", tools: true, deprecated: false },
     },
-  }))
+  }
+  if (selectedTerms) state.explicitSelections = { [options.selectionId ?? subSmall]: { terms: selectedTerms } }
+  writeFileSync(join(stateDir, "state.json"), JSON.stringify(state))
   const previousConfig = process.env.OMP_FREE_MODELS_CONFIG
   const previousState = process.env.OMP_FREE_MODELS_STATE_DIR
   process.env.OMP_FREE_MODELS_CONFIG = configPath
@@ -164,6 +168,38 @@ test("wiring: explicit local allowTrains enables the cached free candidate", asy
     assert.equal((await h.health.model("opencode-go", { modelId: "iceman-contributor-free" })).state, "healthy")
     assert.equal((await h.health.model("opencode-go", { modelId: "beam-contributor" })).state, "reserve")
   })
+})
+
+test("wiring: active CLI evidence exempts the exact current sub-small", async () => {
+  await withLocalFreeModelConfig(false, async () => {
+    const h = harness()
+    makeExtension({})(h.pi)
+    await h.handlers.session_start({}, h.ctx())
+    assert.equal((await h.health.model("opencode-go", { modelId: "iceman-contributor-free" })).state, "healthy")
+  }, { subSmall: "iceman-contributor-free", selectedTerms: "trains" })
+
+  await withLocalFreeModelConfig(false, async () => {
+    const h = harness()
+    makeExtension({})(h.pi)
+    await h.handlers.session_start({}, h.ctx())
+    assert.equal((await h.health.model("opencode-go", { modelId: "mystery-free" })).state, "healthy")
+  }, { subSmall: "mystery-free", modelId: "mystery-free", modelTerms: "unknown", selectedTerms: "unknown" })
+})
+
+test("wiring: changed role and lost terms invalidate explicit reserve evidence", async () => {
+  await withLocalFreeModelConfig(false, async () => {
+    const h = harness()
+    makeExtension({})(h.pi)
+    await h.handlers.session_start({}, h.ctx())
+    assert.equal((await h.health.model("opencode-go", { modelId: "iceman-contributor-free" })).state, "reserve")
+  }, { subSmall: "iceman-contributor-free", selectedTerms: "trains", selectionId: "beam-contributor" })
+
+  await withLocalFreeModelConfig(false, async () => {
+    const h = harness()
+    makeExtension({})(h.pi)
+    await h.handlers.session_start({}, h.ctx())
+    assert.equal((await h.health.model("opencode-go", { modelId: "iceman-contributor-free" })).state, "reserve")
+  }, { subSmall: "iceman-contributor-free", modelTerms: "unknown", selectedTerms: "trains" })
 })
 
 test("wiring: a spent plan keeps the free model; a refused free request (credential blocked) falls back every time, with no loop", async () => {

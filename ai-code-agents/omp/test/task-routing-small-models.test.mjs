@@ -9,7 +9,7 @@ import test from "node:test"
 import { fileURLToPath } from "node:url"
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..")
-const { taskRoutingProblem } = await import(join(root, "extensions/claude-hook-bridge/task-routing.ts"))
+const { taskRoutingProblem, approvedFreeModels } = await import(join(root, "extensions/claude-hook-bridge/task-routing.ts"))
 
 // Direct model selectors (no role), so the candidates are exactly the model under test.
 const needsReason = (model) => taskRoutingProblem({ agents: [{ name: "a", model }], modelRoles: {} }, "a", undefined, "do the lookup") !== undefined
@@ -76,6 +76,37 @@ test("a watcher-approved opted-in free candidate passes, but the same selector w
     agentModelOverrides: { scout: "@sub-small, opencode-go/iceman-contributor-free, @claude-small" },
     approvedFreeModels: declaredApproved,
   }, "scout", undefined, "lookup"), undefined)
+})
+
+test("active CLI train and unknown selections are small only for the current sub-small", () => {
+  const routing = (model, state) => ({
+    agents: [{ name: "a", model: [`opencode-go/${model}`] }],
+    modelRoles: {},
+    approvedFreeModels: approvedFreeModels(`modelRoles:\n  sub-small: opencode-go/${model}\nfreeModelWatch:\n  allowTrains: false\n`, state),
+  })
+  const trainState = {
+    models: { "beam-contributor": { terms: "trains", tools: true, deprecated: false } },
+    explicitSelections: { "beam-contributor": { terms: "trains" } },
+  }
+  assert.equal(taskRoutingProblem(routing("beam-contributor", trainState), "a", undefined, "lookup"), undefined)
+
+  const unknownState = {
+    models: { "mystery-free": { terms: "unknown", tools: true, deprecated: false } },
+    explicitSelections: { "mystery-free": { terms: "unknown" } },
+  }
+  assert.equal(taskRoutingProblem(routing("mystery-free", unknownState), "a", undefined, "lookup"), undefined)
+
+  const oldEvidence = {
+    models: { "iceman-contributor-free": { terms: "trains", tools: true, deprecated: false } },
+    explicitSelections: { "beam-contributor": { terms: "trains" } },
+  }
+  assert.notEqual(taskRoutingProblem(routing("iceman-contributor-free", oldEvidence), "a", undefined, "lookup"), undefined)
+
+  const termsChanged = {
+    models: { "beam-contributor": { terms: "unknown", tools: true, deprecated: false } },
+    explicitSelections: { "beam-contributor": { terms: "trains" } },
+  }
+  assert.notEqual(taskRoutingProblem(routing("beam-contributor", termsChanged), "a", undefined, "lookup"), undefined)
 })
 
 test("incomplete, tool-less, and deprecated watcher metadata is rejected", async () => {

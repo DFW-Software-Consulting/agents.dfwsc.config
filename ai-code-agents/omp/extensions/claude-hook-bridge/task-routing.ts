@@ -1,6 +1,7 @@
-import { freeModelWatchSettings, isEligibleFree } from "../free-model-watch/watch.mjs"
+import { currentSubSmall, freeModelWatchSettings, isEligibleFree, retainsExplicitCurrent } from "../free-model-watch/watch.mjs"
 
 // The bridge checks configured routes, not provider availability or which candidate eventually runs.
+
 type Selectors = string | readonly string[]
 export type TaskRouting = {
   agents: readonly { name: string; model?: Selectors }[]
@@ -47,14 +48,20 @@ export function approvedFreeModels(configText: string, state: unknown): Set<stri
   const allowTrains = freeModelWatchSettings(configText).allowTrains
   const configured = new Set<string>()
   for (const match of configText.matchAll(/\bopencode-go\/([A-Za-z0-9][A-Za-z0-9._-]{0,80})(?::[\w-]+)?/gi)) configured.add(match[1].toLowerCase())
+  const activeSmall = currentSubSmall(configText)
+  const retainsActiveSelection = Boolean(activeSmall && retainsExplicitCurrent(state, activeSmall))
   const models = state && typeof state === "object" && !Array.isArray(state) && "models" in state
     ? (state as { models?: unknown }).models
     : undefined
   const out = new Set<string>()
   if (!models || typeof models !== "object" || Array.isArray(models)) return out
   for (const [id, entry] of Object.entries(models)) {
-    if (!configured.has(id.toLowerCase()) || !entry || typeof entry !== "object") continue
-    if (isEligibleFree(entry, allowTrains)) out.add(`opencode-go/${id}`.toLowerCase())
+    const activeExplicit = retainsActiveSelection && activeSmall?.toLowerCase() === id.toLowerCase()
+    if (!configured.has(id.toLowerCase()) && !activeExplicit) continue
+    if (!entry || typeof entry !== "object") continue
+    const eligible = isEligibleFree(entry, allowTrains) ||
+      (activeExplicit && (entry.terms === "trains" || entry.terms === "unknown"))
+    if (eligible) out.add(`opencode-go/${id}`.toLowerCase())
   }
   return out
 }

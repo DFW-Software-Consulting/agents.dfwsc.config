@@ -60,7 +60,7 @@ export function loadState(stateDir) {
   const models = {}
   for (const [id, m] of Object.entries(raw.models && typeof raw.models === "object" ? raw.models : {})) {
     if (!validId(id)) continue
-    models[id] = { name: clean(m?.name, 100), terms: termsOf(m?.terms) }
+    models[id] = { name: clean(m?.name, 100), terms: termsOf(m?.terms), tools: m?.tools === true, deprecated: m?.deprecated === true }
     if (Array.isArray(m?.efforts)) models[id].efforts = m.efforts.filter((e) => typeof e === "string" && /^[a-z]{1,10}$/.test(e)).slice(0, 10)
   }
   const num = (v) => (Number.isFinite(v) ? v : null)
@@ -73,7 +73,7 @@ export function loadState(stateDir) {
   const countedAt = num(raw.countedAt)
   const current = raw.current && validId(raw.current.id) && STATUSES.has(raw.current.status) ? { id: raw.current.id, status: raw.current.status } : null
   return {
-    version: 1, checkedAt: num(raw.checkedAt), lastAttemptAt: num(raw.lastAttemptAt), nextTryAfter: num(raw.nextTryAfter),
+    version: 1, checkedAt: num(raw.checkedAt), checkNonce: typeof raw.checkNonce === "string" ? raw.checkNonce : null, lastAttemptAt: num(raw.lastAttemptAt), nextTryAfter: num(raw.nextTryAfter),
     lastFailure: raw.lastFailure ? { at: num(raw.lastFailure.at), message: clean(raw.lastFailure.message) } : null,
     models, news, newsSeq: Number.isFinite(raw.newsSeq) ? raw.newsSeq : 0, current, everFree, missing, countedAt,
   }
@@ -120,6 +120,8 @@ export function parseModels(json) {
         type: m.type,
         free: m.type === "chat" && inP === 0 && outP === 0,
         training: typeof m.go?.training === "boolean" ? m.go.training : null,
+        tools: m.capabilities?.tools?.supported === true,
+        deprecated: m.deprecated === true || m.status === "deprecated",
       }
     })
   if (!out.some((m) => m.type === "chat")) throw new Error("model list has no chat models with a valid id")
@@ -225,7 +227,7 @@ const alive = (pid) => {
     return e?.code === "EPERM"
   }
 }
-function acquireLock(stateDir, now, staleMs, name = "check.lock") {
+function acquireLock(stateDir, now, staleMs, name = "check.lock", reportBusy = false) {
   mkdirSync(stateDir, { recursive: true })
   const path = join(stateDir, name)
   const mine = JSON.stringify({ pid: process.pid, at: now, nonce: randomBytes(4).toString("hex") })
@@ -247,7 +249,7 @@ function acquireLock(stateDir, now, staleMs, name = "check.lock") {
       held = JSON.parse(raw)
     } catch {}
     const stale = !held || !Number.isFinite(held.at) || now - held.at > staleMs || !alive(held.pid)
-    if (!stale) return null
+    if (!stale) return reportBusy ? { busy: true, nonce: held.nonce, path } : null
     // Recover: remove it only if it is still the same stale lock. A second recoverer in the tiny window
     // between this read and the unlink can still start a second check, which is harmless (idempotent, atomic write).
     try {
@@ -262,6 +264,32 @@ const releaseLock = (lock) => {
   } catch {}
 }
 
+export async function waitForLockRelease(stateDir, name = "switch.lock", timeoutMs = CHECK_TIMEOUT_MS) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    try { readFileSync(join(stateDir, name), "utf8") } catch { return true }
+    await new Promise((resolve) => setTimeout(resolve, Math.min(50, Math.max(1, deadline - Date.now()))))
+  }
+  return false
+}
+
+export async function waitForFreshCheck(stateDir, lockNonce, timeoutMs = CHECK_TIMEOUT_MS) {
+  if (typeof lockNonce !== "string" || !lockNonce) return null
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    let lock
+    try { lock = JSON.parse(readFileSync(join(stateDir, "check.lock"), "utf8")) } catch {}
+    if (!lock || (lockNonce && lock.nonce !== lockNonce)) {
+      const state = loadState(stateDir)
+      if (state?.checkNonce === lockNonce && !state.lastFailure)
+        return state
+      if (!lock) return null
+    }
+    await new Promise((resolve) => setTimeout(resolve, Math.min(50, Math.max(1, deadline - Date.now()))))
+  }
+  return null
+}
+
 // ---- when to check ----------------------------------------------------------------------------------------------
 export function shouldCheck(state, now) {
   if (!state) return true
@@ -273,8 +301,8 @@ export function shouldCheck(state, now) {
 const emptyState = () => ({ version: 1, checkedAt: null, lastAttemptAt: null, nextTryAfter: null, lastFailure: null, models: {}, news: [], newsSeq: 0, current: null, everFree: [], missing: {}, countedAt: null })
 
 export async function runCheck({ stateDir, configPath, fetchImpl = globalThis.fetch, now = Date.now(), timeoutMs = CHECK_TIMEOUT_MS, lockStaleMs = LOCK_STALE_MS }) {
-  const lock = acquireLock(stateDir, now, lockStaleMs)
-  if (!lock) return { ok: true, skipped: "locked" }
+  const lock = acquireLock(stateDir, now, lockStaleMs, "check.lock", true)
+  if (!lock || lock.busy) return { ok: true, skipped: "locked", lockNonce: lock?.nonce }
   const controller = new AbortController()
   let timer
   try {
@@ -293,7 +321,7 @@ export async function runCheck({ stateDir, configPath, fetchImpl = globalThis.fe
       })()
       work.catch(() => {})
       const { all, terms } = await Promise.race([work, timeout])
-      const next = buildState(prev, all, terms, readConfigRoleIds(configPath), now)
+      const next = buildState(prev, all, terms, readConfigRoleIds(configPath), now, JSON.parse(lock.mine).nonce)
       writeAtomic(join(stateDir, "state.json"), JSON.stringify(next, null, 2) + "\n")
       return { ok: true, news: next.news.filter((n) => n.seq > (prev?.newsSeq ?? 0)), state: next }
     } catch (e) {
@@ -311,10 +339,10 @@ export async function runCheck({ stateDir, configPath, fetchImpl = globalThis.fe
   }
 }
 
-function buildState(prev, all, terms, roleIds, now) {
+function buildState(prev, all, terms, roleIds, now, checkNonce = null) {
   const currentId = roleIds[0] ?? null
   const free = {}
-  for (const m of all) if (m.free) free[m.id] = { name: m.name, terms: classify(m, terms), efforts: m.efforts }
+  for (const m of all) if (m.free) free[m.id] = { name: m.name, terms: classify(m, terms), efforts: m.efforts, tools: m.tools, deprecated: m.deprecated }
   const byId = new Map(all.map((m) => [m.id, m]))
   let seq = prev?.newsSeq ?? 0
   const fresh = []
@@ -355,7 +383,7 @@ function buildState(prev, all, terms, roleIds, now) {
     else if (before > 0) missing[id] = before
   }
   return {
-    version: 1, checkedAt: now, lastAttemptAt: now, nextTryAfter: null, lastFailure: null,
+    version: 1, checkedAt: now, checkNonce, lastAttemptAt: now, nextTryAfter: null, lastFailure: null,
     models: free, news: [...(prev?.news ?? []), ...fresh].slice(-NEWS_KEEP), newsSeq: seq, current, everFree, missing, countedAt: counts ? now : prev.countedAt,
   }
 }
@@ -480,6 +508,64 @@ export function autoSwitchEnabled(configText) {
     else if (inBlock && /^\s+autoSwitch:\s*(["']?)(false|no|off)\1\s*(#.*)?$/i.test(line)) return false
   }
   return true
+}
+export function freeModelWatchSettings(configText) {
+  let inBlock = false
+  const out = { onEveryStart: false, allowTrains: false, autoSwitch: true }
+  for (const line of String(configText).split("\n")) {
+    if (/^freeModelWatch:\s*$/.test(line)) inBlock = true
+    else if (/^\S/.test(line)) inBlock = false
+    else if (inBlock) {
+      const m = /^\s+(onEveryStart|allowTrains|autoSwitch):\s*(["']?)(true|yes|on|false|no|off)\2\s*(#.*)?$/i.exec(line)
+      if (m) {
+        const key = m[1].toLowerCase()
+        if (key === "oneverystart") out.onEveryStart = /^(true|yes|on)$/i.test(m[3])
+        else if (key === "allowtrains") out.allowTrains = /^(true|yes|on)$/i.test(m[3])
+        else out.autoSwitch = /^(true|yes|on)$/i.test(m[3])
+      }
+    }
+  }
+  return out
+}
+
+export const eligibleSubSmall = (state, id, allowTrains = false) => {
+  const m = state?.models?.[id]
+  return Boolean(m && m.tools && !m.deprecated && (m.terms === "no-training" || (allowTrains && m.terms === "trains")))
+}
+
+export function refreshSubSmall({ stateDir, configPath, now = Date.now(), allowTrains = false, beforeWrite }) {
+  const state = loadState(stateDir)
+  if (!state?.checkedAt) return { reason: "no saved free list yet" }
+  let text
+  try { text = readFileSync(configPath, "utf8") } catch { return { reason: "config unreadable" } }
+  const held = roleHoldings(text).filter((h) => h.role === "sub-small")
+  if (!held.length) return { reason: "no sub-small opencode-go model" }
+  const eligible = Object.entries(state.models)
+    .filter(([id]) => eligibleSubSmall(state, id, allowTrains))
+    .sort(([a, x], [b, y]) => {
+      const xn = x.terms === "no-training" ? 0 : 1
+      const yn = y.terms === "no-training" ? 0 : 1
+      return xn - yn || a.localeCompare(b)
+    })
+  if (!eligible.length) return { reason: "no eligible tool-capable free model" }
+  const replaceable = held.filter((h) => wasFree(state, h.id))
+  if (!replaceable.length) return { reason: "no sub-small model known to be free" }
+  const current = replaceable[0].id
+  const currentEntry = state.models[current]
+  const currentEligible = currentEntry && currentEntry.tools && !currentEntry.deprecated &&
+    (currentEntry.terms === "no-training" || (allowTrains && currentEntry.terms === "trains"))
+  const chosen = currentEligible && currentEntry.terms === "no-training"
+    ? current
+    : eligible[0][0]
+  if (chosen === current && held.every((h) => h.id === chosen)) return { reason: "already eligible", to: chosen }
+  const fromIds = new Set(replaceable.map((h) => h.id).filter((id) => id !== chosen))
+  const lock = acquireLock(stateDir, now, LOCK_STALE_MS, "switch.lock")
+  if (!lock) return { reason: "another session is switching" }
+  let r
+  try {
+    r = useModel({ stateDir, configPath, model: chosen, now, allowTrains, beforeWrite, roles: ["sub-small"], fromIds })
+  } finally { releaseLock(lock) }
+  return r.changed.length ? { from: [...fromIds].join(", "), to: chosen, efforts: state.models[chosen].efforts ?? [], ...r } : { reason: "already switched", to: chosen }
 }
 
 // Moves sub-small and default off an opencode-go model that was free and is gone, onto the first free no-training model

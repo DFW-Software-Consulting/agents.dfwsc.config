@@ -862,6 +862,22 @@ unclear or contradictory; never treated as no-training).
   session (checked in tmux) and is not shown in `omp -p` print mode, where the check still runs and the news stays unseen for the next
   interactive session. It goes live when this branch is merged (the
   `extensions` folder is linked into `~/.omp/agent`); there is no timer to install.
+  Opt into a fresh public-catalog refresh on every main launch with this supported YAML block:
+  ```yaml
+  freeModelWatch:
+    onEveryStart: true
+    # Optional; defaults to false. Change to true to allow contributor/training models.
+    allowTrains: false
+  ```
+  (The check still starts asynchronously and never blocks the first prompt.) `onEveryStart` replaces the
+  entire legacy role-switch mode, not part of it: it manages only free `sub-small` sources (including
+  presets), never the top-level or preset `default` role, even if that role's model is gone. A successful
+  refresh selects a current, tool-capable, non-deprecated, zero-cost chat model with known terms for
+  `sub-small`, preferring no-training terms. Set `allowTrains: true` in the block to consider contributor/training
+  models; leave it false (the default) to exclude them. Unknown terms are never selected. A same-session
+  `before_subagent_spawn` event for `modelRole: sub-small` replaces an old OpenCode Go free first pattern with
+  the refreshed role while preserving later fallback patterns. Failed checks or sessions with no eligible
+  candidate leave config unchanged.
 - **Sources, no credential.** `https://opencode.ai/zen/go/v1/models` (prices, type, `go.training`) and
   `https://opencode.ai/docs/go/` (privacy notes), fetched with a generic User-Agent. The page text is parsed as data.
 - **State** in `~/.local/state/omp-free-models/` (`state.json`, `seen.json`, `backups/`), written atomically. A failed

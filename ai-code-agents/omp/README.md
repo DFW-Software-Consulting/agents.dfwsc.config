@@ -378,6 +378,8 @@ controls only the current session; it never writes Guard/config state, switches 
 Claude, or changes another session. The hold applies before each physical retry,
 so a completed tool side effect is not replayed.
 
+Only `openai-codex` calls are held: non-Codex calls (the Claude main loop and Claude subagents) are not held and keep their retry fallback chains.
+
 It is deliberately separate from the normal `omp` command. The launcher is
 tested offline with synthetic usage and an isolated HOME; the PTY test uses
 explicit `--extension` paths. Live quota, provider billing, long reset waits and

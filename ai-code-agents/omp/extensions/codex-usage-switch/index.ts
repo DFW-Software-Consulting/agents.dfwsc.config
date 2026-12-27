@@ -391,9 +391,9 @@ export function makeExtension(deps: Deps = {}) {
     }
 
     pi.on("session_start", async (_event, ctx) => {
-       state = newState()
-       ctx?.codexStandby?.setBeforeDispatch?.(() => check(ctx, true))
-       savedThinking = undefined
+      state = newState()
+      ctx?.codexStandby?.setBeforeDispatch?.(() => check(ctx, true))
+      savedThinking = undefined
       loaded = undefined
       warned = false
       sawOff = false

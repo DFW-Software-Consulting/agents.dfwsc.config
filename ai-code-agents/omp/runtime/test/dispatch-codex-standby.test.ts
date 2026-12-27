@@ -29,6 +29,7 @@ type FixtureOptions = {
   codexOutcome?: Outcome;
   claudeOutcome?: Outcome;
   mainModel?: "codex" | "claude";
+  claudeFallbackToCodex?: boolean;
 };
 type UsageReport = {
   provider: string;
@@ -78,6 +79,11 @@ const offlineErrorBody = JSON.stringify({
 });
 const offlineErrorResponse = (): Response =>
   new Response(offlineErrorBody, { status: 422, headers: { "content-type": "application/json" } });
+const overloadedResponse = (): Response =>
+  new Response(JSON.stringify({ type: "error", error: { type: "overloaded_error", message: "offline synthetic overload" } }), {
+    status: 529,
+    headers: { "content-type": "application/json", "x-should-retry": "false" },
+  });
 const sseResponse = (events: readonly Record<string, unknown>[]): Response =>
   new Response(events.map(event => `event: ${String(event.type)}\ndata: ${JSON.stringify(event)}\n\n`).join(""), {
     status: 200,
@@ -248,7 +254,8 @@ async function fixture(options: FixtureOptions = {}) {
       }
       admitted.push(`${provider}/${modelId}`);
       if (provider === "openai-codex") return codexOutcome === "success" ? codexSuccessResponse() : offlineErrorResponse();
-      return claudeOutcome === "success" ? claudeSuccessResponse() : offlineErrorResponse();
+      if (claudeOutcome === "success") return claudeSuccessResponse();
+      return options.claudeFallbackToCodex ? overloadedResponse() : offlineErrorResponse();
     },
   });
   const guardDenialsAtStart = readNetworkGuard()?.denials.length ?? 0;
@@ -298,7 +305,7 @@ async function fixture(options: FixtureOptions = {}) {
     const settings = Settings.isolated({
       "retry.modelFallback": true,
       "retry.maxRetries": 0,
-      "retry.fallbackChains": { [codex]: [claude] },
+      "retry.fallbackChains": options.claudeFallbackToCodex ? { [claude]: [codex] } : { [codex]: [claude] },
       // Keep Codex on SSE and avoid background model traffic so each turn makes one observable request.
       "providers.openaiWebsockets": "off",
       "providers.cacheWarming": "off",
@@ -529,6 +536,20 @@ test("standby on at 8% dispatches a Claude main-loop model immediately while Cod
     await expectPromptCompleted(settled, fx.session.messages, "Claude under Codex standby");
     assert.deepEqual(fx.admitted, [claude], "Claude must dispatch without waiting for Codex usage");
     assert.equal(fx.clock.waiting, 0, "a Claude request must not register a standby wait");
+    assert.deepEqual(fx.errors, []);
+    fx.assertOfflineOnly(true);
+  } finally { await fx.close(); }
+});
+
+test("standby on keeps the Claude fallback chain for a Claude model", async () => {
+  const fx = await fixture({ mainModel: "claude", claudeOutcome: "error", claudeFallbackToCodex: true });
+  try {
+    await fx.runStandby("on");
+    const { settled } = fx.send("claude fallback under standby probe");
+    // The loopback round trips are real I/O, so poll wall time rather than event-loop turns.
+    for (let i = 0; i < 100 && fx.session.messages.at(-1)?.stopReason !== "stop"; i++) await delay(30);
+    await expectPromptCompleted(settled, fx.session.messages, "Claude fallback under standby");
+    assert.deepEqual(fx.admitted, [claude, codex], "Claude failure must still fall back to the configured chain under Standby");
     assert.deepEqual(fx.errors, []);
     fx.assertOfflineOnly(true);
   } finally { await fx.close(); }

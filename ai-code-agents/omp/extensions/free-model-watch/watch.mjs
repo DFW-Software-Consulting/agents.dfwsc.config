@@ -165,7 +165,7 @@ export function currentSubSmall(configText) {
     if (/^modelRoles:\s*$/.test(line)) inRoles = true
     else if (/^\S/.test(line)) inRoles = false
     else if (inRoles) {
-      const m = /^\s+sub-small:\s*opencode-go\/([^\s#:]+)/.exec(line)
+      const m = /^\s+sub-small:\s*["']?opencode-go\/([^\s#:"']+)["']?/.exec(line)
       if (m) return m[1]
     }
   }
@@ -344,10 +344,8 @@ function syncFreeRoutesLocked(configPath, prev, next) {
   // A legacy or damaged cache has no trustworthy capability metadata. Do not rewrite a last-good config
   // from an incomplete cache; only a successful catalog refresh can establish these fields.
   if (Object.values(next.models ?? {}).some((model) => typeof model?.tools !== "boolean" || typeof model?.deprecated !== "boolean")) return false
-  const subSmallValues = before.split("\n")
-    .map((line) => /^\s+sub-small:\s*([^#\s]+)/.exec(line)?.[1])
-    .filter(Boolean)
-  if (!subSmallValues.length || subSmallValues.some((value) => !value.startsWith("opencode-go/"))) return false
+  // Only the active top-level modelRoles.sub-small controls the managed route. Preset roles are inactive here.
+  if (!currentSubSmall(before)) return false
   const eligible = Object.entries(next.models ?? {})
     .filter(([id, model]) => validId(id) && model?.tools === true && model?.deprecated !== true &&
       (model?.terms === "no-training" || (allowTrains && model?.terms === "trains")))

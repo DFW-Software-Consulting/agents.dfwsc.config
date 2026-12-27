@@ -1196,6 +1196,25 @@ test("syncCachedRoutes applies trusted cached state without a network fetch", ()
   const out = readFileSync(s.configPath, "utf8")
   assert.equal(renderedChain(out, "opencode-go/subq-savant-1.4-free"), "[ opencode-go/alpha-free, anthropic/claude-haiku-5-5 ]")
 })
+test("syncCachedRoutes uses only the active top-level sub-small in the shipped seed", () => {
+  const shipped = readFileSync(join(ompRoot, "config.yml"), "utf8")
+  const s = setup(shipped)
+  seedState(s.stateDir, {
+    checkedAt: NOW,
+    models: {
+      "subq-savant-1.4-free": { ...FREE("no-training"), tools: true, deprecated: false },
+      "alpha-free": { ...FREE("no-training"), tools: true, deprecated: false },
+      "zeta-free": { ...FREE("no-training"), tools: true, deprecated: false },
+    },
+  })
+  const r = W.syncCachedRoutes({ stateDir: s.stateDir, configPath: s.configPath })
+  assert.equal(r.changed, true)
+  const out = readFileSync(s.configPath, "utf8")
+  assert.match(out, /opencode-go\/subq-savant-1\.4-free: \[ opencode-go\/alpha-free, opencode-go\/zeta-free, anthropic\/claude-haiku-5-5 \]/)
+  assert.match(out, /claude-opus:\n[\s\S]*?sub-small: anthropic\/claude-haiku-5-5/)
+  assert.equal(W.currentSubSmall(`modelRoles:\n  sub-small: "opencode-go/subq-savant-1.4-free"\nmodelPresets:\n  p:\n    modelRoles:\n      sub-small: opencode-go/other-free`), "subq-savant-1.4-free")
+})
+
 test("syncCachedRoutes respects an explicit non-Go or absent sub-small choice", () => {
   for (const config of [
     SMALL_SYNC_CONFIG.replace("sub-small: opencode-go/subq-savant-1.4-free", "sub-small: anthropic/claude-haiku-5-5"),

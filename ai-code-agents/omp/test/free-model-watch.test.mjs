@@ -211,6 +211,18 @@ test("shouldCheck: no state or an old success starts a check, a fresh one skips 
 })
 
 // ---- lock -------------------------------------------------------------------------------------------------
+test("a lock path that becomes unreadable after repeated recovery attempts skips without fetching or changing state", async () => {
+  const s = setup()
+  seedState(s.stateDir, { models: { "old-free": FREE("no-training") } })
+  const before = readFileSync(join(s.stateDir, "state.json"), "utf8")
+  mkdirSync(join(s.stateDir, "check.lock"))
+  let fetches = 0
+  const result = await run(s, async () => { fetches++; return fakeFetch()(W.MODELS_URL) })
+  assert.deepEqual(result, { ok: true, skipped: "locked", lockNonce: undefined })
+  assert.equal(fetches, 0)
+  assert.equal(readFileSync(join(s.stateDir, "state.json"), "utf8"), before)
+})
+
 test("two checks started together run one fetch; the other reports it was locked", async () => {
   const s = setup()
   let calls = 0

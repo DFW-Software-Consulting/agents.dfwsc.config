@@ -302,7 +302,7 @@ const emptyState = () => ({ version: 1, checkedAt: null, lastAttemptAt: null, ne
 
 export async function runCheck({ stateDir, configPath, fetchImpl = globalThis.fetch, now = Date.now(), timeoutMs = CHECK_TIMEOUT_MS, lockStaleMs = LOCK_STALE_MS }) {
   const lock = acquireLock(stateDir, now, lockStaleMs, "check.lock", true)
-  if (lock?.busy) return { ok: true, skipped: "locked", lockNonce: lock.nonce }
+  if (!lock || lock.busy) return { ok: true, skipped: "locked", lockNonce: lock?.nonce }
   const controller = new AbortController()
   let timer
   try {

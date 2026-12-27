@@ -92,7 +92,8 @@ export function makeExtension(deps: Deps = {}) {
             const result = await original(provider, options)
             if (provider !== CODEX_PROVIDER || result?.state !== "reserve") return result
             const ms = await guardMsNow(ctx)
-            return guardOffResult(provider, result, () => readGuard(path, now(), ms).off)
+            const standby = !!ctx?.codexStandby?.isEnabled?.() || ctx?.codexStandby?.enabled === true
+            return guardOffResult(provider, result, () => readGuard(path, now(), ms).off || standby)
           }
           Object.defineProperty(health, WRAP_MARK, { value: true, enumerable: false })
         }

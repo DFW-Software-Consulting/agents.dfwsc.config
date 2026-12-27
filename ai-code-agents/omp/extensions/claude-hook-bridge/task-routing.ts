@@ -1,3 +1,5 @@
+import { freeModelWatchSettings, isEligibleFree } from "../free-model-watch/watch.mjs"
+
 // The bridge checks configured routes, not provider availability or which candidate eventually runs.
 type Selectors = string | readonly string[]
 export type TaskRouting = {
@@ -42,14 +44,7 @@ const smallModel = /^(?:(?:anthropic\/)?claude-haiku-\d+(?:[-.][\w]+)*|(?:(?:ope
 const freeModelId = /^opencode-go\/([A-Za-z0-9][A-Za-z0-9._-]{0,80})(?::[\w-]+)?$/i
 
 export function approvedFreeModels(configText: string, state: unknown): Set<string> {
-  const watchLines: string[] = []
-  let inWatch = false
-  for (const line of configText.split(/\r?\n/)) {
-    if (/^\s*freeModelWatch:\s*$/.test(line)) inWatch = true
-    else if (inWatch && /^\S/.test(line)) inWatch = false
-    if (inWatch) watchLines.push(line)
-  }
-  const allowTrains = watchLines.some((line) => /^\s+allowTrains:\s*(["']?)(?:true|yes|on)\1\s*(?:#.*)?$/i.test(line))
+  const allowTrains = freeModelWatchSettings(configText).allowTrains
   const configured = new Set<string>()
   for (const match of configText.matchAll(/\bopencode-go\/([A-Za-z0-9][A-Za-z0-9._-]{0,80})(?::[\w-]+)?/gi)) configured.add(match[1].toLowerCase())
   const models = state && typeof state === "object" && !Array.isArray(state) && "models" in state
@@ -59,10 +54,7 @@ export function approvedFreeModels(configText: string, state: unknown): Set<stri
   if (!models || typeof models !== "object" || Array.isArray(models)) return out
   for (const [id, entry] of Object.entries(models)) {
     if (!configured.has(id.toLowerCase()) || !entry || typeof entry !== "object") continue
-    const metadata = entry as { terms?: unknown; tools?: unknown; deprecated?: unknown }
-    if (typeof metadata.tools !== "boolean" || typeof metadata.deprecated !== "boolean") continue
-    if (metadata.tools !== true || metadata.deprecated === true) continue
-    if (metadata.terms === "no-training" || (allowTrains && metadata.terms === "trains")) out.add(`opencode-go/${id}`.toLowerCase())
+    if (isEligibleFree(entry, allowTrains)) out.add(`opencode-go/${id}`.toLowerCase())
   }
   return out
 }

@@ -45,6 +45,15 @@ test("larger, contributor, other-provider, lookalike and unknown models still ne
   }
 })
 
+test("indented freeModelWatch headers do not opt into training models", async () => {
+  const { approvedFreeModels } = await import(join(root, "extensions/claude-hook-bridge/task-routing.ts"))
+  const config = "modelRoles:\n  sub-small: opencode-go/beam-contributor\n  freeModelWatch:\n    allowTrains: true\n"
+  const approved = approvedFreeModels(config, {
+    models: { "beam-contributor": { terms: "trains", tools: true, deprecated: false } },
+  })
+  assert.deepEqual([...approved], [])
+})
+
 test("a watcher-approved opted-in free candidate passes, but the same selector without approval does not", async () => {
   const { approvedFreeModels } = await import(join(root, "extensions/claude-hook-bridge/task-routing.ts"))
   const config = "modelRoles:\n  sub-small: opencode-go/beam-contributor\nfallbackChains:\n  opencode-go/beam-contributor: [ opencode-go/iceman-contributor-free ]\nfreeModelWatch:\n  allowTrains: true\n"

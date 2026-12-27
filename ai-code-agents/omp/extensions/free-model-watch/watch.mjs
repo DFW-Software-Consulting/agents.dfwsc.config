@@ -374,8 +374,7 @@ function syncFreeRoutesLocked(configPath, prev, next) {
   const activeSmall = currentSubSmall(before)
   if (!activeSmall) return false
   const eligible = Object.entries(next.models ?? {})
-    .filter(([id, model]) => validId(id) && model?.tools === true && model?.deprecated !== true &&
-      (model?.terms === "no-training" || (allowTrains && model?.terms === "trains")))
+    .filter(([id, model]) => validId(id) && isEligibleFree(model, allowTrains))
     .map(([id]) => id)
     .sort()
   const previous = new Set([
@@ -401,7 +400,9 @@ function syncFreeRoutesLocked(configPath, prev, next) {
     if (match) entries.set(match[1], i)
   }
 
-  const stale = new Set([...previous].filter((id) => !eligible.includes(id) && (prev?.models?.[id]?.terms === "no-training" || (allowTrains && prev?.models?.[id]?.terms === "trains"))))
+  const stale = new Set([...new Set([...previous, ...entries.keys()])].filter((id) =>
+    !eligible.includes(id) && !holdings.includes(id) &&
+    (wasFree(prev, id) || prev?.models?.[id]?.terms === "no-training" || (allowTrains && prev?.models?.[id]?.terms === "trains"))))
   const generated = new Map()
   const ordered = [...new Set([
     ...holdings.filter((id) => eligible.includes(id)),
@@ -687,10 +688,12 @@ export function freeModelWatchSettings(configText) {
   return out
 }
 
-export const eligibleSubSmall = (state, id, allowTrains = false) => {
-  const m = state?.models?.[id]
-  return Boolean(m && m.tools && !m.deprecated && (m.terms === "no-training" || (allowTrains && m.terms === "trains")))
-}
+export const isEligibleFree = (model, allowTrains = false) =>
+  Boolean(model && model.tools === true && model.deprecated === false &&
+    (model.terms === "no-training" || (allowTrains && model.terms === "trains")))
+
+export const eligibleSubSmall = (state, id, allowTrains = false) =>
+  isEligibleFree(state?.models?.[id], allowTrains)
 
 export function refreshSubSmall({ stateDir, configPath, now = Date.now(), allowTrains = false, beforeWrite }) {
   const state = loadState(stateDir)
@@ -711,8 +714,7 @@ export function refreshSubSmall({ stateDir, configPath, now = Date.now(), allowT
   if (!replaceable.length) return { reason: "no sub-small model known to be free" }
   const current = replaceable[0].id
   const currentEntry = state.models[current]
-  const currentEligible = currentEntry && currentEntry.tools && !currentEntry.deprecated &&
-    (currentEntry.terms === "no-training" || (allowTrains && currentEntry.terms === "trains"))
+  const currentEligible = isEligibleFree(currentEntry, allowTrains)
   const chosen = currentEligible && currentEntry.terms === "no-training"
     ? current
     : eligible[0][0]
@@ -754,8 +756,8 @@ export function autoSwitch({ stateDir, configPath, now = Date.now(), lockStaleMs
     if (!goneIds.size) return { reason: "no role model is known to be gone" }
     const from = [...goneIds].join(", ")
     const to = Object.keys(state.models)
-      .filter((id) => validId(id) && !goneIds.has(id) && state.models[id].tools === true &&
-        state.models[id].deprecated === false && state.models[id].terms === "no-training")
+      .filter((id) => validId(id) && !goneIds.has(id) && isEligibleFree(state.models[id]) &&
+        state.models[id].terms === "no-training")
       .sort()[0]
     if (!to) return { from, reason: "no no-training free model is available to switch to" }
     const r = useModel({ stateDir, configPath, model: to, now, roles: AUTO_ROLES, fromIds: goneIds, beforeWrite })

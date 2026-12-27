@@ -1338,6 +1338,46 @@ const spawnFor = (handlers, declared = "@sub-small, @sub-work") =>
     roles: { "sub-small": "opencode-go/subq-savant-1.4-free", "sub-work": "openai-codex/gpt-6.2-sol" },
   }))
 
+test("onEveryStart refreshes a gone sub-small to a new primary and synchronizes chains and selectors", async () => {
+  const config = `modelRoles:
+  sub-small: opencode-go/old-free
+task:
+  agentModelOverrides:
+    scout: "@sub-small, @claude-small"
+    sonic: "@sub-small, @claude-small"
+    Explore: "@sub-small, @claude-small"
+    check: "@sub-small, @claude-small"
+    codebase-locator: "@sub-small, @claude-small"
+retry:
+  fallbackChains:
+    opencode-go/old-free: [ anthropic/claude-haiku-5-5 ]
+freeModelWatch:
+  onEveryStart: true
+`
+  const s = setup(config)
+  seedState(s.stateDir, {
+    checkedAt: NOW,
+    models: { "old-free": { ...FREE("no-training"), tools: true, deprecated: false } },
+  })
+  const models = [
+    model("zeta-free", "Zeta Free", 0, goTraining(false)),
+    model("alpha-free", "Alpha Free", 0, goTraining(false)),
+  ]
+  const pi = fakePi()
+  makeTestExtension({
+    stateDir: s.stateDir, configPath: s.configPath, now: () => NOW,
+    check: async () => run(s, syncModels(models)),
+  })(pi)
+  await pi.handlers.session_start({}, ctxOf())
+  assert.equal(await waitFor(() => readFileSync(s.configPath, "utf8").includes("sub-small: opencode-go/alpha-free")), true)
+  const out = readFileSync(s.configPath, "utf8")
+  assert.equal(renderedChain(out, "opencode-go/alpha-free"), "[ opencode-go/zeta-free, anthropic/claude-haiku-5-5 ]")
+  assert.equal(renderedChain(out, "opencode-go/zeta-free"), "[ anthropic/claude-haiku-5-5 ]")
+  assert.doesNotMatch(out, /opencode-go\/old-free:/)
+  for (const name of ["scout", "sonic", "Explore", "check", "codebase-locator"])
+    assert.equal(renderedOverride(out, name), '"@sub-small, opencode-go/zeta-free, @claude-small"', name)
+})
+
 test("onEveryStart refreshes despite recent state, assigns the first eligible tool model, and runs once per launch", async () => {
   const s = watchSetup()
   seedState(s.stateDir, { checkedAt: NOW, nextTryAfter: NOW + HOUR, models: { "old-free": FREE("no-training") } })
@@ -1372,7 +1412,7 @@ modelPresets:
   const s = watchSetup(`${config}\nfreeModelWatch:\n  onEveryStart: true\n`)
   seedState(s.stateDir, {
     checkedAt: NOW,
-    models: { "muse-free": { ...FREE("no-training", ["high"]), tools: true } },
+    models: { "muse-free": { ...FREE("no-training", ["high"]), tools: true, deprecated: false } },
   })
   const pi = fakePi()
   makeTestExtension({ stateDir: s.stateDir, configPath: s.configPath, now: () => NOW, check: async () => {} })(pi)
@@ -1396,7 +1436,7 @@ modelPresets:
   const s = watchSetup(`${config}\nfreeModelWatch:\n  onEveryStart: true\n`)
   seedState(s.stateDir, {
     checkedAt: NOW,
-    models: { "muse-free": { ...FREE("no-training", ["high"]), tools: true } },
+    models: { "muse-free": { ...FREE("no-training", ["high"]), tools: true, deprecated: false } },
   })
   const pi = fakePi()
   makeTestExtension({ stateDir: s.stateDir, configPath: s.configPath, now: () => NOW, check: async () => {} })(pi)

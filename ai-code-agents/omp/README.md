@@ -18,6 +18,29 @@ Setup configures only the default agent directory, `~/.omp/agent`. In omp v19.6.
 
 The target is not part of `all`. Existing customized `AGENTS.md`, `RULES.md` and `APPEND_SYSTEM.md` files are refused, not overwritten; move them aside and rerun.
 
+### Opt-in Codex standby runtime (this checkout only)
+
+From the repository root, provision the pinned source runtime once, then launch it with:
+
+```sh
+ai-code-agents/omp/runtime/bootstrap.sh
+ai-code-agents/omp/runtime/omp-codex-standby
+```
+
+The launcher uses OMP **19.8.14** from `runtime/`, overlays this checkout's
+`codex-guard`, `codex-standby`, `codex-usage-switch` and `session-slots` over the
+ordinary agent directory, and keeps every other config file and extension visible.
+Each affected extension is passed explicitly and loader realpath de-duplication
+registers it once. It does not edit the ordinary `~/.omp/agent` tree or persist
+standby state; the temporary overlay is removed when the process exits.
+
+This is an opt-in launcher: ordinary `omp` remains unchanged. It requires npm
+(and Bun >=1.4.4, installed by the bootstrap dependency lock) and network access
+for the initial `npm pack`/dependency install. Use `--help` or append normal OMP
+arguments after the launcher. The wrapper currently targets the default
+`PI_CODING_AGENT_DIR`/`~/.omp/agent`; named OMP profiles need their own agent
+directory selected with `PI_CODING_AGENT_DIR`.
+
 ## What gets linked into `~/.omp/agent/`
 
 | Target | Source | Notes |
@@ -344,6 +367,23 @@ inside the reserve, before any request). `omp/extensions/codex-guard/` adds one 
   - The duration is read from `config.yml` each time the state is read, so editing `guardOffHours` mid-session does
     not make a valid expiry look too far ahead.
 - Not tested live: a real omp session with the command typed, and omp's reserve against a real Codex plan.
+
+## Codex standby
+
+`omp/extensions/codex-standby/` is loaded by the opt-in launcher above. It holds
+new Codex attempts when fresh five-hour usage is **10% or less** (including exactly
+10%), lets in-flight work finish, and resumes after a fresh report says usage is
+above 10%. Missing, stale or reset usage fails closed. `/codex-standby on|off|status`
+controls only the current session; it never writes Guard/config state, switches to
+Claude, or changes another session. The hold applies before each physical retry,
+so a completed tool side effect is not replayed.
+
+Only `openai-codex` calls are held: non-Codex calls (the Claude main loop and Claude subagents) are not held and keep their retry fallback chains.
+
+It is deliberately separate from the normal `omp` command. The launcher is
+tested offline with synthetic usage and an isolated HOME; the PTY test uses
+explicit `--extension` paths. Live quota, provider billing, long reset waits and
+multi-profile discovery are not covered.
 
 ## Session slots
 

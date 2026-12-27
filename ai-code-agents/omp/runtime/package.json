@@ -1,0 +1,14 @@
+{
+  "name": "dfwsc-omp-source-runtime",
+  "private": true,
+  "version": "19.8.14",
+  "type": "module",
+  "scripts": {
+    "test": "bun test --preload ./test/network-guard.mjs"
+  },
+  "dependencies": {
+    "@oh-my-pi/pi-ai": "file:packages/pi-ai",
+    "@oh-my-pi/pi-coding-agent": "file:packages/coding-agent",
+    "bun": "1.4.4"
+  }
+}

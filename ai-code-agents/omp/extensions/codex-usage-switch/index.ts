@@ -345,13 +345,13 @@ export function makeExtension(deps: Deps = {}) {
       return g.off
     }
 
-    const check = async (ctx: any) => {
+    const check = async (ctx: any, midTurn = false) => {
       if (ctx?.agent?.kind === "sub") return
       try {
-        if (typeof ctx?.isIdle === "function" && !ctx.isIdle()) return
+        if (!midTurn && typeof ctx?.isIdle === "function" && !ctx.isIdle()) return
         // Read the guard first, for any parent model and before usage is read, so the "back on" line is not lost to
         // an early return (a hand-picked Claude model, unreadable usage). It never changes a model.
-        const guardOff = await guardNow(ctx, true)
+        const guardOff = (await guardNow(ctx, true)) || !!ctx?.codexStandby?.isEnabled?.() || ctx?.codexStandby?.enabled === true
         const model = keyOf(ctx?.model)
         if (!model) return
         const isCodex = model.startsWith(`${CODEX_PROVIDER}/`)
@@ -392,6 +392,7 @@ export function makeExtension(deps: Deps = {}) {
 
     pi.on("session_start", async (_event, ctx) => {
       state = newState()
+      ctx?.codexStandby?.setBeforeDispatch?.(() => check(ctx, true))
       savedThinking = undefined
       loaded = undefined
       warned = false
@@ -414,7 +415,7 @@ export function makeExtension(deps: Deps = {}) {
         const reports = [...(await readReports(ctx, CODEX_PROVIDER)), ...(await readReports(ctx, "anthropic"))]
         const chains = await readChains(ctx)
         const slot = slotOf(event) // the declared role (event.modelRole); patterns are already resolved ids
-        const guardOff = await guardNow(ctx, false)
+        const guardOff = (await guardNow(ctx, false)) || !!ctx?.codexStandby?.isEnabled?.() || ctx?.codexStandby?.enabled === true
         const out = subagentChoice(subStates[slot] ?? newState(), { patterns, roles: roles ?? (await readRoles(ctx)), reports, chains, now: now(), thresholds: await thresholds(ctx, slot), guardOff })
         subStates[slot] = out.state
         if (out.line) tell(ctx, out.line)

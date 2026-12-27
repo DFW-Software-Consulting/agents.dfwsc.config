@@ -76,7 +76,9 @@ export function makeExtension(deps: Deps = {}) {
         const model = ctx?.model?.provider && ctx?.model?.id ? `${ctx.model.provider}/${ctx.model.id}` : undefined
         const reports = codex && claude ? [...codex, ...claude] : []
         const guard = readGuard(guardPath, now(), resolveGuardMs(rawThresholds).ms)
-        const text = formatScreen(buildRows({ model, agentLines, roles, chains, reports, now: now(), slotThresholds, guardOff: guard.off }), { guardOffUntil: guard.off ? guard.until : undefined, reserveLifted: reserveLifted(ctx) })
+        const standby = !!ctx?.codexStandby?.isEnabled?.() || ctx?.codexStandby?.enabled === true
+        const guardOff = guard.off || standby
+        const text = formatScreen(buildRows({ model, agentLines, roles, chains, reports, now: now(), slotThresholds, guardOff }), { guardOffUntil: guard.off ? guard.until : undefined, reserveLifted: reserveLifted(ctx) || standby })
         const ui = ctx.ui
         if (typeof ui?.confirm !== "function") {
           ui?.notify?.(`Session slots\n${text.replace(/\n\nKeep these.*$/, "")}`, "info")

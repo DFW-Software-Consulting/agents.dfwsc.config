@@ -42,7 +42,7 @@ index a81966b..e6e1f1c 100644
  	 * Answer the open interactive plan review as if the operator picked `choice` in it.
  	 * `refine` needs non-empty `input.feedback`, which is sent as the next planning prompt.
 diff --git a/src/sdk.ts b/src/sdk.ts
-index 5004584..64d9030 100644
+index 5004584..e2b519f 100644
 --- a/src/sdk.ts
 +++ b/src/sdk.ts
 @@ -19,7 +19,6 @@ import {
@@ -185,7 +185,7 @@ index 5004584..64d9030 100644
  		);
  		// A dialog waits for the user, not the agent: the session lets the display sleep while one is open.
  		const trackUserWait: UserWaitTracker = dialog => (hasSession ? session.waitForUser(dialog) : dialog());
-@@ -5707,30 +5803,65 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
+@@ -5707,30 +5803,69 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
  				!getProviderHooks(streamModel.provider)?.stream &&
  				getCustomApi(streamModel.api) !== undefined;
  			const outbound = directContext ? (secretWire?.projectContext(context) ?? context) : context;
@@ -213,9 +213,15 @@ index 5004584..64d9030 100644
 -							)),
 -				}),
 -			);
-+			const standbyEnabled = isCodexStandbyEnabled();
++			const standbyState = isCodexStandbyEnabled();
++			// Standby holds only openai-codex calls; the model actually dispatched decides, and the main
++			// loop dispatches the session's current model.
++			const dispatchedModel = () =>
++				streamOptions?.codexStandbyMainLoop ? (session?.model ?? streamModel) : streamModel;
++			const dispatchesCodex = dispatchedModel().provider === "openai-codex";
++			const standbyEnabled = standbyState && dispatchesCodex;
 +			const shouldAttachStandby =
-+				standbyEnabled ||
++				standbyState ||
 +				standbyWasActivated ||
 +				boundCodexStandby !== undefined ||
 +				inheritedCodexStandby !== undefined ||
@@ -247,7 +253,7 @@ index 5004584..64d9030 100644
 +								)),
 +					}),
 +				);
-+			const needsStandbyBoundary = standbyEnabled || standbyWasActivated;
++			const needsStandbyBoundary = standbyEnabled || (standbyWasActivated && dispatchesCodex);
 +			const stream = needsStandbyBoundary
 +				? (() => {
 +					const outer = new AssistantMessageEventStream();
@@ -255,9 +261,7 @@ index 5004584..64d9030 100644
 +						try {
 +							if (standbyEnabled) await codexStandby(streamOptions?.signal);
 +							else await liveStandbyReroute?.();
-+							const inner = await dispatch(
-+								streamOptions?.codexStandbyMainLoop ? session?.model ?? streamModel : streamModel,
-+							);
++							const inner = await dispatch(dispatchedModel());
 +							outer.forwardLocalWorkFrom(inner);
 +							for await (const event of inner) {
 +								outer.push(event);
@@ -275,7 +279,7 @@ index 5004584..64d9030 100644
  			if (!obfuscator) return stream;
  			const scrub = (inner: AssistantMessageEventStream) =>
  				obfuscator.withOutputRedaction(() => obfuscateProviderStream(obfuscator, inner, secretWire?.canonicalize));
-@@ -5871,6 +6002,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
+@@ -5871,6 +6006,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
  					conversationStreamFn(streamModel, requestContext, {
  						...merged,
  						...request.instrument(merged),
@@ -283,7 +287,7 @@ index 5004584..64d9030 100644
  						...(fallbackCreditRedemption !== undefined ? { fallbackCreditRedemption } : {}),
  						onPayload: (payload, payloadModel, signal) => {
  							session.markPromptCacheDispatched(requestContext);
-@@ -6299,6 +6431,8 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
+@@ -6299,6 +6435,8 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
  			thinkingLevelCeiling: options.thinkingLevelCeiling,
  			assertDispatchModel: options.assertDispatchModel,
  			disableModelFallback: options.disableModelFallback,
@@ -349,7 +353,7 @@ index d67586e..14d616e 100644
  			isStreaming: () => this.isStreaming,
  			isSessionTransitioning: () => this.isSessionTransitioning,
 diff --git a/src/task/executor.ts b/src/task/executor.ts
-index d7c62f7..14841a8 100644
+index d7c62f7..888d705 100644
 --- a/src/task/executor.ts
 +++ b/src/task/executor.ts
 @@ -696,6 +696,9 @@ export interface ExecutorOptions {
@@ -362,15 +366,36 @@ index d7c62f7..14841a8 100644
  	/** Secret tokens the spawning session has authorized for this child. */
  	inheritedNamedSecrets?: CreateAgentSessionOptions["inheritedNamedSecrets"];
  	/** Match the parent registry's keyed placeholder scope. */
-@@ -5413,6 +5416,7 @@ function createWarmSubagentReviver(capture: WarmReviveCapture): AgentReviver {
+@@ -5406,13 +5409,27 @@ function createWarmSubagentReviver(capture: WarmReviveCapture): AgentReviver {
+ 		const sessionLocalModel = capture.perCallModel ? undefined : reopened.getSessionLocalModelChange()?.model;
+ 		try {
+ 			try {
++				const reviveSettings = restoreSubagentSettings(capture.settings);
+ 				const options = buildSubagentSessionOptions(
+ 					capture.spec,
+-					restoreSubagentSettings(capture.settings),
++					reviveSettings,
+ 					reopened,
  					expectedAgentRef,
  					mcpFollower,
  				);
-+				await options.codexStandby?.();
++				// Standby holds only a Codex child; other providers revive immediately.
++				const reviveModel =
++					sessionLocalModel !== undefined
++						? resolveModelOverride([sessionLocalModel], capture.spec.options.modelRegistry, reviveSettings).model
++						: (options.model ??
++							(options.modelPattern === undefined
++								? undefined
++								: resolveModelOverride(
++										[options.modelPattern].flat(),
++										capture.spec.options.modelRegistry,
++										reviveSettings,
++									).model));
++				if (reviveModel?.provider === "openai-codex") await options.codexStandby?.();
  				({ session: revived } = await createAgentSession({
  					...options,
  					initialSkillVisibility: capture.skillVisibility ?? EMPTY_SKILL_VISIBILITY,
-@@ -6160,6 +6164,8 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
+@@ -6160,6 +6177,8 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
  					strictJobScope: pendingJobs?.mode !== "handoff",
  					timedPromotion: options.timedPromotion,
  					inheritedSessionAgents: options.inheritedSessionAgents,
@@ -379,11 +404,11 @@ index d7c62f7..14841a8 100644
  					inheritedNamedSecrets: options.inheritedNamedSecrets,
  					inheritedSecretKeyDir: options.inheritedSecretKeyDir,
  					model,
-@@ -6280,6 +6286,7 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
+@@ -6280,6 +6299,7 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
  			let modelFallbackMessage: string | undefined;
  			let sessionPromise: Promise<CreateAgentSessionResult> | undefined;
  			try {
-+				await options.codexStandby?.(options.signal);
++				if (model?.provider === "openai-codex") await options.codexStandby?.(options.signal);
  				sessionPromise = createAgentSession(
  					buildSubagentSessionOptions(sessionSpec, subagentSettings, sessionManager, null, mcpFollower, {
  						workPoolYieldItems: options.workPoolYieldItems ?? [],

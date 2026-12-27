@@ -28,6 +28,7 @@ type FixtureOptions = {
   initialRemaining?: number;
   codexOutcome?: Outcome;
   claudeOutcome?: Outcome;
+  mainModel?: "codex" | "claude";
 };
 type UsageReport = {
   provider: string;
@@ -308,7 +309,7 @@ async function fixture(options: FixtureOptions = {}) {
       agentDir,
       modelRegistry,
       authStorage,
-      model,
+      model: options.mainModel === "claude" ? fallback : model,
       settings,
       disableExtensionDiscovery: true,
       enableMCP: false,
@@ -515,5 +516,20 @@ test("aborted held dispatch settles as aborted and is not sent when standby auto
     assert.deepEqual(fx.admitted, [], "automatic release must not revive an aborted request");
     assert.deepEqual(fx.errors, []);
     fx.assertOfflineOnly(false);
+  } finally { await fx.close(); }
+});
+
+test("standby on at 8% dispatches a Claude main-loop model immediately while Codex stays held", async () => {
+  const fx = await fixture({ mainModel: "claude" });
+  try {
+    await fx.runStandby("on");
+    fx.setCodexReport(8, fx.reset);
+    assert.match(await fx.status(), /^Codex Standby: on — standby \(8% remaining/);
+    const { settled } = fx.send("claude main loop probe");
+    await expectPromptCompleted(settled, fx.session.messages, "Claude under Codex standby");
+    assert.deepEqual(fx.admitted, [claude], "Claude must dispatch without waiting for Codex usage");
+    assert.equal(fx.clock.waiting, 0, "a Claude request must not register a standby wait");
+    assert.deepEqual(fx.errors, []);
+    fx.assertOfflineOnly(true);
   } finally { await fx.close(); }
 });

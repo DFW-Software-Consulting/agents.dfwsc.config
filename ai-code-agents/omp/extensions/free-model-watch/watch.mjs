@@ -344,6 +344,10 @@ function syncFreeRoutesLocked(configPath, prev, next) {
   // A legacy or damaged cache has no trustworthy capability metadata. Do not rewrite a last-good config
   // from an incomplete cache; only a successful catalog refresh can establish these fields.
   if (Object.values(next.models ?? {}).some((model) => typeof model?.tools !== "boolean" || typeof model?.deprecated !== "boolean")) return false
+  const subSmallValues = before.split("\n")
+    .map((line) => /^\s+sub-small:\s*([^#\s]+)/.exec(line)?.[1])
+    .filter(Boolean)
+  if (!subSmallValues.length || subSmallValues.some((value) => !value.startsWith("opencode-go/"))) return false
   const eligible = Object.entries(next.models ?? {})
     .filter(([id, model]) => validId(id) && model?.tools === true && model?.deprecated !== true &&
       (model?.terms === "no-training" || (allowTrains && model?.terms === "trains")))
@@ -687,7 +691,8 @@ export function autoSwitch({ stateDir, configPath, now = Date.now(), lockStaleMs
     if (!goneIds.size) return { reason: "no role model is known to be gone" }
     const from = [...goneIds].join(", ")
     const to = Object.keys(state.models)
-      .filter((id) => validId(id) && !goneIds.has(id) && state.models[id].terms === "no-training")
+      .filter((id) => validId(id) && !goneIds.has(id) && state.models[id].tools === true &&
+        state.models[id].deprecated === false && state.models[id].terms === "no-training")
       .sort()[0]
     if (!to) return { from, reason: "no no-training free model is available to switch to" }
     const r = useModel({ stateDir, configPath, model: to, now, roles: AUTO_ROLES, fromIds: goneIds, beforeWrite })

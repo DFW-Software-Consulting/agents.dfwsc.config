@@ -605,7 +605,12 @@ test("extension: in print mode (hasUI false) the check runs but the news stays u
 // ---- automatic switch of sub-small ------------------------------------------------------------------------
 const FREE = (terms, efforts = []) => ({ name: "n", terms, efforts })
 // The role model has been missing from two successful checks (the switch needs that); tests of the old one-check behaviour were updated to seed it.
-const seedFree = (stateDir, models) => seedState(stateDir, { models, missing: { "subq-savant-1.4-free": 2 } })
+const seedFree = (stateDir, models) => seedState(stateDir, {
+  models: Object.fromEntries(Object.entries(models).map(([id, model]) => [id, {
+    ...model, tools: model.tools ?? true, deprecated: model.deprecated ?? false,
+  }])),
+  missing: { "subq-savant-1.4-free": 2 },
+})
 const autoSetup = (models, config = CONFIG) => {
   const s = setup(config)
   seedFree(s.stateDir, models)
@@ -657,6 +662,23 @@ test("autoSwitch: never picks a paid, trains, unknown or non-opencode-go model, 
   assert.equal(W.autoSwitch({ ...s2, now: NOW }).to, undefined, "a non-opencode-go sub-small is not touched")
 })
 
+test("autoSwitch: never picks a non-tool or deprecated no-training model", () => {
+  const s = setup()
+  seedState(s.stateDir, {
+    checkedAt: NOW,
+    models: {
+      "bad-tools-free": { ...FREE("no-training"), tools: false, deprecated: false },
+      "old-free": { ...FREE("no-training"), tools: true, deprecated: true },
+    },
+    missing: { "subq-savant-1.4-free": 2 },
+  })
+  const before = readFileSync(s.configPath, "utf8")
+  const r = W.autoSwitch({ ...s, now: NOW })
+  assert.equal(r.to, undefined)
+  assert.match(r.reason, /no no-training/i)
+  assert.equal(readFileSync(s.configPath, "utf8"), before)
+})
+
 test("autoSwitch: no successful check yet (empty or failed state) -> nothing happens", () => {
   const s = setup()
   assert.equal(W.autoSwitch({ ...s, now: NOW }).to, undefined)
@@ -683,9 +705,14 @@ test("extension: at session start the switch is made from saved state and the us
 
 test("extension: after a background check finds the model gone, the switch is made then", async () => {
   const s = setup()
-  seedState(s.stateDir, { checkedAt: NOW - 7 * HOUR, models: { "subq-savant-1.4-free": FREE("no-training") }, missing: { "subq-savant-1.4-free": 1 } })
+  seedState(s.stateDir, { checkedAt: NOW - 7 * HOUR, models: { "subq-savant-1.4-free": { ...FREE("no-training"), tools: true, deprecated: false } }, missing: { "subq-savant-1.4-free": 1 } })
   const ctx = ctxOf()
-  const models = [model("muse-ember-1.1-free", "Muse Ember 1.1", 0, goTraining(false)), model("deepseek-v4.1-flash", "DS", 0.15)]
+  const models = [
+    model("muse-ember-1.1-free", "Muse Ember 1.1", 0, {
+      ...goTraining(false), capabilities: { tools: { supported: true } },
+    }),
+    model("deepseek-v4.1-flash", "DS", 0.15),
+  ]
   await start(makeExtension({ stateDir: s.stateDir, configPath: s.configPath, now: () => NOW, fetchImpl: fakeFetch({ models }) }), ctx)
   assert.ok(await waitFor(() => readFileSync(s.configPath, "utf8").includes("sub-small: opencode-go/muse-ember-1.1-free")))
 })
@@ -742,7 +769,12 @@ test("autoSwitch default: a default that is still free causes no write", () => {
 
 // ---- auto-switch: only models known to have been free, two checks, presets, one writer -----------------------
 const GONE2 = { missing: { "old-free": 2 } }
-const seedGone = (stateDir, models, over = GONE2) => seedState(stateDir, { models, ...over })
+const seedGone = (stateDir, models, over = GONE2) => seedState(stateDir, {
+  models: Object.fromEntries(Object.entries(models).map(([id, model]) => [id, {
+    ...model, tools: model.tools ?? true, deprecated: model.deprecated ?? false,
+  }])),
+  ...over,
+})
 const ROLES_CONFIG = `# top
 modelRoles:
   default: anthropic/x:high
@@ -808,7 +840,10 @@ test("autoSwitch presets: a preset holding the gone model triggers the switch ev
   assert.ok(readFileSync(s.configPath, "utf8").includes("  sub-small: openai-codex/c"))
 })
 
-const listWithout = (...ids) => ["a-free", "zeta-free"].filter((i) => !ids.includes(i)).map((i) => model(i, i === "zeta-free" ? "Zeta" : "A", 0, goTraining(false)))
+const listWithout = (...ids) => ["a-free", "zeta-free"].filter((i) => !ids.includes(i)).map((i) =>
+  model(i, i === "zeta-free" ? "Zeta" : "A", 0, {
+    ...goTraining(false), capabilities: { tools: { supported: true } },
+  }))
 const ZDOCS = docs({ Zeta: DOCS_ITEMS["SubQ Savant 1.4 Free"], A: DOCS_ITEMS["SubQ Savant 1.4 Free"] })
 const CFG_A = "modelRoles:\n  sub-small: opencode-go/a-free\n"
 
@@ -1161,6 +1196,24 @@ test("syncCachedRoutes applies trusted cached state without a network fetch", ()
   const out = readFileSync(s.configPath, "utf8")
   assert.equal(renderedChain(out, "opencode-go/subq-savant-1.4-free"), "[ opencode-go/alpha-free, anthropic/claude-haiku-5-5 ]")
 })
+test("syncCachedRoutes respects an explicit non-Go or absent sub-small choice", () => {
+  for (const config of [
+    SMALL_SYNC_CONFIG.replace("sub-small: opencode-go/subq-savant-1.4-free", "sub-small: anthropic/claude-haiku-5-5"),
+    SMALL_SYNC_CONFIG.replace("  sub-small: opencode-go/subq-savant-1.4-free\n", ""),
+  ]) {
+    const s = setup(config)
+    seedState(s.stateDir, {
+      checkedAt: NOW,
+      models: {
+        "subq-savant-1.4-free": { ...FREE("no-training"), tools: true, deprecated: false },
+        "alpha-free": { ...FREE("no-training"), tools: true, deprecated: false },
+      },
+    })
+    assert.equal(W.syncCachedRoutes({ stateDir: s.stateDir, configPath: s.configPath }).changed, false)
+    assert.equal(readFileSync(s.configPath, "utf8"), config)
+  }
+})
+
 test("legacy cached models without capability metadata leave config unchanged until a successful refresh", async () => {
   const s = setup(SMALL_SYNC_CONFIG)
   const before = readFileSync(s.configPath, "utf8")

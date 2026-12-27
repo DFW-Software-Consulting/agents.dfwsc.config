@@ -37,9 +37,9 @@ const TAGS = /<(?=\/?(?:output|task-result|task-summary)\b)/gi
 const NOT_SAVED = "[hidden-reply NOT SAVED]\nThe draft was not saved, so there is nothing to expand for this attempt and the drafter's own hand-back was discarded."
 const WITHHELD = "The reply-drafter result layout was not recognised, so the task result was withheld instead of shown uncapped."
 
-// Soft workflow for long replies. `reply-drafter` (a `blocking: true` agent, so its result comes back inside the
+// Soft workflow for every ordinary reply. `reply-drafter` (a `blocking: true` agent, so its result comes back inside the
 // `task` call itself) saves the full draft with `hidden_reply_save`, which mints the id and stores the text privately,
-// and hands back a short preview. The `task` result is then rewritten here, before the parent sees it: the marker comes
+// and hands back a bounded preview. The `task` result is then rewritten here, before the parent sees it: the marker comes
 // from what the host really saved, never from the child's text, and the handback is cut to CAP code points. A bare
 // `expand` or `/expand [id]` shows a saved draft without a model call. omp 19.8.14 has no hook that holds an ordinary
 // reply before display, so nothing here gates anything but this delegated handback.

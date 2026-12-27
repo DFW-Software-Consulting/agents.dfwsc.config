@@ -22,13 +22,14 @@ test.after(() => made.forEach((d) => rmSync(d, { recursive: true, force: true })
 const freePort = () => new Promise((resolve, reject) => { const s = createServer(); s.once("error", reject); s.listen(0, "127.0.0.1", () => { const { port } = s.address(); s.close(() => resolve(port)) }) })
 
 // One omp process and one mock endpoint. `say(prompt)` sends a prompt and resolves when the session is quiet again.
-async function host({ background = false } = {}) {
+async function host({ background = false, append = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "hr-host-")); made.push(dir)
   const port = await freePort()
   const agentDir = join(dir, ".omp", "agent"); mkdirSync(join(agentDir, "agents"), { recursive: true })
   const work = join(dir, "work"); mkdirSync(work)
   const agentFile = readFileSync(join(root, "agents/reply-drafter.md"), "utf8")
   writeFileSync(join(agentDir, "agents/reply-drafter.md"), background ? agentFile.replace(/^blocking: true\n/m, "") : agentFile)
+  if (append) writeFileSync(join(agentDir, "APPEND_SYSTEM.md"), readFileSync(join(root, "APPEND_SYSTEM.md"), "utf8"))
   // A second blocking agent, so a sibling task shares the one `task` result envelope with the drafter.
   writeFileSync(join(agentDir, "agents/sibling.md"), "---\nname: sibling\ndescription: test sibling\ntools: read\nblocking: true\n---\nReply with the word noop.\n")
   writeFileSync(join(agentDir, "models.yml"), `providers:\n  mock:\n    baseUrl: http://127.0.0.1:${port}/v1\n    apiKey: dummy\n    api: openai-completions\n    models:\n      - id: mock\n        name: Mock\n        input: [text]\n        contextWindow: 128000\n        maxTokens: 8000\n`)
@@ -37,7 +38,10 @@ async function host({ background = false } = {}) {
   const env = { PATH: process.env.PATH, HOME: dir, PI_NO_TITLE: "1", MOCK_LOG: logFile, MOCK_PORT: String(port), HR_RECORD: join(dir, "raw.log") }
   const mock = spawn("node", [join(here, "fixtures/hidden-reply-mock-model.mjs")], { env, stdio: ["ignore", "pipe", "inherit"] })
   await new Promise((r) => mock.stdout.once("data", r))
-  const omp = spawn("omp", ["--mode", "rpc", "--no-ui", "--offline", "--no-skills", "--no-rules", "--no-context-files", "--no-lsp", "--model", "mock/mock", "-e", join(here, "fixtures/hidden-reply-recorder.ts"), "-e", join(root, "extensions/hidden-reply/index.ts")], { cwd: work, env, stdio: ["pipe", "pipe", "pipe"] })
+  const args = ["--mode", "rpc", "--no-ui", "--offline", "--no-skills", "--no-context-files", "--no-lsp", "--model", "mock/mock"]
+  if (append) args.push("--append-system-prompt", join(agentDir, "APPEND_SYSTEM.md"))
+  args.push("-e", join(here, "fixtures/hidden-reply-recorder.ts"), "-e", join(root, "extensions/hidden-reply/index.ts"))
+  const omp = spawn("omp", args, { cwd: work, env, stdio: ["pipe", "pipe", "pipe"] })
   const events = []
   let buf = ""
   omp.stdout.on("data", (d) => { buf += d; let i; while ((i = buf.indexOf("\n")) >= 0) { const line = buf.slice(0, i); buf = buf.slice(i + 1); try { events.push(JSON.parse(line)) } catch {} } })
@@ -51,7 +55,7 @@ async function host({ background = false } = {}) {
     omp.stdin.write(`${JSON.stringify({ id, type: "prompt", message })}\n`)
     const resp = await waitFor((e) => e.type === "response" && e.id === id, `response to ${message}`)
     assert.equal(resp.success, true, JSON.stringify(resp))
-    if (!message.startsWith("draft:")) {
+    if (/^\/expand(?:\s|$)/i.test(message) || message.trim().toLowerCase() === "expand") {
       await waitFor((e) => events.indexOf(e) >= mark && e.type === "message_end" && /^hidden-reply-/.test(e.message?.customType ?? ""), `extension reply to ${message}`, 15000)
     } else {
       await waitFor((e) => events.indexOf(e) >= mark && e.type === "agent_end", `agent_end for ${message}`)
@@ -73,6 +77,32 @@ const handbacks = (evs) => evs.filter((e) => e.type === "message_end" && (e.mess
 const outputOf = (t) => /<output>\n([\s\S]*?)\n<\/output>/.exec(t)?.[1]
 const extensionRows = (evs) => evs.filter((e) => e.type === "message_end" && /^hidden-reply-/.test(e.message?.customType ?? "")).map((e) => ({ kind: e.message.customType, text: text(e.message) }))
 const FULL = "TAILMARK-9f3c"
+
+test("ordinary short and long prompts use the default drafter, while expand stays local", { skip: !hasOmp && "omp is not installed", timeout: 240000 }, async () => {
+  const h = await host({ append: true })
+  try {
+    const short = await h.say("Give me a brief greeting.")
+    const shortBack = handbacks(short)
+    assert.equal(shortBack.length, 1, "short ordinary reply used a blocking task")
+    assert.ok(outputOf(shortBack[0]).startsWith("[hidden-reply id="), "short reply is the saved preview")
+    const long = await h.say("Write a report about this topic. " + "detail ".repeat(220))
+    const longBack = handbacks(long)
+    assert.equal(longBack.length, 1, "long ordinary reply used a blocking task")
+    const out = outputOf(longBack[0])
+    assert.ok(/^\[hidden-reply id=hr-[a-f0-9]{12}\]\n/.test(out), "parent gets the host-minted marker")
+    assert.ok([...out].length <= 1000 && out.includes("TAILMARK-9f3c") === false, "parent gets only bounded preview without full tail")
+    const reqs = h.requests()
+    const taskReqs = reqs.filter((r) => r.tools.includes("task"))
+    assert.ok(taskReqs.some((r) => r.text.includes("Give me a brief greeting.")), "parent task call for short prompt")
+    assert.ok(taskReqs.some((r) => r.text.includes("Write a report")), "parent task call for long prompt")
+    const childReqs = reqs.filter((r) => !r.tools.includes("task") && r.text.includes("MODE:"))
+    assert.ok(childReqs.length > 0 && childReqs.every((r) => !r.text.includes("**Ordinary replies:**")), "default instruction is not passed to child")
+    const before = reqs.length
+    const expanded = extensionRows(await h.say("expand"))
+    assert.ok(expanded[0]?.text.includes(FULL), "bare expand retrieves the full saved draft")
+    assert.equal(h.requests().length, before, "expand does not spawn a drafter or call the model")
+  } finally { h.stop() }
+})
 
 test("child save -> real task result -> expand: the parent gets at most 1000 code points and expand shows the whole draft", { skip: !hasOmp && "omp is not installed", timeout: 180000 }, async () => {
   const h = await host()

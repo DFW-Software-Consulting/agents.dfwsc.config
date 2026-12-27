@@ -27,11 +27,13 @@ createServer((req, res) => {
     appendFileSync(log, `${JSON.stringify({ tools, text: all })}\n`)
     if (tools.includes("task")) { // the main session
       const m = /draft:(\w+)/.exec(flat(last.content))
-      if (last.role === "user" && m) {
-        const drafter = { name: "Drafter", agent: "reply-drafter", solutionSpace: "long prose", task: `Draft a long report and save it. MODE:${m[1]}\n\nModel reason: needs prose.\n\nDone when:\n- saved` }
+      const defaulted = all.includes("**Ordinary replies:**") && /delegate\s+to\s+blocking\s+`reply-drafter`/i.test(all)
+      if (last.role === "user" && (m || defaulted)) {
+        const mode = m?.[1] ?? (flat(last.content).length > 1000 ? "full" : "short")
+        const drafter = { name: "Drafter", agent: "reply-drafter", solutionSpace: "long prose", task: `Draft a long report and save it. MODE:${mode}\n\nModel reason: needs prose.\n\nDone when:\n- saved` }
         // "inject": a sibling task from another agent runs in the same call, so its output must survive untouched.
         const sibling = { name: "Sibling", agent: "sibling", solutionSpace: "one word", task: "Reply with the word noop. MODE:plain\n\nModel reason: trivial.\n\nDone when:\n- said" }
-        return sse(res, call("task", { context: "Draft a long reply.", tasks: m[1] === "inject" ? [drafter, sibling] : [drafter] }))
+        return sse(res, call("task", { context: "Draft a long reply.", tasks: mode === "inject" ? [drafter, sibling] : [drafter] }))
       }
       return sse(res, say("main done"))
     }
@@ -52,7 +54,7 @@ createServer((req, res) => {
       }
       if (last.role === "user" && !/system-interrupt/.test(flat(last.content))) {
         if (mode === "nosave") return sse(res, say(hand("[hidden-reply id=hr-nosave000000]")))
-        const text = mode === "big" ? "x".repeat(1_048_577) : DRAFT
+        const text = mode === "big" ? "x".repeat(1_048_577) : mode === "short" ? "brief reply" : DRAFT
         if (tools.includes("hidden_reply_save")) return sse(res, call("hidden_reply_save", { text }))
         if (tools.includes("write")) return sse(res, call("write", { path: "local://hidden-reply/hr-1a2b3c4d.md", content: text }))
       }

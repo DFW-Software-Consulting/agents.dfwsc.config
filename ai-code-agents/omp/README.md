@@ -371,13 +371,14 @@ inside the reserve, before any request). `omp/extensions/codex-guard/` adds one 
 
 ## Hidden long replies
 
-A soft workflow for replies over 1000 Unicode code points. It is not a hard gate: omp 19.8.14 has no
-hook that holds an ordinary reply before it is displayed, so nothing stops a session from printing a
-long reply. The workflow caps one thing, the hand-back of the `reply-drafter` subagent, and shows the
-full draft only on request.
+A soft default for every ordinary user-facing final reply, including short replies. It is not a hard
+gate: omp 19.8.14 has no hook that holds an ordinary reply before it is displayed, so direct model
+output may still stream. The workflow bounds the `reply-drafter` hand-back and shows the full draft
+only on request; it does not claim a hard pre-display cap.
 
-1. The main session delegates the drafting to `reply-drafter` (`omp/agents/reply-drafter.md`). The
-   agent is `blocking: true`, so omp runs it inside the `task` call and the settled result comes back
+1. Before each ordinary final reply, the main session delegates composition to `reply-drafter`
+   (`omp/agents/reply-drafter.md`). Native `expand`, tool-only turns and child sessions are excluded.
+   The agent is `blocking: true`, so omp runs it inside the `task` call and the settled result comes back
    as that call's own tool result. (A background `task` spawn returns at once and its result arrives
    later as an async-result message that no extension hook can rewrite; that is why the agent is
    blocking.) Its only tool is `hidden_reply_save`, registered by `omp/extensions/hidden-reply/` and

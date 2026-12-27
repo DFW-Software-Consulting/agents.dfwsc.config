@@ -124,7 +124,8 @@ heading. omp creates its own databases under `~/.omp/agent` the first time it ru
 antipattern-sniffer, backend-architect, check, codebase-analyzer, codebase-locator,
 context-synthesis, database-optimizer, deployment-engineer, devops-troubleshooter,
 executor, frontend-developer, general-purpose, git-workflow, orchestrator,
-performance-engineer, test-automator). Setup links the folder to
+performance-engineer, test-automator) plus the omp-native `reply-drafter` (see
+[Hidden replies](#hidden-replies)). Setup links the folder to
 `~/.omp/agent/agents`. omp does not read `~/.claude/agents` (different schema).
 
 Tool names map one to one: `Read` to `read`, `Glob` to `glob`, `Grep` to `grep`,
@@ -367,6 +368,93 @@ inside the reserve, before any request). `omp/extensions/codex-guard/` adds one 
   - The duration is read from `config.yml` each time the state is read, so editing `guardOffHours` mid-session does
     not make a valid expiry look too far ahead.
 - Not tested live: a real omp session with the command typed, and omp's reserve against a real Codex plan.
+
+## Hidden replies
+
+A soft default for every ordinary user-facing final reply, including short replies. It is not a hard
+gate: omp 19.8.14 has no hook that holds an ordinary reply before it is displayed, so direct model
+output may still stream. The workflow bounds the `reply-drafter` hand-back and shows the full draft
+only on request; it does not claim a hard pre-display cap.
+
+1. Before each ordinary final reply, the main session delegates composition to `reply-drafter`
+   (`omp/agents/reply-drafter.md`). Native `expand`, tool-only turns and child sessions are excluded.
+   The agent is `blocking: true`, so omp runs it inside the `task` call and the settled result comes back
+   as that call's own tool result. (A background `task` spawn returns at once and its result arrives
+   later as an async-result message that no extension hook can rewrite; that is why the agent is
+   blocking.) Its only tool is `hidden_reply_save`, registered by `omp/extensions/hidden-reply/` and
+   usable by this agent alone. The tool mints the id (`hr-` and 12 random hex digits, never chosen by a
+   model), stores the full draft in `<session artifacts>/hidden-reply/<id>.md` (folder `0700`, file
+   `0600`) and returns the marker `[hidden-reply id=<id>]`. A draft over 1 MiB, an empty draft, or a
+   folder that is a symlink, owned by someone else or not made private is refused and nothing is written.
+2. The agent hands back a marker, the acceptance lines the existing handback gate wants and a preview,
+   at most 1000 code points.
+3. The extension's `tool_result` hook runs on that `task` result in the main session, before the parent
+   model sees it. For each `reply-drafter` result it finds the host-owned span `<output>\n<result output>\n</output>`
+   by that exact string (never by searching for delimiters, which a child can forge) and replaces it
+   with the host's own body. A saved draft gets the marker for the draft the host really saved for that
+   subagent, then the child's preview with every marker-shaped `[hidden-reply ...]` removed, then the `[` of any opener that removal rejoined (a nested marker) made inert (`&#91;`), and every
+   `<output>`, `<task-result` and `<task-summary` tag made inert (`&lt;`), cut to exactly 1000 code points (999
+   plus an ellipsis, never inside a surrogate pair). A run that failed, was aborted or saved nothing gets
+   `[hidden-reply NOT SAVED]` and a fixed notice only: the child's own text, including its
+   `draft saved : met` line, is discarded. The same text goes to `details.results[].output`. If any
+   span is missing, appears twice, or is split across blocks, the whole result is replaced by a bounded
+   "layout not recognised, withheld" notice (sibling outputs in that call are lost with it). The
+   parent shows that hand-back only.
+4. The user sends a bare `expand` (any case, surrounding spaces) or `/expand [id]`. The extension
+   answers itself, with no model call, in a display-only row that is saved in the session but never
+   sent to the model. A bare `expand` follows the outcome of the newest draft attempt: if that attempt
+   was not saved it says so and does not fall back to an older draft; `/expand <id>` still reaches an
+   older one. Repeating `expand` shows the same draft.
+
+Other behavior of `expand`: no saved draft gives `No saved reply in this session.`; an unknown id gives
+`No saved reply <id> in this session.`; a malformed id (anything but 3 to 40 lowercase letters, digits
+and dashes) is refused; an empty draft, or a file or folder readable by group or others, is refused.
+Without a UI (`--mode rpc --no-ui`, print) a refusal is sent as a display-only
+`hidden-reply-notice` row instead of `ui.notify`, which such hosts drop. The extension reads only
+`<this session's artifacts>/hidden-reply/`, follows no symlink, and never looks at another session, so
+`/new` or a resumed other session starts with nothing to expand. Any other message that merely starts
+with or contains the word (`expand the table`) goes to the model as usual.
+
+Limits, stated plainly:
+
+- A session keeps at most 200 drafts and 64 MiB of them; a further save is refused and reported as
+  `NOT SAVED`. Reads open the file with `O_NOFOLLOW` where the platform has it and check the open handle
+  (regular file, same owner, private, same inode `lstat` saw).
+- No artifacts directory (a session without a session file) means no private storage: the save is
+  refused and the hand-back is `NOT SAVED`; `expand` answers `No saved reply in this session.`
+- ACP: the extension runs in ACP sessions as in rpc (`ctx.mode` is `rpc`), but only `/expand [id]` and
+  the hook are verified here. A bare `expand` is an `input` hook on plain prompt text and was not run
+  against an ACP client; use `/expand` there. ACP clients also get no `ui.notify`; refusals go out as
+  the display-only `hidden-reply-notice` row, which an ACP client may or may not draw.
+- Progress is not hidden. While the child runs, omp emits `tool_execution_update` events (the
+  `hidden_reply_save` call arguments and the child's output, so the whole draft) to every observer: TUI,
+  RPC and ACP clients. Extensions can observe these events but have no hook that holds or rewrites
+  them, so nothing here can suppress them; the host test records that they carry the draft and that they
+  are the only events that do. Do not read "1000 code points" as "never displayed above 1000": it
+  bounds the parent model's input, the settled `task` result and the transcript rows only.
+- Only a main-session `task` call is rewritten. A `reply-drafter` started by a subagent's own `task`,
+  by a background job (`async-result`), or revived later is not covered: no hook sees those results,
+  and this is not worked around.
+- The cap covers only `reply-drafter` results of a `task` call made by the main session. If a project
+  or user agent named `reply-drafter` without `blocking: true` shadows this one (project and user
+  agents win over the linked folder by name), the call returns a background-spawn notice and the
+  result arrives later out of reach of any hook; the extension then shows a notice that the hand-back
+  is not capped. Nothing is claimed in that case.
+- The subagent's own transcript (the `hidden_reply_save` call), `agent://<id>`, `history://<id>` and the
+  session files hold the full draft, and expanding a tool call in the UI shows it. The workflow keeps
+  the full text out of the routine reply, not out of the session.
+- The cap is applied after the child finishes; the full text is visible in the child's own view. The
+  1000 code points bound the hand-back; the `<task-result ...>` wrapper around it is a few dozen more.
+- The hand-back format is written to pass the existing Claude handback gate (Acceptance check and
+  `Context docs:` lines) without depending on it; the gate is not modified.
+- Checked with a real `omp --mode rpc --no-ui` in a disposable HOME against a scripted endpoint on
+  `127.0.0.1` (`test/fixtures/hidden-reply-mock-model.mjs`; no provider, credentials or metered call):
+  `test/hidden-reply-host.test.mjs` runs the real `task` tool, the real child and the real hook, and
+  covers save, the capped tool result, a forged marker, a forged `</output><task-result>` envelope with a
+  sibling task (checked against the host's raw envelope), a failed and a missing save (no
+  `met` line survives), an over-1 MiB draft, bare and explicit `expand`, the shadowing notice, and which
+  events carry the draft. The tests skip when `omp` is absent.
+  Not run: a real model drafting a real reply, and the interactive TUI.
 
 ## Codex standby
 

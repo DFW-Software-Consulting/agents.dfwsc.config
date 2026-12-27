@@ -21,9 +21,9 @@ const TIER = {
   // everything else is work tier
 }
 
-test("there are 18 agent files and nothing else in agents/", () => {
-  assert.equal(readdirSync(dir).length, 18)
-  assert.equal(files.length, 18)
+test("there are 19 agent files and nothing else in agents/", () => {
+  assert.equal(readdirSync(dir).length, 19)
+  assert.equal(files.length, 19)
 })
 
 test("every agent has a model made only of role aliases", () => {

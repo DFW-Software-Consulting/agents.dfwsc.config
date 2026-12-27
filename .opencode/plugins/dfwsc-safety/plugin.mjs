@@ -5,6 +5,9 @@ import { join, resolve } from 'node:path'
 // If the lib cannot be imported, shell input that mentions git/gh is denied and other tools pass.
 const guarded = /(?:^|[^A-Za-z0-9_])(?:git|gh)(?:[^A-Za-z0-9_]|$)/i
 
+// OpenCode's subagent `model` input is "providerID/modelID" or "providerID/modelID#variant" (v2.5.1 schema); bare names like Sonnet are rejected.
+const OPENCODE_MODEL = /^[^/#]+\/[^#]+(?:#[^#]+)?$/
+
 // OpenCode Code Mode (`execute`) can schedule shell commands through tools.automation, which the shell
 // hook never sees. opencode.json turns both off; this is the backstop. It does not depend on the lib or on
 // any safety flag, so it also applies when the lib failed to load.
@@ -59,8 +62,8 @@ export async function setup(ctx) {
   let lib = null
   let libError = null
   try {
-    const [config, core] = await Promise.all([import('./lib/config.mjs'), import('./lib/core.mjs')])
-    lib = { loadConfig: config.loadConfig, evaluate: core.evaluate, patchFilePaths: core.patchFilePaths }
+    const [config, core, delegation] = await Promise.all([import('./lib/config.mjs'), import('./lib/core.mjs'), import('./lib/delegation.mjs')])
+    lib = { loadConfig: config.loadConfig, evaluate: core.evaluate, patchFilePaths: core.patchFilePaths, delegationNotice: delegation.delegationNotice, resolveConfigDelegation: delegation.resolveConfigDelegation, pairedModel: delegation.pairedModel }
   } catch (error) {
     libError = error
   }
@@ -101,6 +104,33 @@ export async function setup(ctx) {
       const paths = patchFilePaths(text, cwd)
       normalized = { ...input, path: paths[0], paths }
     }
+    let delegation = (event.tool === 'subagent' || event.tool === 'task') && !normalized?.sessionID // resumed sessions keep their model
+      ? lib.resolveConfigDelegation(eventConfig.value, normalized, { host: 'opencode' })
+      : null
+    if (delegation && (delegation.valid === false || delegation.compatible === false)) {
+      throw new Error(`[dfwsc-safety:delegation] ${delegation.reason ?? 'Unsupported requested model'}`)
+    }
+    // OpenCode's subagent `model` input only accepts "providerID/modelID[#variant]"; a bare pool name is rejected at run time.
+    // Only the high tier's models are bare for every request; an explicit bare Sonnet/Haiku (the other side of a pair) fails the same way.
+    if (delegation && !OPENCODE_MODEL.test(delegation.model)) {
+      if (delegation.tier === 'high') {
+        throw new Error(`[dfwsc-safety:delegation] The high tier cannot run on OpenCode: its approved models are bare names ("Astra", "Fable"; resolved "${delegation.model}"), and OpenCode requires a providerID/modelID value for a subagent model. Choose the standard or small tier`)
+      }
+      throw new Error(`[dfwsc-safety:delegation] Model "${delegation.model}" cannot run on OpenCode: it is a bare name, and OpenCode requires a providerID/modelID value for a subagent model. Request its OpenCode pair "${lib.pairedModel(delegation.model, 'opencode')}" instead`)
+    }
+    if (delegation && (delegation.enforceable === false || event.input?.model !== delegation.model)) {
+      try {
+        if (!event.input || typeof event.input !== 'object') throw new Error('missing mutable subagent input')
+        event.input.model = delegation.model
+      } catch {
+        throw new Error('[dfwsc-safety:delegation] Resolved model cannot be enforced')
+      }
+      if (event.input.model !== delegation.model) {
+        throw new Error('[dfwsc-safety:delegation] Resolved model cannot be enforced')
+      }
+      normalized = { ...normalized, model: delegation.model }
+      delegation = lib.resolveConfigDelegation(eventConfig.value, normalized, { host: 'opencode' })
+    }
     const decision = evaluate({
       kind: shell ? 'shell' : 'tool',
       tool: event.tool,
@@ -109,6 +139,7 @@ export async function setup(ctx) {
       directory: directory ?? cwd,
     }, { config: eventConfig })
     if (decision.decision === 'deny') throw new Error(`[dfwsc-safety:${decision.gate}] ${decision.reason}`)
+    if (delegation) console.error(lib.delegationNotice(delegation))
   })
 
   // Registered only when the project enables it; each event still re-reads the config for its cwd.

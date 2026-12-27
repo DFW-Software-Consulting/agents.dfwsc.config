@@ -23,7 +23,7 @@ checkpoints, handoffs and interrupted work.
 6. **Verify.** Load the `dfwsc-verify` skill and run the narrowest relevant checks, then the configured broader checks. These checks are delivery evidence, not the shipping stamp.
 7. **Review.** For high-risk or cross-boundary changes, load `dfwsc-review` and use `dfwsc-reviewer` when available. If the reviewer is installed but cannot be launched from where you are, hand the review to your coordinator rather than skipping it. Resolve findings with evidence.
 8. **Hand off.** Lead with the result. Name files changed, checks run and their status, and remaining uncertainty or manual follow-up.
-9. **Ship, only when the user asks.** Load `dfwsc-ship`.
+9. **Ship, only when the user asks.** Load `dfwsc-ship` (`/dfwsc/ship` where command routing supports it, or "ship this").
 
 ## Rules
 

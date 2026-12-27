@@ -1,0 +1,415 @@
+diff --git a/src/extensibility/extensions/runner.ts b/src/extensibility/extensions/runner.ts
+index 999970e..228b373 100644
+--- a/src/extensibility/extensions/runner.ts
++++ b/src/extensibility/extensions/runner.ts
+@@ -976,6 +976,8 @@ export class ExtensionRunner {
+ 		private readonly agent: ExtensionAgentIdentity = TOP_LEVEL_AGENT,
+ 		/** Builds `ctx.annotations`; supplied by the host that wires the bundled `/annotate` command. */
+ 		createAnnotations?: ExtensionAnnotationsFactory,
++		/** Session-local Codex Standby bridge supplied by the host control layer. */
++		private readonly codexStandby?: ExtensionContext["codexStandby"],
+ 	) {
+ 		this.#uiContext = noOpUIContext;
+ 		this.#getMemoryFn = getMemory;
+@@ -2212,6 +2214,7 @@ export class ExtensionRunner {
+ 			abort: () => this.#abortFn(),
+ 			hasPendingMessages: () => this.#hasPendingMessagesFn(),
+ 			shutdown: () => this.#shutdownHandler(),
++			codexStandby: this.codexStandby,
+ 			resolvePlanReview: (reviewId, choice, input) => this.#resolvePlanReviewFn(reviewId, choice, input),
+ 			getPendingPlanReview: () => this.#getPendingPlanReviewFn(),
+ 			openPlanReview: () => this.#openPlanReviewFn(),
+diff --git a/src/extensibility/extensions/types.ts b/src/extensibility/extensions/types.ts
+index a81966b..e6e1f1c 100644
+--- a/src/extensibility/extensions/types.ts
++++ b/src/extensibility/extensions/types.ts
+@@ -1051,6 +1051,17 @@ export interface ExtensionContext {
+ 	hasPendingMessages(): boolean;
+ 	/** Gracefully shutdown and exit. */
+ 	shutdown(): void;
++	/**
++	 * Session-local Codex Standby bridge. `bind` is called once by the standby
++	 * extension; `reports` always reads fresh private usage for this session.
++	 */
++	codexStandby?: {
++		bind(controller: { readonly enabled: boolean; beforeAttempt(signal?: AbortSignal): Promise<void>; shutdown(): void }): void;
++		readonly enabled?: boolean;
++		isEnabled?(): boolean;
++		setBeforeDispatch?(fn: () => Promise<void>): void;
++		reports(signal?: AbortSignal): Promise<unknown[]>;
++	};
+ 	/**
+ 	 * Answer the open interactive plan review as if the operator picked `choice` in it.
+ 	 * `refine` needs non-empty `input.feedback`, which is sent as the next planning prompt.
+diff --git a/src/sdk.ts b/src/sdk.ts
+index 5004584..64d9030 100644
+--- a/src/sdk.ts
++++ b/src/sdk.ts
+@@ -19,7 +19,6 @@ import {
+ 	wireModelKey,
+ } from "@oh-my-pi/pi-agent-core";
+ import type {
+-	AssistantMessageEventStream,
+ 	Context,
+ 	CredentialDisabledEvent,
+ 	Message,
+@@ -32,6 +31,7 @@ import type {
+ 	TextContent,
+ 	ToolCall,
+ } from "@oh-my-pi/pi-ai";
++import { AssistantMessageEventStream } from "@oh-my-pi/pi-ai";
+ import { getCustomApi } from "@oh-my-pi/pi-ai/api-registry";
+ import { resolveApiKeyOnce, withRequestServiceTier } from "@oh-my-pi/pi-ai/auth-retry";
+ import type { Dialect } from "@oh-my-pi/pi-ai/dialect";
+@@ -357,6 +357,7 @@ import { sessionDelegationBias } from "./task/prompt-policy";
+ import { spawnRootSessionId } from "./task/root-session";
+ import { isScoutSpawnable } from "./task/spawn-policy";
+ import { isMainThread } from "./thread/identity";
++import { rpcSync } from "./thread/rpc";
+ import type { StructuredSubagentSchemaMode } from "./task/task-details";
+ import {
+ 	AUTO_THINKING,
+@@ -815,6 +816,19 @@ export interface CreateAgentSessionOptions {
+ 	disableModelFallback?: boolean;
+ 	/** Never opt requests into a provider's optional server-side model fallback. Per-call `model` subagents set it. */
+ 	disableServerSideFallback?: boolean;
++	/** Host-owned session-local bridge exposed to extensions for Codex Standby binding and reports. */
++	codexStandbyBridge?: ExtensionContext["codexStandby"];
++	/**
++	 * Wait before each Codex provider attempt while session-local standby is enabled.
++	 * The callback is intentionally forwarded through every child and worker stream.
++	 */
++	codexStandby?: SimpleStreamOptions["codexStandby"];
++	/**
++	 * Whether this session's or an inherited standby gate is currently enabled.
++	 * Across worker RPC this is exported synchronously; async callbacks are also
++	 * tolerated without treating a pending Promise as true.
++	 */
++	codexStandbyEnabled?: () => boolean | Promise<boolean>;
+ 	/** Thinking selector. Default: from settings, else unset */
+ 	thinkingLevel?: ConfiguredThinkingLevel;
+ 	/** Hard ceiling on the session's thinking effort (e.g. a task spawn's `task.maxEffort`-capped hint); retry-fallback recovery re-clamps to it. */
+@@ -2255,6 +2269,87 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
+ 	// if construction fails before the session takes ownership.
+ 	const ownsAuthStorage = !options.authStorage && !options.modelRegistry;
+ 	const authStorage = modelRegistry.authStorage;
++	let boundCodexStandby: { readonly enabled?: boolean; beforeAttempt(signal?: AbortSignal): Promise<void> } | undefined;
++	let liveStandbyReroute: (() => Promise<void>) | undefined;
++	let standbyWasActivated = false;
++	const inheritedCodexStandby = options.codexStandby;
++	const inheritedCodexStandbyEnabled = options.codexStandbyEnabled;
++	let inheritedStandbyEnabled = false;
++	let inheritedStandbyProbe: Promise<boolean> | undefined;
++	const suppliedCodexStandbyBridge = options.codexStandbyBridge;
++	const codexStandbyBridge: NonNullable<ExtensionContext["codexStandby"]> = {
++		bind(controller: { readonly enabled: boolean; beforeAttempt(signal?: AbortSignal): Promise<void>; shutdown(): void }): void {
++			boundCodexStandby = controller;
++			suppliedCodexStandbyBridge?.bind(controller);
++		},
++		get enabled(): boolean {
++			return boundCodexStandby?.enabled === true || suppliedCodexStandbyBridge?.enabled === true;
++		},
++		isEnabled(): boolean {
++			return boundCodexStandby?.enabled === true || suppliedCodexStandbyBridge?.isEnabled?.() === true;
++		},
++		setBeforeDispatch(fn: () => Promise<void>): void {
++			liveStandbyReroute = fn;
++			suppliedCodexStandbyBridge?.setBeforeDispatch?.(fn);
++		},
++		reports: (signal?: AbortSignal) =>
++			suppliedCodexStandbyBridge?.reports(signal) ?? authStorage.usage.standbyReports(signal),
++	};
++	const localCodexStandbyEnabled = (): boolean =>
++		boundCodexStandby?.enabled === true ||
++		codexStandbyBridge.isEnabled?.() === true ||
++		codexStandbyBridge.enabled === true;
++	const readInheritedCodexStandbyEnabled = (): boolean => {
++		if (!inheritedCodexStandbyEnabled) return false;
++		if (inheritedStandbyProbe) return inheritedStandbyEnabled;
++		let state: boolean | Promise<boolean>;
++		try {
++			state = inheritedCodexStandbyEnabled();
++		} catch {
++			inheritedStandbyEnabled = false;
++			return false;
++		}
++		if (state instanceof Promise) {
++			inheritedStandbyProbe = state
++				.then(
++					enabled => {
++						inheritedStandbyEnabled = enabled === true;
++						return inheritedStandbyEnabled;
++					},
++					() => {
++						inheritedStandbyEnabled = false;
++						return false;
++					},
++				)
++				.finally(() => {
++					inheritedStandbyProbe = undefined;
++				});
++			return inheritedStandbyEnabled;
++		}
++		inheritedStandbyEnabled = state === true;
++		return inheritedStandbyEnabled;
++	};
++	const isCodexStandbyEnabled = (): boolean =>
++		localCodexStandbyEnabled() || readInheritedCodexStandbyEnabled();
++	const codexStandbyEnabled = rpcSync((): boolean => isCodexStandbyEnabled());
++	const codexStandby = async (signal?: AbortSignal): Promise<boolean> => {
++		let active = false;
++		if (inheritedCodexStandby) {
++			active = (await inheritedCodexStandby(signal)) === true;
++			inheritedStandbyEnabled = active;
++		}
++		if (boundCodexStandby) {
++			const held = localCodexStandbyEnabled();
++			await boundCodexStandby.beforeAttempt(signal);
++			if (localCodexStandbyEnabled()) standbyWasActivated = true;
++			if ((held || standbyWasActivated) && !localCodexStandbyEnabled()) {
++				standbyWasActivated = false;
++				await liveStandbyReroute?.();
++			}
++			active = active || localCodexStandbyEnabled();
++		}
++		return active;
++	};
+ 	if (options.authStorage && options.authStorage !== authStorage) {
+ 		throw new Error(
+ 			"options.authStorage and options.modelRegistry.authStorage must be the same instance when both are provided",
+@@ -4405,6 +4500,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
+ 				...(options.parentAgentId ? { parentId: options.parentAgentId } : {}),
+ 			}),
+ 			createAnnotationsAPI,
++			codexStandbyBridge,
+ 		);
+ 		// A dialog waits for the user, not the agent: the session lets the display sleep while one is open.
+ 		const trackUserWait: UserWaitTracker = dialog => (hasSession ? session.waitForUser(dialog) : dialog());
+@@ -5707,30 +5803,65 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
+ 				!getProviderHooks(streamModel.provider)?.stream &&
+ 				getCustomApi(streamModel.api) !== undefined;
+ 			const outbound = directContext ? (secretWire?.projectContext(context) ?? context) : context;
+-			const stream = withCredentialRedaction(isSecretsScannerEnabled(cfgSecretsEnabled.get(settings)), () =>
+-				settingsBoundStreamFn(streamModel, outbound, {
+-					...streamOptions,
+-					thinkingCapabilityDbPath: modelRegistry.modelsDbPath,
+-					onPayload:
+-						secretWire && !directContext
+-							? async (payload, model, signal) => {
+-									const project = secretWire.projectPayload(payload);
+-									const replacement = await streamOptions?.onPayload?.(payload, model, signal);
+-									const final = replacement === undefined ? payload : replacement;
+-									const projected = project(final);
+-									return projected === final ? replacement : projected;
+-								}
+-							: streamOptions?.onPayload,
+-					// An attempt a replay-safe retry discarded was sent and may be billed: journal it as its
+-					// own call so its tokens, cost and credits count, apart from the reply that replaced it.
+-					onDiscardedAttempt:
+-						streamOptions?.onDiscardedAttempt ??
+-						((message, reason) =>
+-							journalCompletion(sessionManager, { purpose: `stream-retry:${reason}`, usageOnly: true })?.(
+-								message,
+-							)),
+-				}),
+-			);
++			const standbyEnabled = isCodexStandbyEnabled();
++			const shouldAttachStandby =
++				standbyEnabled ||
++				standbyWasActivated ||
++				boundCodexStandby !== undefined ||
++				inheritedCodexStandby !== undefined ||
++				inheritedStandbyProbe !== undefined;
++			const dispatch = (model = streamModel) =>
++				withCredentialRedaction(isSecretsScannerEnabled(cfgSecretsEnabled.get(settings)), () =>
++					settingsBoundStreamFn(model, outbound, {
++						...streamOptions,
++						codexStandby:
++							streamOptions?.codexStandby ?? (shouldAttachStandby ? codexStandby : undefined),
++						thinkingCapabilityDbPath: modelRegistry.modelsDbPath,
++						onPayload:
++							secretWire && !directContext
++								? async (payload, model, signal) => {
++										const project = secretWire.projectPayload(payload);
++										const replacement = await streamOptions?.onPayload?.(payload, model, signal);
++										const final = replacement === undefined ? payload : replacement;
++										const projected = project(final);
++										return projected === final ? replacement : projected;
++									}
++								: streamOptions?.onPayload,
++						// An attempt a replay-safe retry discarded was sent and may be billed: journal it as its
++						// own call so its tokens, cost and credits count, apart from the reply that replaced it.
++						onDiscardedAttempt:
++							streamOptions?.onDiscardedAttempt ??
++							((message, reason) =>
++								journalCompletion(sessionManager, { purpose: `stream-retry:${reason}`, usageOnly: true })?.(
++									message,
++								)),
++					}),
++				);
++			const needsStandbyBoundary = standbyEnabled || standbyWasActivated;
++			const stream = needsStandbyBoundary
++				? (() => {
++					const outer = new AssistantMessageEventStream();
++					void (async () => {
++						try {
++							if (standbyEnabled) await codexStandby(streamOptions?.signal);
++							else await liveStandbyReroute?.();
++							const inner = await dispatch(
++								streamOptions?.codexStandbyMainLoop ? session?.model ?? streamModel : streamModel,
++							);
++							outer.forwardLocalWorkFrom(inner);
++							for await (const event of inner) {
++								outer.push(event);
++								if (outer.done) return;
++							}
++							outer.forwardLocalWorkFrom(undefined);
++							if (!outer.done) outer.end(await inner.result());
++						} catch (error) {
++							outer.fail(error);
++						}
++					})();
++					return outer;
++				})()
++				: dispatch();
+ 			if (!obfuscator) return stream;
+ 			const scrub = (inner: AssistantMessageEventStream) =>
+ 				obfuscator.withOutputRedaction(() => obfuscateProviderStream(obfuscator, inner, secretWire?.canonicalize));
+@@ -5871,6 +6002,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
+ 					conversationStreamFn(streamModel, requestContext, {
+ 						...merged,
+ 						...request.instrument(merged),
++						codexStandbyMainLoop: true,
+ 						...(fallbackCreditRedemption !== undefined ? { fallbackCreditRedemption } : {}),
+ 						onPayload: (payload, payloadModel, signal) => {
+ 							session.markPromptCacheDispatched(requestContext);
+@@ -6299,6 +6431,8 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
+ 			thinkingLevelCeiling: options.thinkingLevelCeiling,
+ 			assertDispatchModel: options.assertDispatchModel,
+ 			disableModelFallback: options.disableModelFallback,
++			codexStandby,
++			codexStandbyEnabled,
+ 			initialRetryFallback,
+ 			deferRetryFallbackValidation: options.deferRetryFallbackValidation,
+ 			prewalk,
+diff --git a/src/session/agent-session-types.ts b/src/session/agent-session-types.ts
+index 87480ec..5a62692 100644
+--- a/src/session/agent-session-types.ts
++++ b/src/session/agent-session-types.ts
+@@ -263,6 +263,10 @@ export interface AgentSessionConfig {
+ 	 * startup fallback, are not affected.
+ 	 */
+ 	disableModelFallback?: boolean;
++	/** Session-local standby callback propagated to all provider attempts and descendants. */
++	codexStandby?: SimpleStreamOptions["codexStandby"];
++	/** True while the session-local standby controller is enabled. */
++	codexStandbyEnabled?: () => boolean;
+ 	/** Retry chain ownership when startup selected one of its fallback entries. */
+ 	initialRetryFallback?: InitialRetryFallbackState;
+ 	/** Skip retry.fallbackChains validation at construction; the host calls `validateRetryFallbackChains()` later. */
+diff --git a/src/session/agent-session.ts b/src/session/agent-session.ts
+index d67586e..14d616e 100644
+--- a/src/session/agent-session.ts
++++ b/src/session/agent-session.ts
+@@ -1752,6 +1752,9 @@ export class AgentSession implements SettingsScope, AgentViewSession {
+ 	/** Creation-time permission for switchSession to keep the current model when a target's saved model is unrestorable. */
+ 	readonly #allowSessionModelFallback: boolean;
+ 	readonly #disableModelFallback: boolean;
++	/** Session-local standby callback inherited by child sessions. */
++	readonly codexStandby: SimpleStreamOptions["codexStandby"];
++	readonly codexStandbyEnabled: (() => boolean) | undefined;
+ 	/** Creation-time: false when the extension UI context cannot reach a human (ACP without form elicitation). */
+ 	readonly #interactivePrompts: boolean;
+ 	/** Asks whether tool calls the model writes as text may run. */
+@@ -2853,6 +2856,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
+ 		this.#modelRegistry = config.modelRegistry;
+ 		this.#allowSessionModelFallback = config.allowSessionModelFallback === true;
+ 		this.#disableModelFallback = config.disableModelFallback === true;
++		this.codexStandby = config.codexStandby;
++		this.codexStandbyEnabled = config.codexStandbyEnabled;
+ 		this.#interactivePrompts = config.interactivePrompts !== false;
+ 		this.textToolCallConsent = new TextToolCallConsent({
+ 			settings: this.settings,
+@@ -3137,7 +3142,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
+ 			configuredThinkingLevel: () => this.configuredThinkingLevel(),
+ 			setThinkingLevel: level => this.#models.setThinkingLevel(level),
+ 			thinkingLevelCeiling: model => this.#models.thinkingLevelCeilingFor(model),
+-			modelFallbackDisabled: () => this.#disableModelFallback,
++			modelFallbackDisabled: () => this.#disableModelFallback || this.codexStandbyEnabled?.() === true,
+ 			isDisposed: () => this.#isDisposed,
+ 			isStreaming: () => this.isStreaming,
+ 			isCompacting: () => this.isCompacting,
+@@ -3828,7 +3833,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
+ 			model: () => this.model,
+ 			thinkingLevel: () => this.thinkingLevel,
+ 			isDisposed: () => this.#isDisposed,
+-			modelFallbackDisabled: () => this.#disableModelFallback,
++			modelFallbackDisabled: () => this.#disableModelFallback || this.codexStandbyEnabled?.() === true,
+ 			retryFallbackPrimary: () => this.#recovery.retryFallbackPrimary(),
+ 			isStreaming: () => this.isStreaming,
+ 			isSessionTransitioning: () => this.isSessionTransitioning,
+diff --git a/src/task/executor.ts b/src/task/executor.ts
+index d7c62f7..14841a8 100644
+--- a/src/task/executor.ts
++++ b/src/task/executor.ts
+@@ -696,6 +696,9 @@ export interface ExecutorOptions {
+ 	mcpServers?: readonly string[];
+ 	/** User-authorized model agents available to this child and its descendants. */
+ 	inheritedSessionAgents?: CreateAgentSessionOptions["inheritedSessionAgents"];
++	/** Session-local standby callback inherited by this child and its revivals. */
++	codexStandby?: CreateAgentSessionOptions["codexStandby"];
++	codexStandbyEnabled?: CreateAgentSessionOptions["codexStandbyEnabled"];
+ 	/** Secret tokens the spawning session has authorized for this child. */
+ 	inheritedNamedSecrets?: CreateAgentSessionOptions["inheritedNamedSecrets"];
+ 	/** Match the parent registry's keyed placeholder scope. */
+@@ -5413,6 +5416,7 @@ function createWarmSubagentReviver(capture: WarmReviveCapture): AgentReviver {
+ 					expectedAgentRef,
+ 					mcpFollower,
+ 				);
++				await options.codexStandby?.();
+ 				({ session: revived } = await createAgentSession({
+ 					...options,
+ 					initialSkillVisibility: capture.skillVisibility ?? EMPTY_SKILL_VISIBILITY,
+@@ -6160,6 +6164,8 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
+ 					strictJobScope: pendingJobs?.mode !== "handoff",
+ 					timedPromotion: options.timedPromotion,
+ 					inheritedSessionAgents: options.inheritedSessionAgents,
++					codexStandby: options.codexStandby,
++					codexStandbyEnabled: options.codexStandbyEnabled,
+ 					inheritedNamedSecrets: options.inheritedNamedSecrets,
+ 					inheritedSecretKeyDir: options.inheritedSecretKeyDir,
+ 					model,
+@@ -6280,6 +6286,7 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
+ 			let modelFallbackMessage: string | undefined;
+ 			let sessionPromise: Promise<CreateAgentSessionResult> | undefined;
+ 			try {
++				await options.codexStandby?.(options.signal);
+ 				sessionPromise = createAgentSession(
+ 					buildSubagentSessionOptions(sessionSpec, subagentSettings, sessionManager, null, mcpFollower, {
+ 						workPoolYieldItems: options.workPoolYieldItems ?? [],
+diff --git a/src/task/structured-subagent.ts b/src/task/structured-subagent.ts
+index aab0473..26fa35a 100644
+--- a/src/task/structured-subagent.ts
++++ b/src/task/structured-subagent.ts
+@@ -878,6 +878,8 @@ function buildExecutorOptions(
+ 		backgroundLifecycle: session.backgroundLifecycle,
+ 		timedPromotion: session.timedPromotion,
+ 		inheritedSessionAgents: session.getSessionAgents?.(),
++		codexStandby: session.codexStandby,
++		codexStandbyEnabled: session.codexStandbyEnabled,
+ 		inheritedNamedSecrets: session.getNamedSecrets?.(),
+ 		inheritedSecretKeyDir: session.secretKeyDir,
+ 		mcpManager: enableMCP ? (session.mcpManager ?? MCPManager.instance()) : undefined,
+diff --git a/src/vibe/runtime.ts b/src/vibe/runtime.ts
+index f6037d8..bbb7c39 100644
+--- a/src/vibe/runtime.ts
++++ b/src/vibe/runtime.ts
+@@ -1386,6 +1386,8 @@ export class VibeSessionRegistry {
+ 			backgroundLifecycle: session.backgroundLifecycle,
+ 			timedPromotion: session.timedPromotion,
+ 			inheritedSessionAgents: session.getSessionAgents?.(),
++			codexStandby: session.codexStandby,
++			codexStandbyEnabled: session.codexStandbyEnabled,
+ 			mcpManager: session.mcpManager ?? MCPManager.instance(),
+ 			mcpToolScope: session.mcpToolScope,
+ 			mcpServers: session.mcpServers,

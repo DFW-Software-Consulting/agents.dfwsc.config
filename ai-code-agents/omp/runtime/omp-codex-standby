@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+SOURCE_AGENT_RAW=${PI_CODING_AGENT_DIR:-${HOME:?}/.omp/agent}
+SOURCE_AGENT=$(CDPATH= cd -- "$SOURCE_AGENT_RAW" 2>/dev/null && pwd) || {
+  echo "omp standby: agent directory not found: $SOURCE_AGENT_RAW" >&2
+  exit 1
+}
+[[ -d "$SOURCE_AGENT" ]] || { echo "omp standby: agent directory is not a directory: $SOURCE_AGENT" >&2; exit 1; }
+[[ -x "$ROOT/omp-src" ]] || { echo "omp standby: run $ROOT/bootstrap.sh first" >&2; exit 127; }
+
+# Give OMP an invocation-local agent directory. Ordinary files and extensions remain
+# visible through symlinks; only the four affected extension directories are replaced
+# with this checkout's versions. The loader's realpath de-duplication means the
+# explicit paths below and ambient discovery register each extension once.
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/omp-codex-standby.XXXXXX")
+cleanup() { rm -rf "$TMP"; }
+trap cleanup EXIT HUP INT TERM
+AGENT="$TMP/agent"
+mkdir -p "$AGENT/extensions"
+for entry in "$SOURCE_AGENT"/* "$SOURCE_AGENT"/.[!.]* "$SOURCE_AGENT"/..?*; do
+  [[ -e "$entry" || -L "$entry" ]] || continue
+  [[ "$(basename "$entry")" == extensions ]] && continue
+  ln -s "$entry" "$AGENT/$(basename "$entry")"
+done
+if [[ -d "$SOURCE_AGENT/extensions" ]]; then
+  for entry in "$SOURCE_AGENT/extensions"/*; do
+    [[ -e "$entry" || -L "$entry" ]] || continue
+    name=$(basename "$entry")
+    case "$name" in
+      codex-guard|codex-standby|codex-usage-switch|session-slots) continue ;;
+    esac
+    ln -s "$entry" "$AGENT/extensions/$name"
+  done
+fi
+for name in codex-guard codex-standby codex-usage-switch session-slots; do
+  ln -s "$ROOT/../extensions/$name" "$AGENT/extensions/$name"
+done
+
+export PI_CODING_AGENT_DIR="$AGENT"
+exec "$ROOT/omp-src" \
+  --extension "$ROOT/../extensions/codex-guard/index.ts" \
+  --extension "$ROOT/../extensions/codex-standby/index.ts" \
+  --extension "$ROOT/../extensions/codex-usage-switch/index.ts" \
+  --extension "$ROOT/../extensions/session-slots/index.ts" \
+  "$@"

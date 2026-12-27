@@ -1,0 +1,348 @@
+--- a/src/auth/types.ts
++++ b/src/auth/types.ts
+@@ -1425,6 +1425,8 @@
+ 		 */
+ 		onStoreFetchFailed?: () => void;
+ 	}): Promise<UsageReport[] | null>;
++	/** Fresh private Codex usage for standby decisions; never replays or invalidates shared reports. */
++	standbyReports(signal?: AbortSignal): Promise<UsageReport[]>;
+ 	/**
+ 	 * Ingest provider usage limits from response headers into the report of the
+ 	 * credential that signed the request; without a `credentialId`, the
+--- a/src/auth/usage.ts
++++ b/src/auth/usage.ts
+@@ -166,6 +166,7 @@
+ 	#usageRequestInFlight: Map<string, { refreshEpoch: number; promise: Promise<UsageReport | null> }> = new Map();
+ 	#usageHeaderIngestAt: Map<string, number> = new Map();
+ 	#usageReportsInFlight: Map<string, Promise<UsageReport[] | null>> = new Map();
++	#standbyReportsInFlight?: Promise<UsageReport[]>;
+ 	/** Background Copilot billing-mode probes, one per token hash for the life of the process. */
+ 	#billingModeProbes: Map<string, Promise<void>> = new Map();
+ 	/** Resolved failure-cache key for each stored row in the latest poll, including cache hits. */
+@@ -387,6 +388,7 @@
+ 	async #fetchUsageUncached(
+ 		request: UsageRequestDescriptor,
+ 		timeoutMs?: number,
++		privateRead = false,
+ 	): Promise<UsageReport | 401 | 403 | null> {
+ 		const providerImpl = this.providerFor(request.provider);
+ 		if (!providerImpl) return null;
+@@ -440,10 +442,12 @@
+ 						// old usage report after its rotating refresh token is revoked.
+ 						// This changes cache state only; usage polling remains
+ 						// non-authoritative about the credential lifecycle.
+-						this.#deps.cache.set(this.#deps.cache.reportKey(request), {
+-							value: null,
+-							expiresAt: 0,
+-						});
++						if (!privateRead) {
++							this.#deps.cache.set(this.#deps.cache.reportKey(request), {
++								value: null,
++								expiresAt: 0,
++							});
++						}
+ 					}
+ 					// Usage polling is advisory. A refresh can fail while the current
+ 					// access token remains valid inside the refresh skew, so probe with
+@@ -459,9 +463,9 @@
+ 		if (!this.supports(providerImpl, params)) return null;
+ 
+ 		try {
+-			const previousReport = this.#deps.cache.getStale<UsageReport | null>(
+-				this.#deps.cache.reportKey(request),
+-			)?.value;
++			const previousReport = privateRead
++				? undefined
++				: this.#deps.cache.getStale<UsageReport | null>(this.#deps.cache.reportKey(request))?.value;
+ 			const report = await providerImpl.fetchUsage(params, {
+ 				fetch: wrapFetchForProxy(this.fetch, params.provider),
+ 				history: sinceMs => {
+@@ -471,7 +475,7 @@
+ 					);
+ 				},
+ 				logger: this.logger,
+-				onRateLimit: retryAfter => this.#recordRateLimit(request, retryAfter),
++				onRateLimit: privateRead ? undefined : retryAfter => this.#recordRateLimit(request, retryAfter),
+ 				...(previousReport ? { previousReport } : {}),
+ 			});
+ 			// Attribute the report to the credential's organization. The orgId and
+@@ -504,10 +508,12 @@
+ 				// the last-good report so #fetchUsageCached's failure branch can't
+ 				// keep rendering and ranking from stale quota the way it does for
+ 				// transient failures. Mirrors the definitive-OAuth-refresh path.
+-				this.#deps.cache.set(this.#deps.cache.reportKey(request), {
+-					value: null,
+-					expiresAt: 0,
+-				});
++				if (!privateRead) {
++					this.#deps.cache.set(this.#deps.cache.reportKey(request), {
++						value: null,
++						expiresAt: 0,
++					});
++				}
+ 				return error.status;
+ 			}
+ 			return null;
+@@ -1205,6 +1211,30 @@
+ 	}
+ 
+ 	/**
++	 * Fetch a private, uncached Codex usage snapshot. This deliberately bypasses
++	 * broker aggregates, last-good reports, refresh epochs, and failure cooldowns.
++	 * Concurrent callers share one upstream snapshot but never write shared cache.
++	 */
++	async standbyReports(signal?: AbortSignal): Promise<UsageReport[]> {
++		const existing = this.#standbyReportsInFlight;
++		if (existing) return raceSignal(existing, signal, "usage fetch aborted");
++		const promise = (async () => {
++			const requests = await this.#collectUsageRequests(undefined, new Set(["openai-codex"] as Provider[]));
++			const results = await Promise.all(
++				requests.map(request => this.#fetchUsageUncached(request, this.requestTimeoutMs, true)),
++			);
++			return dedupeUsageReports(
++				results.filter((report): report is UsageReport => report !== null && typeof report !== "number"),
++				this.logger,
++			);
++		})().finally(() => {
++			this.#standbyReportsInFlight = undefined;
++		});
++		this.#standbyReportsInFlight = promise;
++		return raceSignal(promise, signal, "usage fetch aborted");
++	}
++
++	/**
+ 	 * Block-derived reports for stored providers with no usage provider. A
+ 	 * provider already in `reports` is skipped: a broker derives its own.
+ 	 */
+--- a/src/providers/openai-codex-responses.ts
++++ b/src/providers/openai-codex-responses.ts
+@@ -1671,6 +1671,14 @@
+ 	};
+ }
+ 
++const awaitCodexStandby = async (
++	options: OpenAICodexResponsesOptions | undefined,
++	signal?: AbortSignal,
++): Promise<boolean> => {
++	if (!options?.codexStandby) return false;
++	return options.codexStandby(signal);
++};
++
+ async function openInitialCodexEventStream(
+ 	model: Model<"openai-codex-responses">,
+ 	options: OpenAICodexResponsesOptions | undefined,
+@@ -1939,8 +1947,9 @@
+ 		toWebSocketUrl(requestContext.url),
+ 		websocketHeaders,
+ 		model.provider,
+-		{ signal: requestSetup.requestSignal, captureResponseHeaders: options?.onResponse !== undefined },
++		{ signal: requestSetup.requestSignal, captureResponseHeaders: options?.onResponse !== undefined, codexStandby: options?.codexStandby },
+ 	);
++	websocketConnection.setBeforeAttempt(signal => awaitCodexStandby(options, signal ?? requestSetup.requestSignal).then(() => true));
+ 	let releaseReservation = websocketConnection.reserveForRequest();
+ 	try {
+ 		// Reconnecting (closed socket, idle eviction, token refresh, or route
+@@ -1973,6 +1982,7 @@
+ 				if (notification) await notification;
+ 				recordCodexTurnRequestDiagnostics(websocketState, chainedBody, "websocket", canAppendBeforeRequest);
+ 				requestContext.rawRequestDump.body = chainedBody;
++				await awaitCodexStandby(options, requestSetup.requestSignal);
+ 				return {
+ 					eventStream: websocketConnection.streamRequest(
+ 						{ attachSteerIds: liveSteers.map(steer => steer.id) },
+@@ -2006,8 +2016,11 @@
+ 					toWebSocketUrl(requestContext.url),
+ 					websocketHeaders,
+ 					model.provider,
+-					{ signal: requestSetup.requestSignal, captureResponseHeaders: options?.onResponse !== undefined },
++					{ signal: requestSetup.requestSignal, captureResponseHeaders: options?.onResponse !== undefined, codexStandby: options?.codexStandby },
+ 				);
++				websocketConnection.setBeforeAttempt(signal =>
++					awaitCodexStandby(options, signal ?? requestSetup.requestSignal).then(() => true),
++				);
+ 				releaseReservation = websocketConnection.reserveForRequest();
+ 			}
+ 		}
+@@ -2071,6 +2084,7 @@
+ 			});
+ 		const notification = websocketConnection.notifyHandshake(options?.onResponse, model);
+ 		if (notification) await notification;
++		await awaitCodexStandby(options, requestSetup.requestSignal);
+ 		const eventStream = websocketConnection.streamRequest(
+ 			{ send: withCodexRoutingFieldsFirst(websocketRequest) },
+ 			timeouts,
+@@ -3643,7 +3657,7 @@
+ 			toWebSocketUrl(url),
+ 			headers,
+ 			model.provider,
+-			{ signal: options?.signal, captureResponseHeaders: options?.captureResponseHeaders },
++			{ signal: options?.signal, captureResponseHeaders: options?.captureResponseHeaders, codexStandby: options?.codexStandby },
+ 		);
+ 	} catch (error) {
+ 		if (error instanceof CodexWebSocketBusyError) return;
+@@ -4068,6 +4082,7 @@
+ 	#acceptedSteers = new Set<string>();
+ 	#failedSteers = new Set<string>();
+ 	#attachSteerIds?: ReadonlySet<string>;
++	#beforeAttempt?: (signal?: AbortSignal) => Promise<boolean>;
+ 
+ 	constructor(url: string, headers: Record<string, string>, options: CodexWebSocketConnectionOptions) {
+ 		this.#headers = headers;
+@@ -4118,6 +4133,10 @@
+ 		return this.#channel.isOpen();
+ 	}
+ 
++	setBeforeAttempt(beforeAttempt: ((signal?: AbortSignal) => Promise<boolean>) | undefined): void {
++		this.#beforeAttempt = beforeAttempt;
++	}
++
+ 	isConnecting(): boolean {
+ 		return this.#channel.isConnecting();
+ 	}
+@@ -4244,9 +4263,10 @@
+ 	}
+ 
+ 	/** Submit steering on the current socket, even between response readers. */
+-	steer(previousResponseId: string, input: InputItem[]): Promise<CodexSteerAck> {
++	async steer(previousResponseId: string, input: InputItem[]): Promise<CodexSteerAck> {
++		await this.#beforeAttempt?.();
+ 		if (!this.#channel.isOpen()) {
+-			return Promise.reject(new CodexWebSocketTransportError("websocket connection is unavailable"));
++			throw new CodexWebSocketTransportError("websocket connection is unavailable");
+ 		}
+ 		const { promise, resolve, reject } = Promise.withResolvers<CodexSteerAck>();
+ 		const waiter: CodexSteerWaiter = { previousResponseId, resolve, reject };
+@@ -4324,7 +4344,11 @@
+ 	url: string,
+ 	headers: Headers,
+ 	provider: string,
+-	options: { signal?: AbortSignal; captureResponseHeaders?: boolean },
++	options: {
++		signal?: AbortSignal;
++		captureResponseHeaders?: boolean;
++		codexStandby?: (signal?: AbortSignal) => Promise<boolean>;
++	},
+ ): Promise<CodexWebSocketConnection> {
+ 	const proxy = getProxyForUrl(provider, new URL(url));
+ 	const headerRecord = headersToRecord(headers);
+@@ -4338,6 +4362,7 @@
+ 		const pending = state.connection;
+ 		if (!pending || pending.isOpen() || !pending.isConnecting()) break;
+ 		try {
++			await options.codexStandby?.(options.signal);
+ 			await pending.connect();
+ 		} catch {
+ 			// The handshake owner surfaces its own failure; re-evaluate below
+@@ -4379,6 +4404,7 @@
+ 		captureResponseHeaders: options.captureResponseHeaders,
+ 		proxy,
+ 	});
++	await options.codexStandby?.(options.signal);
+ 	await state.connection.connect(options.signal);
+ 	return state.connection;
+ }
+--- a/src/stream.ts
++++ b/src/stream.ts
+@@ -910,21 +910,37 @@
+ 	// Requests without an effort keep unknown thinking controls off the wire.
+ 	const effortRequested = options.reasoning !== undefined && !options.disableReasoning && !options.forceReasoningOff;
+ 	if (!effortRequested) model = withoutUnverifiedThinking(model);
+-	if (!model.requiresGlyphTokenization) {
+-		return streamSimpleRequest(model, context, options);
+-	}
+-	const codec = applyGlyphCodec(context);
+-	const execHandlers = options.cursorExecHandlers ?? options.execHandlers;
+-	const wrappedExecHandlers = execHandlers === undefined ? undefined : codec.wrapCursorExecHandlers(execHandlers);
+-	const wireOptions =
+-		wrappedExecHandlers === undefined
+-			? options
+-			: {
+-					...options,
+-					execHandlers: wrappedExecHandlers,
+-					cursorExecHandlers: wrappedExecHandlers,
+-				};
+-	return codec.wrap(streamSimpleRequest(model, codec.context, wireOptions));
++	const gate = model.provider === "openai-codex" ? options.codexStandby : undefined;
++	const run = (nextContext: Context, nextOptions: SimpleStreamOptions): AssistantMessageEventStream => {
++		if (!model.requiresGlyphTokenization) return streamSimpleRequest(model, nextContext, nextOptions);
++		const codec = applyGlyphCodec(nextContext);
++		const execHandlers = nextOptions.cursorExecHandlers ?? nextOptions.execHandlers;
++		const wrappedExecHandlers = execHandlers === undefined ? undefined : codec.wrapCursorExecHandlers(execHandlers);
++		const wireOptions = wrappedExecHandlers === undefined ? nextOptions : {
++			...nextOptions,
++			execHandlers: wrappedExecHandlers,
++			cursorExecHandlers: wrappedExecHandlers,
++		};
++		return codec.wrap(streamSimpleRequest(model, codec.context, wireOptions));
++	};
++	if (!gate) return run(context, options);
++	const outer = new AssistantMessageEventStream();
++	void (async () => {
++		try {
++			await gate(options.signal);
++			const inner = run(context, options);
++			outer.forwardLocalWorkFrom(inner);
++			for await (const event of inner) {
++				outer.push(event);
++				if (outer.done) return;
++			}
++			outer.forwardLocalWorkFrom(undefined);
++			if (!outer.done) outer.end(await inner.result());
++		} catch (error) {
++			outer.fail(error);
++		}
++	})();
++	return outer;
+ }
+ 
+ /**
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -723,6 +723,14 @@
+ 	estimatedPromptTokens?: number;
+ 	signal?: AbortSignal;
+ 	/**
++	 * Await Codex Standby before each physical Codex attempt. The callback may
++	 * suspend until usage is available and returns whether standby remains
++	 * enabled after the wait.
++	 */
++	codexStandby?: (signal?: AbortSignal) => Promise<boolean>;
++	/** Marks the main conversation loop so a live Guard reroute updates this request only. */
++	codexStandbyMainLoop?: boolean;
++	/**
+ 	 * HTTP attempt budget for Chat Completions, Responses SSE and Anthropic Messages.
+ 	 * Set to one when the caller owns transient retries and model fallback.
+ 	 */
+--- a/src/utils/transport-fetch.ts
++++ b/src/utils/transport-fetch.ts
+@@ -71,7 +71,7 @@
+ export function transportFetch(
+ 	model: Model<Api>,
+ 	fetchImpl: FetchImpl | undefined,
+-	beforeDispatch?: () => void,
++	beforeDispatch?: (signal?: AbortSignal) => void | Promise<void>,
+ 	deltaTunnel?: { sessionId?: string },
+ ): FetchImpl {
+ 	const given = fetchImpl as TransportFetch | undefined;
+@@ -98,7 +98,7 @@
+ 		// when the caller aborts; a fetch that ignores the signal would send anyway.
+ 		const signal = init?.signal !== undefined ? init.signal : input instanceof Request ? input.signal : undefined;
+ 		signal?.throwIfAborted();
+-		beforeDispatch?.();
++		await beforeDispatch?.(signal);
+ 		if ((init?.method ?? (input instanceof Request ? input.method : "GET")) === "POST") {
+ 			recordDispatchOrigin(model, input);
+ 		}
+@@ -157,7 +157,11 @@
+ 	const fetch = transportFetch(
+ 		model,
+ 		options.fetch,
+-		undefined,
++		model.api === "openai-codex-responses" &&
++		"codexStandby" in options &&
++		typeof options.codexStandby === "function"
++			? signal => (options as T & { codexStandby?: (signal?: AbortSignal) => Promise<boolean> }).codexStandby?.(signal)
++			: undefined,
+ 		options.deltaTunnel === true ? { sessionId: options.sessionId } : undefined,
+ 	);
+ 	return fetch === options.fetch ? options : { ...options, fetch };

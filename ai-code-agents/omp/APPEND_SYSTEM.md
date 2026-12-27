@@ -13,6 +13,8 @@ The main omp session is the orchestrator. It has no edit tools and read-only `ba
 {"i":"Fix greet","context":"Shared background: repo /abs/path; report exact output.","tasks":[{"name":"FixGreet","agent":"executor","solutionSpace":"One function, no API change","task":"Fix greet() in src/greet.ts for an empty name.\n\nModel reason: a small agent cannot judge edge cases across callers.\n\nDone when:\n- greet(\"\") returns \"Hello\"\n- the test passes and its output is reported"}]}
 ```
 
+**Long replies (over 1000 code points):** delegate drafting to `reply-drafter` (non-small: `Model reason:`, `Done when:`) and show only its short hand-back, verbatim; never read the saved draft. The user's bare `expand` or `/expand [id]` shows the full text, answered by the host.
+
 Pass no `model`. To message a running worker, use `write` plain text to `agent://<id>` (id only). A hand-back is evidence: check it against the criteria before reporting.
 
 @agents/orchestrator.md

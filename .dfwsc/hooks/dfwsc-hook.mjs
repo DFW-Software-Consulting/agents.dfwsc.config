@@ -36,12 +36,55 @@ export async function handle(host, raw, { evaluate, load, event: hint } = {}) {
     const { normalize } = await import(adapterFile)
     evaluate ??= (await import('./lib/core.mjs')).evaluate
     load ??= (await import('./lib/config.mjs')).loadConfig
+    const { HOST_REVIEWER_MODELS, HOST_REVIEWER_PINS, delegationNotice, normalizeModel, resolveConfigDelegation } = await import('./lib/delegation.mjs')
     payload = JSON.parse(raw)
     if (!payload || typeof payload !== 'object') throw new Error('input is not a JSON object')
     stop = stop || payload.hook_event_name === 'Stop'
     const event = normalize(payload)
+    // The resolver sees the model as written: Codex runs only bare slugs, so a provider-prefixed form must stay visible.
+    const requestedModel = event.tool === 'subagent' && event.input && Object.hasOwn(event.input, 'model') ? event.input.model : undefined
+    if (requestedModel !== undefined) event.input.model = normalizeModel(requestedModel)
 
     const config = load(event.projectRoot, event.cwd)
+    const delegation = event.tool === 'subagent'
+      ? resolveConfigDelegation(config.value, requestedModel === undefined ? event.input : { ...event.input, model: requestedModel }, { host })
+      : null
+    if (delegation && (delegation.valid === false || delegation.compatible === false)) {
+      return {
+        code: 0,
+        stderr: '',
+        stdout: `${JSON.stringify({
+          hookSpecificOutput: {
+            hookEventName: 'PreToolUse',
+            permissionDecision: 'deny',
+            permissionDecisionReason: `[dfwsc-safety:delegation] ${delegation.reason ?? 'Unsupported requested model'}`,
+          },
+        })}\n`,
+      }
+    }
+    if (delegation && delegation.enforceable === false) {
+      // Codex runs only bare OpenAI slugs: hint the runnable form, and say so when the tier has no such model.
+      // A cross-pair request (`pair` set) hints the host's own member of the requested model's tier.
+      const target = delegation.pair ?? delegation.model
+      const codexSlug = host === 'codex' && target === HOST_REVIEWER_MODELS.codex ? HOST_REVIEWER_PINS.codex : null
+      const foreign = delegation.pair ? `Requested model "${delegation.requestedModel}" belongs to another host. ` : ''
+      const reason = host !== 'codex'
+        ? `${foreign}Resolved model cannot be enforced; this host cannot inject it, so request model "${target}" explicitly`
+        : codexSlug
+          ? `${foreign}Resolved model cannot be enforced; this host cannot inject it, so request model "${codexSlug}" explicitly`
+          : `${foreign}The ${delegation.tier} tier cannot run on Codex: its model "${target}" is not a bare OpenAI model slug, and Codex runs only bare OpenAI slugs (the standard tier runs as "${HOST_REVIEWER_PINS.codex}"). Choose the standard tier, or delegate from a host that can run it`
+      return {
+        code: 0,
+        stderr: '',
+        stdout: `${JSON.stringify({
+          hookSpecificOutput: {
+            hookEventName: 'PreToolUse',
+            permissionDecision: 'deny',
+            permissionDecisionReason: `[dfwsc-safety:delegation] ${reason}`,
+          },
+        })}\n`,
+      }
+    }
     const result = evaluate(event, { config })
     if (result.decision === 'deny') {
       return {
@@ -59,7 +102,8 @@ export async function handle(host, raw, { evaluate, load, event: hint } = {}) {
     if (result.decision === 'block') {
       return { code: 0, stderr: '', stdout: `${JSON.stringify({ decision: 'block', reason: result.reason })}\n` }
     }
-    return { code: 0, stdout: '', stderr: '' }
+    const notice = delegation ? `${delegationNotice(delegation)}\n` : ''
+    return { code: 0, stdout: '', stderr: notice }
   } catch (error) {
     return internalFailure(raw, error, { stop })
   }

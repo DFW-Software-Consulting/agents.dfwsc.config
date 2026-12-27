@@ -12,7 +12,9 @@ No commit, push, issue, PR, deploy or merge is authorized by this method.
    Without an explicit base the helper requires local `origin/HEAD`; do not guess
    when unset. Validate the base commit and merge-base; stop if either fails.
 2. Review committed changes from that merge-base, staged/unstaged changes and
-   relevant untracked files. The helper inventories, not reviews, them.
+   relevant untracked files. The helper inventories, not reviews, them. Its JSON
+   includes attribution diagnostics; missing optional Deck/Craft metadata remains
+   unknown and does not block local preflight.
    Disclose large/binary/untracked changes and any partial review; split a large
    review into bounded passes without claiming unseen files were cleared.
 3. Check project rules, leftover debug/test scaffolding, negative paths,

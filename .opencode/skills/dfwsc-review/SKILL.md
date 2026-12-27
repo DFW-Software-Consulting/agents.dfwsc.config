@@ -16,6 +16,17 @@ these guides are semantic review criteria, not additional automated checks.
 - **Local** (default): the steps below, reviewing the working tree or branch diff.
 - **PR**: used when given a PR number. See PR mode at the end.
 
+## Local review record handoff
+
+The reviewer remains read-only. After collecting the verdict, findings, and reasons, the coordinator persists the local record through the installed CLI:
+
+```text
+dfwsc-stack review-record --target PATH --verdict approved|rejected|blocked [--finding TEXT] [--reason TEXT] [--mode worktree|publication]
+dfwsc-stack review-status --target PATH [--mode worktree|publication]
+```
+
+Classify findings with `MUST-FIX:` or `BLOCKING:` (or structured `blocking:true`/severity) when they block approval; unresolved blockers must never be marked approved. `approved` is accepted only when the current configured verification receipt exists, all recorded checks succeeded, and no blocking/MUST-FIX finding remains. Missing, failed, unverified, or stale evidence cannot support a pass. `rejected` and `blocked` may be recorded to preserve the outcome and reasons, but `review-status` is passing only for a current approved record; otherwise it exits nonzero. The coordinator must persist after review collection, not delegate write permission to a read-only reviewer. Before invoking these commands, probe `dfwsc-stack capabilities` and require JSON `ok:true` with both `review-record` and `review-status` in `capabilities`; do not infer support from a version string.
+
 ## Local steps
 
 1. Capture the requested outcome, acceptance criteria, and affected paths.

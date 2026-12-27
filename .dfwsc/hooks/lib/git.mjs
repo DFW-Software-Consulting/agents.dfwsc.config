@@ -1,6 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { hash } from './config.mjs'
 import { pushState } from './git-state.mjs'
 import { receiptStatus } from './evidence.mjs'
@@ -16,12 +15,33 @@ function git(directory, args) {
   })
 }
 
+/**
+ * Probe all identity fields used by mutating-worktree gates in one place.
+ * null means Git could not provide a complete, trustworthy identity.
+ */
+export function worktreeIdentity(directory) {
+  try {
+    const root = realpathSync(git(directory, ['rev-parse', '--show-toplevel']).stdout.trim())
+    const gitDir = realpathSync(git(directory, ['rev-parse', '--path-format=absolute', '--absolute-git-dir']).stdout.trim())
+    const commonDir = realpathSync(git(directory, ['rev-parse', '--path-format=absolute', '--git-common-dir']).stdout.trim())
+    const branchResult = git(directory, ['symbolic-ref', '--short', '-q', 'HEAD'])
+    const headResult = git(directory, ['rev-parse', 'HEAD'])
+    if (!root || !gitDir || !commonDir) return null
+    const branch = branchResult.status === 0 ? branchResult.stdout.trim() : null
+    if (branchResult.status === 0 && !branch) return null
+    const head = headResult.status === 0 ? headResult.stdout.trim() : null
+    if (head !== null && !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(head)) return null
+    if (head === null && branch === null) return null
+    return { root, worktreePath: root, gitDir, commonDir, branch, head }
+  } catch {
+    return null
+  }
+}
+
 /** true: primary checkout; false: linked worktree; null: git could not tell (treat as unresolved). */
 export function isPrimaryCheckout(directory) {
-  const gitDir = git(directory, ['rev-parse', '--path-format=absolute', '--absolute-git-dir'])
-  const commonDir = git(directory, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
-  if (gitDir.status !== 0 || commonDir.status !== 0) return null
-  return resolve(gitDir.stdout.trim()) === resolve(commonDir.stdout.trim())
+  const identity = worktreeIdentity(directory)
+  return identity ? identity.gitDir === identity.commonDir : null
 }
 
 export function verificationStatus(directory, configContent) {
@@ -84,4 +104,4 @@ export function pushRemote(directory, branch) {
 }
 
 // Injectable git probes used by the core.
-export const defaultGit = { isPrimaryCheckout, isInsideRepo, verificationStatus, currentBranch, defaultBranch, pushRemote }
+export const defaultGit = { isPrimaryCheckout, worktreeIdentity, isInsideRepo, verificationStatus, currentBranch, defaultBranch, pushRemote }

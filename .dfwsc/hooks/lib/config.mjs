@@ -35,8 +35,11 @@ function readConfig(directory) {
   const value = JSON.parse(content.toString('utf8').replace(/^\uFEFF/, ''))
   if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new Error('config root is not an object')
   const validation = validateConfig(value)
-  if (!validation.valid) return { content, value, path, malformed: true, errors: validation.errors }
-  return { content, value, path }
+  // Invalid delegation alone does not make the config malformed: it only denies delegation requests
+  // (resolveConfigDelegation re-checks the value) and must not block unrelated git/gh gates.
+  const otherErrors = validation.errors.filter(error => !validation.delegationErrors.includes(error))
+  if (otherErrors.length) return { content, value, path, malformed: true, errors: validation.errors }
+  return validation.delegationErrors.length ? { content, value, path, delegationErrors: validation.delegationErrors } : { content, value, path }
 }
 
 /**

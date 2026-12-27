@@ -141,4 +141,4 @@ export {
   inspectSharedDatabase,
   inspectSubagent,
 }
-export { isPrimaryCheckout, verificationStatus } from './git.mjs'
+export { isPrimaryCheckout, worktreeIdentity, verificationStatus } from './git.mjs'

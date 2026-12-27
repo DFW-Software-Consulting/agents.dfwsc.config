@@ -391,7 +391,7 @@ full draft only on request.
    model sees it. For each `reply-drafter` result it finds the host-owned span `<output>\n<result output>\n</output>`
    by that exact string (never by searching for delimiters, which a child can forge) and replaces it
    with the host's own body. A saved draft gets the marker for the draft the host really saved for that
-   subagent, then the child's preview with every marker-shaped `[hidden-reply ...]` removed and every
+   subagent, then the child's preview with every marker-shaped `[hidden-reply ...]` removed, then the `[` of any opener that removal rejoined (a nested marker) made inert (`&#91;`), and every
    `<output>`, `<task-result` and `<task-summary` tag made inert (`&lt;`), cut to exactly 1000 code points (999
    plus an ellipsis, never inside a surrogate pair). A run that failed, was aborted or saved nothing gets
    `[hidden-reply NOT SAVED]` and a fixed notice only: the child's own text, including its

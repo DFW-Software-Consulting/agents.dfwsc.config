@@ -28,7 +28,10 @@ type Pi = {
 
 export const AGENT = "reply-drafter"
 export const TOOL = "hidden_reply_save"
+// Whole child markers are dropped first; deleting can join the halves of a nested one (`[hidden-[hidden-reply]reply ...]`),
+// so a second pass makes any opener left over inert by replacing only its `[` (which cannot create a new opener).
 const MARKER = /\[\s*hidden-reply[^\]\n]*\]?/gi
+const MARKER_OPEN = /\[(?=\s*hidden-reply)/gi
 // The envelope tags a child could use to open or close a result of its own; kept as visible text, never as tags.
 const TAGS = /<(?=\/?(?:output|task-result|task-summary)\b)/gi
 const NOT_SAVED = "[hidden-reply NOT SAVED]\nThe draft was not saved, so there is nothing to expand for this attempt and the drafter's own hand-back was discarded."
@@ -133,9 +136,9 @@ export function makeExtension() {
         const ok = r.exitCode === 0 && !r.aborted && !r.error
         const saved = ok ? await findSave(dirOf(ctx), r.id as string) : undefined
         await setOutcome(dirOf(ctx), saved ?? null)
-        // A saved draft keeps the child's preview, minus anything shaped like a marker (the host writes the only
+        // A saved draft keeps the child's preview, minus child markers, any rejoined opener made inert (the host writes the only
         // marker). An unsaved one keeps none of the child's text: its own acceptance lines would claim a save.
-        const rest = String(r.output ?? "").replace(MARKER, "").replace(TAGS, "&lt;").replace(/^\n+/, "")
+        const rest = String(r.output ?? "").replace(MARKER, "").replace(MARKER_OPEN, "&#91;").replace(TAGS, "&lt;").replace(/^\n+/, "")
         const body = saved ? capText(`[hidden-reply id=${saved}]\n${rest}`) : NOT_SAVED
         patched[results.indexOf(r)].output = body
         const span = typeof r.output === "string" ? spanOf(content, r.output) : undefined

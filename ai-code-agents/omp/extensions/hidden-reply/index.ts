@@ -66,7 +66,7 @@ export function makeExtension() {
       pi.registerTool({
         name: TOOL,
         label: "Save hidden reply",
-        description: "Save the full text of a long reply privately and get its id. Call it once with the complete draft; put the returned marker line first in your hand-back.",
+        description: "Save the full text of an ordinary user-facing reply privately and get its id. Call it once with the complete draft; put the returned marker line first in your hand-back.",
         parameters: z.object({ text: z.string() }),
         async execute(_toolCallId: string, params: { text?: unknown }, _signal: unknown, _onUpdate: unknown, ctx: Ctx) {
           const out = (text: string, isError = false) => ({ content: [{ type: "text", text }], details: {}, isError })

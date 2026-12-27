@@ -125,7 +125,7 @@ antipattern-sniffer, backend-architect, check, codebase-analyzer, codebase-locat
 context-synthesis, database-optimizer, deployment-engineer, devops-troubleshooter,
 executor, frontend-developer, general-purpose, git-workflow, orchestrator,
 performance-engineer, test-automator) plus the omp-native `reply-drafter` (see
-[Hidden long replies](#hidden-long-replies)). Setup links the folder to
+[Hidden replies](#hidden-replies)). Setup links the folder to
 `~/.omp/agent/agents`. omp does not read `~/.claude/agents` (different schema).
 
 Tool names map one to one: `Read` to `read`, `Glob` to `glob`, `Grep` to `grep`,
@@ -369,7 +369,7 @@ inside the reserve, before any request). `omp/extensions/codex-guard/` adds one 
     not make a valid expiry look too far ahead.
 - Not tested live: a real omp session with the command typed, and omp's reserve against a real Codex plan.
 
-## Hidden long replies
+## Hidden replies
 
 A soft default for every ordinary user-facing final reply, including short replies. It is not a hard
 gate: omp 19.8.14 has no hook that holds an ordinary reply before it is displayed, so direct model

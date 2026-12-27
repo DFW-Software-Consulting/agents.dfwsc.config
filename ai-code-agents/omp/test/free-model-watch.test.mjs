@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import test from "node:test"
@@ -624,7 +624,12 @@ test("extension: in print mode (hasUI false) the check runs but the news stays u
 // ---- automatic switch of sub-small ------------------------------------------------------------------------
 const FREE = (terms, efforts = []) => ({ name: "n", terms, efforts })
 // The role model has been missing from two successful checks (the switch needs that); tests of the old one-check behaviour were updated to seed it.
-const seedFree = (stateDir, models) => seedState(stateDir, { models, missing: { "subq-savant-1.4-free": 2 } })
+const seedFree = (stateDir, models) => seedState(stateDir, {
+  models: Object.fromEntries(Object.entries(models).map(([id, model]) => [id, {
+    ...model, tools: model.tools ?? true, deprecated: model.deprecated ?? false,
+  }])),
+  missing: { "subq-savant-1.4-free": 2 },
+})
 const autoSetup = (models, config = CONFIG) => {
   const s = setup(config)
   seedFree(s.stateDir, models)
@@ -676,6 +681,23 @@ test("autoSwitch: never picks a paid, trains, unknown or non-opencode-go model, 
   assert.equal(W.autoSwitch({ ...s2, now: NOW }).to, undefined, "a non-opencode-go sub-small is not touched")
 })
 
+test("autoSwitch: never picks a non-tool or deprecated no-training model", () => {
+  const s = setup()
+  seedState(s.stateDir, {
+    checkedAt: NOW,
+    models: {
+      "bad-tools-free": { ...FREE("no-training"), tools: false, deprecated: false },
+      "old-free": { ...FREE("no-training"), tools: true, deprecated: true },
+    },
+    missing: { "subq-savant-1.4-free": 2 },
+  })
+  const before = readFileSync(s.configPath, "utf8")
+  const r = W.autoSwitch({ ...s, now: NOW })
+  assert.equal(r.to, undefined)
+  assert.match(r.reason, /no no-training/i)
+  assert.equal(readFileSync(s.configPath, "utf8"), before)
+})
+
 test("autoSwitch: no successful check yet (empty or failed state) -> nothing happens", () => {
   const s = setup()
   assert.equal(W.autoSwitch({ ...s, now: NOW }).to, undefined)
@@ -702,9 +724,14 @@ test("extension: at session start the switch is made from saved state and the us
 
 test("extension: after a background check finds the model gone, the switch is made then", async () => {
   const s = setup()
-  seedState(s.stateDir, { checkedAt: NOW - 7 * HOUR, models: { "subq-savant-1.4-free": FREE("no-training") }, missing: { "subq-savant-1.4-free": 1 } })
+  seedState(s.stateDir, { checkedAt: NOW - 7 * HOUR, models: { "subq-savant-1.4-free": { ...FREE("no-training"), tools: true, deprecated: false } }, missing: { "subq-savant-1.4-free": 1 } })
   const ctx = ctxOf()
-  const models = [model("muse-ember-1.1-free", "Muse Ember 1.1", 0, goTraining(false)), model("deepseek-v4.1-flash", "DS", 0.15)]
+  const models = [
+    model("muse-ember-1.1-free", "Muse Ember 1.1", 0, {
+      ...goTraining(false), capabilities: { tools: { supported: true } },
+    }),
+    model("deepseek-v4.1-flash", "DS", 0.15),
+  ]
   await start(makeTestExtension({ stateDir: s.stateDir, configPath: s.configPath, now: () => NOW, fetchImpl: fakeFetch({ models }) }), ctx)
   assert.ok(await waitFor(() => readFileSync(s.configPath, "utf8").includes("sub-small: opencode-go/muse-ember-1.1-free")))
 })
@@ -761,7 +788,12 @@ test("autoSwitch default: a default that is still free causes no write", () => {
 
 // ---- auto-switch: only models known to have been free, two checks, presets, one writer -----------------------
 const GONE2 = { missing: { "old-free": 2 } }
-const seedGone = (stateDir, models, over = GONE2) => seedState(stateDir, { models, ...over })
+const seedGone = (stateDir, models, over = GONE2) => seedState(stateDir, {
+  models: Object.fromEntries(Object.entries(models).map(([id, model]) => [id, {
+    ...model, tools: model.tools ?? true, deprecated: model.deprecated ?? false,
+  }])),
+  ...over,
+})
 const ROLES_CONFIG = `# top
 modelRoles:
   default: anthropic/x:high
@@ -827,7 +859,10 @@ test("autoSwitch presets: a preset holding the gone model triggers the switch ev
   assert.ok(readFileSync(s.configPath, "utf8").includes("  sub-small: openai-codex/c"))
 })
 
-const listWithout = (...ids) => ["a-free", "zeta-free"].filter((i) => !ids.includes(i)).map((i) => model(i, i === "zeta-free" ? "Zeta" : "A", 0, goTraining(false)))
+const listWithout = (...ids) => ["a-free", "zeta-free"].filter((i) => !ids.includes(i)).map((i) =>
+  model(i, i === "zeta-free" ? "Zeta" : "A", 0, {
+    ...goTraining(false), capabilities: { tools: { supported: true } },
+  }))
 const ZDOCS = docs({ Zeta: DOCS_ITEMS["SubQ Savant 1.4 Free"], A: DOCS_ITEMS["SubQ Savant 1.4 Free"] })
 const CFG_A = "modelRoles:\n  sub-small: opencode-go/a-free\n"
 
@@ -1025,6 +1060,367 @@ test("autoSwitch hysteresis: after a future countedAt, back-to-back checks still
   assert.equal(state(s).missing["a-free"], 1)
   assert.equal(W.autoSwitch({ ...s, now: NOW }).to, undefined)
 })
+const SMALL_SYNC_CONFIG = `# keep this unrelated setting byte-for-byte
+modelRoles:
+  default: anthropic/claude-opus-5-5:high
+  sub-small: opencode-go/subq-savant-1.4-free
+  sub-work: openai-codex/gpt-6.2-sol
+task:
+  agentModelOverrides:
+    scout: "@sub-small, @claude-small"
+    sonic: "@sub-small, @claude-small"
+unrelated:
+  enabled: true
+retry:
+  fallbackChains:
+    opencode-go/subq-savant-1.4-free: [ anthropic/claude-sonnet-5-5 ]
+    openai-codex/gpt-6-luna: [ anthropic/claude-haiku-5-5 ]
+`
+
+const renderedChain = (text, id) => {
+  const line = text.split("\n").find((l) => l.trimStart().startsWith(`${id}:`))
+  return line?.slice(line.indexOf(":") + 1).trim()
+}
+const renderedOverride = (text, agent) => {
+  const line = text.split("\n").find((l) => l.includes(`${agent}:`))
+  return line?.slice(line.indexOf(":") + 1).trim()
+}
+const syncModels = (models) => fakeFetch({
+  models: models.map((m) => m.type === "chat" && m.cost.text.input.price === 0
+    ? { ...m, capabilities: { ...m.capabilities, tools: { supported: true } } }
+    : m),
+  html: docs(Object.fromEntries(models.filter((m) => m.type === "chat" && m.cost.text.input.price === 0).map((m) => [m.name, "No data training."]))),
+})
+
+test("refresh sync keeps an eligible primary, puts remaining eligible ids in deterministic order, and ends each retry chain at Haiku", async () => {
+  const s = setup(SMALL_SYNC_CONFIG)
+  const models = [
+    model("subq-savant-1.4-free", "SubQ Savant 1.4 Free", 0, goTraining(false)),
+    model("zeta-free", "Zeta Free", 0, goTraining(false)),
+    model("alpha-free", "Alpha Free", 0, goTraining(false)),
+    model("deepseek-v4.1-flash", "DeepSeek", 0.15),
+    model("trainer-free", "Trainer Free", 0, goTraining(true)),
+    model("nonchat-free", "Nonchat Free", 0, { type: "embedding" }),
+  ]
+  await run(s, syncModels(models))
+  const out = readFileSync(s.configPath, "utf8")
+  const expectedRoute = '"@sub-small, opencode-go/alpha-free, opencode-go/zeta-free, @claude-small"'
+  for (const name of ["scout", "sonic", "Explore", "check", "codebase-locator"]) {
+    assert.equal(renderedOverride(out, name), expectedRoute, `${name} tries every free candidate before Haiku`)
+  }
+  assert.equal(renderedChain(out, "opencode-go/subq-savant-1.4-free"), "[ opencode-go/alpha-free, opencode-go/zeta-free, anthropic/claude-haiku-5-5 ]")
+  assert.equal(renderedChain(out, "opencode-go/alpha-free"), "[ opencode-go/zeta-free, anthropic/claude-haiku-5-5 ]")
+  assert.equal(renderedChain(out, "opencode-go/zeta-free"), "[ anthropic/claude-haiku-5-5 ]")
+  assert.doesNotMatch(out, /deepseek-v4\.1-flash.*alpha-free|trainer-free|nonchat-free/)
+  assert.match(out, /unrelated:\n  enabled: true/)
+})
+
+test("refresh rebuilds the small retry walk when an alternative disappears, without discarding the eligible primary", async () => {
+  const s = setup(SMALL_SYNC_CONFIG)
+  const first = [
+    model("subq-savant-1.4-free", "SubQ Savant 1.4 Free", 0, goTraining(false)),
+    model("alpha-free", "Alpha Free", 0, goTraining(false)),
+    model("zeta-free", "Zeta Free", 0, goTraining(false)),
+  ]
+  await run(s, syncModels(first))
+  const second = [
+    model("subq-savant-1.4-free", "SubQ Savant 1.4 Free", 0, goTraining(false)),
+    model("zeta-free", "Zeta Free", 0, goTraining(false)),
+  ]
+  await run(s, syncModels(second), NOW + HOUR)
+  const out = readFileSync(s.configPath, "utf8")
+  assert.equal(renderedChain(out, "opencode-go/subq-savant-1.4-free"), "[ opencode-go/zeta-free, anthropic/claude-haiku-5-5 ]")
+  assert.equal(renderedChain(out, "opencode-go/zeta-free"), "[ anthropic/claude-haiku-5-5 ]")
+  assert.equal(renderedChain(out, "opencode-go/alpha-free"), undefined, "stale disappeared model chain is removed")
+  assert.match(out, /sub-small: opencode-go\/subq-savant-1\.4-free/)
+})
+
+test("refresh leaves managed overrides byte-identical for a deliberately paid opencode-go sub-small", async () => {
+  const paid = SMALL_SYNC_CONFIG.replace(
+    "sub-small: opencode-go/subq-savant-1.4-free",
+    "sub-small: opencode-go/deepseek-v4.1-flash",
+  )
+  const s = setup(paid)
+  const models = [
+    model("alpha-free", "Alpha Free", 0, goTraining(false)),
+    model("zeta-free", "Zeta Free", 0, goTraining(false)),
+  ]
+  await run(s, syncModels(models))
+  const out = readFileSync(s.configPath, "utf8")
+  assert.equal(renderedOverride(out, "scout"), '"@sub-small, @claude-small"')
+  assert.equal(renderedOverride(out, "sonic"), '"@sub-small, @claude-small"')
+  for (const name of ["Explore", "check", "codebase-locator"]) assert.equal(renderedOverride(out, name), undefined, `${name} override stays absent`)
+  assert.equal(renderedChain(out, "opencode-go/alpha-free"), "[ opencode-go/zeta-free, anthropic/claude-haiku-5-5 ]")
+  assert.equal(renderedChain(out, "opencode-go/zeta-free"), "[ anthropic/claude-haiku-5-5 ]")
+  await run(s, syncModels(models), NOW + HOUR)
+  assert.equal(readFileSync(s.configPath, "utf8"), out, "paid choice stays untouched on a later refresh too")
+})
+
+test("refresh with zero eligible models leaves a safe Haiku fallback, and a later recovery restores the free walk", async () => {
+  const s = setup(SMALL_SYNC_CONFIG)
+  const ineligible = [
+    model("trainer-free", "Trainer Free", 0, goTraining(true)),
+    model("mystery-free", "Mystery Free", 0, goTraining(true)),
+    model("deepseek-v4.1-flash", "DeepSeek", 0.15),
+  ]
+  await run(s, syncModels(ineligible))
+  let out = readFileSync(s.configPath, "utf8")
+  assert.equal(renderedChain(out, "opencode-go/subq-savant-1.4-free"), "[ anthropic/claude-haiku-5-5 ]")
+  assert.equal(renderedOverride(out, "scout"), '"@claude-small"', "missing primary is excluded from the managed startup route")
+  assert.doesNotMatch(out, /trainer-free|mystery-free|deepseek-v4\.1-flash/)
+  const recovered = [
+    model("subq-savant-1.4-free", "SubQ Savant 1.4 Free", 0, goTraining(false)),
+    model("alpha-free", "Alpha Free", 0, goTraining(false)),
+  ]
+  await run(s, syncModels(recovered), NOW + 2 * HOUR)
+  out = readFileSync(s.configPath, "utf8")
+  assert.equal(renderedChain(out, "opencode-go/subq-savant-1.4-free"), "[ opencode-go/alpha-free, anthropic/claude-haiku-5-5 ]")
+  assert.equal(renderedChain(out, "opencode-go/alpha-free"), "[ anthropic/claude-haiku-5-5 ]")
+})
+
+test("refresh opt-out preserves the config, and an unchanged eligible list performs no second write", async () => {
+  const optedOut = `${SMALL_SYNC_CONFIG}freeModelWatch:\n  autoSwitch: false\n`
+  const s = setup(optedOut)
+  const models = [
+    model("subq-savant-1.4-free", "SubQ Savant 1.4 Free", 0, goTraining(false)),
+    model("alpha-free", "Alpha Free", 0, goTraining(false)),
+  ]
+  await run(s, syncModels(models))
+  const untouched = readFileSync(s.configPath, "utf8")
+  assert.equal(untouched, optedOut)
+  const t = setup(SMALL_SYNC_CONFIG)
+  await run(t, syncModels(models))
+  const first = readFileSync(t.configPath, "utf8")
+  assert.equal(renderedChain(first, "opencode-go/subq-savant-1.4-free"), "[ opencode-go/alpha-free, anthropic/claude-haiku-5-5 ]")
+  await run(t, syncModels(models), NOW + HOUR)
+  assert.equal(readFileSync(t.configPath, "utf8"), first, "idempotent refresh does not rewrite config")
+})
+test("refresh honors explicit allowTrains for the opted-in beam/iceman pair", async () => {
+  const cfg = `${SMALL_SYNC_CONFIG.replaceAll("opencode-go/subq-savant-1.4-free", "opencode-go/beam-contributor")}freeModelWatch:\n  allowTrains: true\n`
+  const s = setup(cfg)
+  const models = [
+    model("beam-contributor", "Beam Contributor", 0, goTraining(true)),
+    model("iceman-contributor-free", "Iceman Contributor Free", 0, goTraining(true)),
+  ]
+  await run(s, syncModels(models))
+  const out = readFileSync(s.configPath, "utf8")
+  const expected = "[ opencode-go/iceman-contributor-free, anthropic/claude-haiku-5-5 ]"
+  assert.equal(renderedChain(out, "opencode-go/beam-contributor"), expected)
+  assert.equal(renderedOverride(out, "scout"), '"@sub-small, opencode-go/iceman-contributor-free, @claude-small"')
+})
+
+test("CLI opt-in selection keeps trains and unknown models as the active route during refresh", async () => {
+  for (const [id, flag, terms, docsText] of [
+    ["beam-contributor", "--allow-trains", "trains", "Permission to train models."],
+    ["mystery-free", "--allow-unknown", "unknown", "Unclear."],
+  ]) {
+    const s = setup(SMALL_SYNC_CONFIG)
+    await run(s, fakeFetch({
+      models: [model(id, id, 0, { ...goTraining(terms === "trains"), capabilities: { tools: { supported: true } } })],
+      html: docs({ [id]: docsText }),
+    }))
+    const cli = join(dir, "cli.mjs")
+    const selected = spawnSync(process.execPath, [cli, "use", `opencode-go/${id}`, flag], {
+      encoding: "utf8",
+      env: { ...process.env, OMP_FREE_MODELS_STATE_DIR: s.stateDir, OMP_FREE_MODELS_CONFIG: s.configPath },
+    })
+    assert.equal(selected.status, 0, selected.stderr)
+    await run(s, fakeFetch({
+      models: [
+        model(id, id, 0, { ...goTraining(terms === "trains"), capabilities: { tools: { supported: true } } }),
+        model("safe-free", "Safe Free", 0, { ...goTraining(false), capabilities: { tools: { supported: true } } }),
+      ],
+      html: docs({ [id]: docsText, "Safe Free": "No data training." }),
+    }), NOW + HOUR)
+    const out = readFileSync(s.configPath, "utf8")
+    assert.equal(state(s).models[id].terms, terms)
+    assert.equal(state(s).models[id].tools, true)
+    assert.equal(state(s).models[id].deprecated, false)
+    assert.match(out, new RegExp(`sub-small: opencode-go/${id}`))
+    assert.equal(renderedOverride(out, "scout"), '"@sub-small, opencode-go/safe-free, @claude-small"', id)
+    assert.equal(renderedChain(out, `opencode-go/${id}`), "[ opencode-go/safe-free, anthropic/claude-haiku-5-5 ]")
+  }
+})
+
+test("CLI use refuses during a live check without changing config or state", async () => {
+  const config = SMALL_SYNC_CONFIG.replace("opencode-go/subq-savant-1.4-free", "opencode-go/train-choice")
+  const s = setup(config)
+  await run(s, fakeFetch({
+    models: [model("train-choice", "Train Choice", 0, { ...goTraining(true), capabilities: { tools: { supported: true } } })],
+    html: docs({ "Train Choice": "Permission to train models." }),
+  }))
+  const beforeConfig = readFileSync(s.configPath, "utf8")
+  const beforeState = readFileSync(join(s.stateDir, "state.json"), "utf8")
+  writeFileSync(join(s.stateDir, "check.lock"), JSON.stringify({ pid: process.pid, at: Date.now(), nonce: "busy" }))
+  try {
+    const result = spawnSync(process.execPath, [join(dir, "cli.mjs"), "use", "opencode-go/train-choice", "--allow-trains"], {
+      encoding: "utf8",
+      env: { ...process.env, OMP_FREE_MODELS_STATE_DIR: s.stateDir, OMP_FREE_MODELS_CONFIG: s.configPath },
+    })
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, /check is in progress/i)
+    assert.equal(readFileSync(s.configPath, "utf8"), beforeConfig)
+    assert.equal(readFileSync(join(s.stateDir, "state.json"), "utf8"), beforeState)
+  } finally {
+    try { unlinkSync(join(s.stateDir, "check.lock")) } catch {}
+  }
+})
+
+test("CLI use records an already-active opt-in selection and refresh preserves it", async () => {
+  const config = SMALL_SYNC_CONFIG.replace("opencode-go/subq-savant-1.4-free", "opencode-go/beam-contributor")
+  const s = setup(config)
+  const candidate = model("beam-contributor", "Beam", 0, { ...goTraining(true), capabilities: { tools: { supported: true } } })
+  await run(s, fakeFetch({ models: [candidate], html: docs({ Beam: "Permission to train models." }) }))
+  const selected = spawnSync(process.execPath, [join(dir, "cli.mjs"), "use", "opencode-go/beam-contributor", "--allow-trains"], {
+    encoding: "utf8",
+    env: { ...process.env, OMP_FREE_MODELS_STATE_DIR: s.stateDir, OMP_FREE_MODELS_CONFIG: s.configPath },
+  })
+  assert.equal(selected.status, 0, selected.stderr)
+  assert.equal(W.loadState(s.stateDir).explicitSelections["beam-contributor"].terms, "trains")
+  await run(s, fakeFetch({
+    models: [candidate, model("safe-free", "Safe", 0, { ...goTraining(false), capabilities: { tools: { supported: true } } })],
+    html: docs({ Beam: "Permission to train models.", Safe: "No data training." }),
+  }), NOW + HOUR)
+  const out = readFileSync(s.configPath, "utf8")
+  assert.equal(renderedOverride(out, "scout"), '"@sub-small, opencode-go/safe-free, @claude-small"')
+})
+
+test("CLI opt-in evidence expires when the selected model terms change, with auto-switch enabled", async () => {
+  const config = SMALL_SYNC_CONFIG.replace("opencode-go/subq-savant-1.4-free", "opencode-go/custom-free")
+  const s = setup(config)
+  const candidate = model("custom-free", "Custom", 0, { ...goTraining(false), capabilities: { tools: { supported: true } } })
+  await run(s, fakeFetch({ models: [candidate], html: docs({ Custom: "No data training." }) }))
+  const selected = spawnSync(process.execPath, [join(dir, "cli.mjs"), "use", "opencode-go/custom-free"], {
+    encoding: "utf8",
+    env: { ...process.env, OMP_FREE_MODELS_STATE_DIR: s.stateDir, OMP_FREE_MODELS_CONFIG: s.configPath },
+  })
+  assert.equal(selected.status, 0, selected.stderr)
+  assert.equal(W.loadState(s.stateDir).explicitSelections["custom-free"].terms, "no-training")
+  await run(s, fakeFetch({
+    models: [
+      model("custom-free", "Custom", 0, { ...goTraining(true), capabilities: { tools: { supported: true } } }),
+      model("safe-free", "Safe", 0, { ...goTraining(false), capabilities: { tools: { supported: true } } }),
+    ],
+    html: docs({ Custom: "Permission to train models.", Safe: "No data training." }),
+  }), NOW + HOUR)
+  const out = readFileSync(s.configPath, "utf8")
+  assert.equal(W.loadState(s.stateDir).explicitSelections["custom-free"], undefined)
+  assert.equal(renderedOverride(out, "scout"), '"opencode-go/safe-free, @claude-small"')
+})
+
+test("refresh inserts managed chains before an unrelated sibling and preserves custom overrides", async () => {
+  const cfg = `${SMALL_SYNC_CONFIG.replace(
+    "    opencode-go/subq-savant-1.4-free: [ anthropic/claude-sonnet-5-5 ]",
+    "    openai-codex/custom: [ anthropic/claude-sonnet-5-5 ]",
+  )}\n`
+  const custom = cfg.replace('    scout: "@sub-small, @claude-small"', '    scout: "@custom-role, @claude-small"')
+  const s = setup(custom)
+  await run(s, syncModels([
+    model("subq-savant-1.4-free", "SubQ Savant 1.4 Free", 0, goTraining(false)),
+    model("alpha-free", "Alpha Free", 0, goTraining(false)),
+  ]))
+  const out = readFileSync(s.configPath, "utf8")
+  assert.ok(out.indexOf("opencode-go/subq-savant-1.4-free:") < out.indexOf("openai-codex/custom:"), "managed chain remains before sibling")
+  assert.equal(renderedOverride(out, "scout"), '"@custom-role, @claude-small"')
+})
+
+test("syncCachedRoutes applies trusted cached state without a network fetch", () => {
+  const s = setup(SMALL_SYNC_CONFIG)
+  seedState(s.stateDir, { checkedAt: NOW, models: {
+    "subq-savant-1.4-free": { ...FREE("no-training"), tools: true, deprecated: false },
+    "alpha-free": { ...FREE("no-training"), tools: true, deprecated: false },
+  } })
+  const r = W.syncCachedRoutes({ stateDir: s.stateDir, configPath: s.configPath })
+  assert.equal(r.changed, true)
+  const out = readFileSync(s.configPath, "utf8")
+  assert.equal(renderedChain(out, "opencode-go/subq-savant-1.4-free"), "[ opencode-go/alpha-free, anthropic/claude-haiku-5-5 ]")
+})
+test("syncCachedRoutes uses only the active top-level sub-small in the shipped seed", () => {
+  const shipped = readFileSync(join(ompRoot, "config.yml"), "utf8")
+  const s = setup(shipped)
+  seedState(s.stateDir, {
+    checkedAt: NOW,
+    models: {
+      "subq-savant-1.4-free": { ...FREE("no-training"), tools: true, deprecated: false },
+      "alpha-free": { ...FREE("no-training"), tools: true, deprecated: false },
+      "zeta-free": { ...FREE("no-training"), tools: true, deprecated: false },
+    },
+  })
+  const r = W.syncCachedRoutes({ stateDir: s.stateDir, configPath: s.configPath })
+  assert.equal(r.changed, true)
+  const out = readFileSync(s.configPath, "utf8")
+  assert.match(out, /opencode-go\/subq-savant-1\.4-free: \[ opencode-go\/alpha-free, opencode-go\/zeta-free, anthropic\/claude-haiku-5-5 \]/)
+  assert.match(out, /claude-opus:\n[\s\S]*?sub-small: anthropic\/claude-haiku-5-5/)
+  assert.equal(W.currentSubSmall(`modelRoles:\n  sub-small: "opencode-go/subq-savant-1.4-free"\nmodelPresets:\n  p:\n    modelRoles:\n      sub-small: opencode-go/other-free`), "subq-savant-1.4-free")
+})
+
+test("syncCachedRoutes respects an explicit non-Go or absent sub-small choice", () => {
+  for (const config of [
+    SMALL_SYNC_CONFIG.replace("sub-small: opencode-go/subq-savant-1.4-free", "sub-small: anthropic/claude-haiku-5-5"),
+    SMALL_SYNC_CONFIG.replace("  sub-small: opencode-go/subq-savant-1.4-free\n", ""),
+  ]) {
+    const s = setup(config)
+    seedState(s.stateDir, {
+      checkedAt: NOW,
+      models: {
+        "subq-savant-1.4-free": { ...FREE("no-training"), tools: true, deprecated: false },
+        "alpha-free": { ...FREE("no-training"), tools: true, deprecated: false },
+      },
+    })
+    assert.equal(W.syncCachedRoutes({ stateDir: s.stateDir, configPath: s.configPath }).changed, false)
+    assert.equal(readFileSync(s.configPath, "utf8"), config)
+  }
+})
+
+test("legacy cached models without capability metadata leave config unchanged until a successful refresh", async () => {
+  const s = setup(SMALL_SYNC_CONFIG)
+  const before = readFileSync(s.configPath, "utf8")
+  seedState(s.stateDir, {
+    checkedAt: NOW,
+    models: { "subq-savant-1.4-free": FREE("no-training"), "alpha-free": FREE("no-training") },
+  })
+  assert.equal(W.syncCachedRoutes({ stateDir: s.stateDir, configPath: s.configPath }).changed, false)
+  assert.equal(readFileSync(s.configPath, "utf8"), before)
+  const failed = await run(s, fakeFetch({ fail: "offline" }), NOW + HOUR)
+  assert.equal(failed.ok, false)
+  assert.equal(readFileSync(s.configPath, "utf8"), before)
+  await run(s, syncModels([
+    model("subq-savant-1.4-free", "SubQ Savant 1.4 Free", 0, goTraining(false)),
+    model("alpha-free", "Alpha Free", 0, goTraining(false)),
+  ]), NOW + 2 * HOUR)
+  assert.equal(renderedChain(readFileSync(s.configPath, "utf8"), "opencode-go/subq-savant-1.4-free"), "[ opencode-go/alpha-free, anthropic/claude-haiku-5-5 ]")
+})
+
+test("onEveryStart forces one asynchronous refresh despite a fresh saved check, while opt-out stays untouched", async () => {
+  const config = `${SMALL_SYNC_CONFIG}freeModelWatch:
+  onEveryStart: true
+`
+  const s = setup(config)
+  seedState(s.stateDir, { checkedAt: NOW, models: { "subq-savant-1.4-free": FREE("no-training") } })
+  let checks = 0
+  const pi = { handlers: {}, on(name, handler) { this.handlers[name] = handler } }
+  makeExtension({
+    stateDir: s.stateDir, configPath: s.configPath, now: () => NOW,
+    check: async () => { checks++; return run(s, syncModels([
+      model("subq-savant-1.4-free", "SubQ Savant 1.4 Free", 0, goTraining(false)),
+      model("alpha-free", "Alpha Free", 0, goTraining(false)),
+    ])) },
+  })(pi)
+  await pi.handlers.session_start({}, ctxOf())
+  await waitFor(() => checks === 1)
+  assert.equal(renderedChain(readFileSync(s.configPath, "utf8"), "opencode-go/subq-savant-1.4-free"), "[ opencode-go/alpha-free, anthropic/claude-haiku-5-5 ]")
+  const optedOut = setup(`${SMALL_SYNC_CONFIG}freeModelWatch:
+  onEveryStart: false
+`)
+  seedState(optedOut.stateDir, { checkedAt: NOW, models: { "subq-savant-1.4-free": FREE("no-training") } })
+  let skipped = 0
+  const offPi = { handlers: {}, on(name, handler) { this.handlers[name] = handler } }
+  makeExtension({ stateDir: optedOut.stateDir, configPath: optedOut.configPath, now: () => NOW, check: async () => { skipped++ } })(offPi)
+  await offPi.handlers.session_start({}, ctxOf())
+  await idle()
+  assert.equal(skipped, 0)
+})
+
 // ---- asynchronous free-model refresh contract ------------------------------------------------------------
 const toolModel = (id, name, over = {}) => model(id, name, 0, {
   capabilities: { tools: { supported: true } },
@@ -1040,6 +1436,86 @@ const spawnFor = (handlers, declared = "@sub-small, @sub-work") =>
     declared,
     roles: { "sub-small": "opencode-go/subq-savant-1.4-free", "sub-work": "openai-codex/gpt-6.2-sol" },
   }))
+
+test("onEveryStart refreshes a gone sub-small to a new primary and synchronizes chains and selectors", async () => {
+  const config = `modelRoles:
+  sub-small: opencode-go/old-free
+task:
+  agentModelOverrides:
+    scout: "@sub-small, @claude-small"
+    sonic: "@sub-small, @claude-small"
+    Explore: "@sub-small, @claude-small"
+    check: "@sub-small, @claude-small"
+    codebase-locator: "@sub-small, @claude-small"
+retry:
+  fallbackChains:
+    opencode-go/old-free: [ anthropic/claude-haiku-5-5 ]
+freeModelWatch:
+  onEveryStart: true
+`
+  const s = setup(config)
+  seedState(s.stateDir, {
+    checkedAt: NOW,
+    models: { "old-free": { ...FREE("no-training"), tools: true, deprecated: false } },
+  })
+  const models = [
+    model("zeta-free", "Zeta Free", 0, goTraining(false)),
+    model("alpha-free", "Alpha Free", 0, goTraining(false)),
+  ]
+  const pi = fakePi()
+  makeTestExtension({
+    stateDir: s.stateDir, configPath: s.configPath, now: () => NOW,
+    check: async () => run(s, syncModels(models)),
+  })(pi)
+  await pi.handlers.session_start({}, ctxOf())
+  assert.equal(await waitFor(() => readFileSync(s.configPath, "utf8").includes("sub-small: opencode-go/alpha-free")), true)
+  const out = readFileSync(s.configPath, "utf8")
+  assert.equal(renderedChain(out, "opencode-go/alpha-free"), "[ opencode-go/zeta-free, anthropic/claude-haiku-5-5 ]")
+  assert.equal(renderedChain(out, "opencode-go/zeta-free"), "[ anthropic/claude-haiku-5-5 ]")
+  assert.doesNotMatch(out, /opencode-go\/old-free:/)
+  for (const name of ["scout", "sonic", "Explore", "check", "codebase-locator"])
+    assert.equal(renderedOverride(out, name), '"@sub-small, opencode-go/zeta-free, @claude-small"', name)
+})
+
+test("onEveryStart preserves both CLI opt-in choices through the real session and spawn hooks", async () => {
+  for (const [id, flag, terms, text] of [
+    ["train-choice", "--allow-trains", "trains", "Permission to train models."],
+    ["mystery-choice", "--allow-unknown", "unknown", "Unclear."],
+  ]) {
+    const config = `${SMALL_SYNC_CONFIG.replaceAll("subq-savant-1.4-free", id)}freeModelWatch:
+  onEveryStart: true
+`
+    const s = watchSetup(config)
+    const selectedModel = toolModel(id, id, { ...goTraining(terms === "trains") })
+    const alternative = toolModel("aaa-free", "AAA Free")
+    const catalog = { models: [selectedModel, alternative], html: docs({ [id]: text, "AAA Free": "No data training." }) }
+    await run(s, fakeFetch(catalog))
+    const selected = spawnSync(process.execPath, [join(dir, "cli.mjs"), "use", `opencode-go/${id}`, flag], {
+      encoding: "utf8",
+      env: { ...process.env, OMP_FREE_MODELS_STATE_DIR: s.stateDir, OMP_FREE_MODELS_CONFIG: s.configPath },
+    })
+    assert.equal(selected.status, 0, selected.stderr)
+    let checked = false
+    const pi = fakePi()
+    makeTestExtension({
+      stateDir: s.stateDir, configPath: s.configPath, now: () => NOW,
+      check: async () => {
+        const result = await run(s, fakeFetch(catalog), NOW + HOUR)
+        checked = true
+        return result
+      },
+    })(pi)
+    await pi.handlers.session_start({}, ctxOf())
+    assert.equal(await waitFor(() => checked), true)
+    const out = readFileSync(s.configPath, "utf8")
+    assert.match(out, new RegExp(`sub-small: opencode-go/${id}`))
+    assert.equal(renderedOverride(out, "scout"), '"@sub-small, opencode-go/aaa-free, @claude-small"', out)
+    assert.equal(renderedChain(out, `opencode-go/${id}`), "[ opencode-go/aaa-free, anthropic/claude-haiku-5-5 ]")
+    assert.equal(await pi.handlers.before_subagent_spawn({
+      type: "before_subagent_spawn", modelRole: "sub-small", patterns: [`opencode-go/${id}`],
+    }), undefined)
+  }
+})
 
 test("onEveryStart refreshes despite recent state, assigns the first eligible tool model, and runs once per launch", async () => {
   const s = watchSetup()
@@ -1075,7 +1551,7 @@ modelPresets:
   const s = watchSetup(`${config}\nfreeModelWatch:\n  onEveryStart: true\n`)
   seedState(s.stateDir, {
     checkedAt: NOW,
-    models: { "muse-free": { ...FREE("no-training", ["high"]), tools: true } },
+    models: { "muse-free": { ...FREE("no-training", ["high"]), tools: true, deprecated: false } },
   })
   const pi = fakePi()
   makeTestExtension({ stateDir: s.stateDir, configPath: s.configPath, now: () => NOW, check: async () => {} })(pi)
@@ -1099,7 +1575,7 @@ modelPresets:
   const s = watchSetup(`${config}\nfreeModelWatch:\n  onEveryStart: true\n`)
   seedState(s.stateDir, {
     checkedAt: NOW,
-    models: { "muse-free": { ...FREE("no-training", ["high"]), tools: true } },
+    models: { "muse-free": { ...FREE("no-training", ["high"]), tools: true, deprecated: false } },
   })
   const pi = fakePi()
   makeTestExtension({ stateDir: s.stateDir, configPath: s.configPath, now: () => NOW, check: async () => {} })(pi)
@@ -1206,6 +1682,36 @@ test("disabled or failed watch leaves config untouched, and legacy config keeps 
   await sub.handlers.session_start({}, ctxOf("sub"))
   await idle()
   assert.equal(subChecks, 0)
+})
+
+test("autoSwitch false does not remap a spawn after an external sub-small edit during the catalog check", async () => {
+  const config = `${WATCH_CONFIG.replace("onEveryStart: true", "onEveryStart: true\n  autoSwitch: false")}`
+  const s = watchSetup(config)
+  seedState(s.stateDir, {
+    checkedAt: NOW,
+    models: {
+      "subq-savant-1.4-free": { ...FREE("no-training"), tools: true, deprecated: false },
+      "safe-free": { ...FREE("no-training"), tools: true, deprecated: false },
+    },
+  })
+  const externallyEdited = config.replace("sub-small: opencode-go/subq-savant-1.4-free", "sub-small: opencode-go/safe-free")
+  assert.notEqual(externallyEdited, config)
+  let checked = false
+  const pi = fakePi()
+  makeTestExtension({
+    stateDir: s.stateDir, configPath: s.configPath, now: () => NOW,
+    check: async () => {
+      writeFileSync(s.configPath, externallyEdited)
+      checked = true
+      return { ok: true }
+    },
+  })(pi)
+  await pi.handlers.session_start({}, ctxOf())
+  assert.equal(await waitFor(() => checked), true)
+  const event = { type: "before_subagent_spawn", modelRole: "sub-small", patterns: ["opencode-go/subq-savant-1.4-free"] }
+  const remap = await pi.handlers.before_subagent_spawn(event)
+  assert.equal(remap, undefined)
+  assert.equal(readFileSync(s.configPath, "utf8"), externallyEdited)
 })
 
 test("refresh rejects public status deprecated models but keeps beta, absent, and boolean statuses safe", async () => {

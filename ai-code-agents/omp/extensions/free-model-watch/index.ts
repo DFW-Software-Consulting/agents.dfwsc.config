@@ -11,7 +11,7 @@
 // `freeModelWatch.autoSwitch: false` in the config) and says so; `use` stays the manual command.
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
-import { autoSwitch, clearError, defaultConfigPath, defaultStateDir, eligibleSubSmall, freeModelWatchSettings, loadSeen, loadState, noticeFor, recordError, refreshSubSmall, roleHoldings, runCheck, saveSeen, shouldCheck, waitForFreshCheck, waitForLockRelease, wasFree } from "./watch.mjs"
+import { autoSwitch, clearError, defaultConfigPath, defaultStateDir, eligibleSubSmall, freeModelWatchSettings, loadSeen, loadState, noticeFor, recordError, refreshSubSmall, roleHoldings, runCheck, saveSeen, shouldCheck, syncCachedRoutes, waitForFreshCheck, waitForLockRelease, wasFree } from "./watch.mjs"
 
 export type WatchDeps = {
   stateDir?: string
@@ -65,16 +65,16 @@ export function makeExtension(deps: WatchDeps = {}) {
         }
         const configPath = deps.configPath ?? defaultConfigPath()
         let configText = ""
-        try { configText = readFileSync(configPath, "utf8") } catch {}
+        if (deps.configPath !== undefined || stateDir === defaultStateDir()) {
+          try { configText = readFileSync(configPath, "utf8") } catch {}
+        }
         const mode = freeModelWatchSettings(configText)
         const startupHoldings = roleHoldings(configText).filter((h) => h.role === "sub-small")
         const refresh = async () => {
           if (!mode.onEveryStart) return
           try {
-            const r = mode.autoSwitch
-              ? refreshSubSmall({ stateDir, configPath, now: (deps.now ?? Date.now)(), allowTrains: mode.allowTrains })
-              : { reason: "autoSwitch is off" }
             if (!mode.autoSwitch) return
+            const r = refreshSubSmall({ stateDir, configPath, now: (deps.now ?? Date.now)(), allowTrains: mode.allowTrains })
             if (r.reason === "another session is switching") await waitForLockRelease(stateDir)
             const current = roleHoldings(readFileSync(configPath, "utf8")).filter((h) => h.role === "sub-small")
             const state = loadState(stateDir)
@@ -83,6 +83,7 @@ export function makeExtension(deps: WatchDeps = {}) {
               .filter((source) => state && wasFree(state, source.id))
               .map((source) => ({ source, target: byKey.get(`${source.preset ?? ""}:${source.role}`) }))
               .filter(({ source, target }) => target && target.id !== source.id && eligibleSubSmall(state, target.id, mode.allowTrains))
+            syncCachedRoutes({ stateDir, configPath })
             if (r.to && r.changed?.length) {
               routes = Object.fromEntries(r.changed.map((change) => [
                 change.from.split(":")[0],
@@ -100,6 +101,7 @@ export function makeExtension(deps: WatchDeps = {}) {
           if (mode.onEveryStart) return
           try {
             const r = autoSwitch({ stateDir, configPath, now: (deps.now ?? Date.now)() })
+            syncCachedRoutes({ stateDir, configPath })
             if (r.to && typeof ctx?.ui?.notify === "function") {
               const presets = r.presets?.length ? ` (presets changed: ${r.presets.join(", ")})` : ""
               const notes = r.notes?.length ? ` Note: ${r.notes.join("; ")}.` : ""

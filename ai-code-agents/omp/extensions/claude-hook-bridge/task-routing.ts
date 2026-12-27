@@ -1,10 +1,14 @@
+import { currentSubSmall, freeModelWatchSettings, isEligibleFree, retainsExplicitCurrent } from "../free-model-watch/watch.mjs"
+
 // The bridge checks configured routes, not provider availability or which candidate eventually runs.
+
 type Selectors = string | readonly string[]
 export type TaskRouting = {
   agents: readonly { name: string; model?: Selectors }[]
   modelRoles: Readonly<Record<string, string>>
   agentModelOverrides?: Readonly<Record<string, Selectors>>
   disabledAgents?: readonly string[]
+  approvedFreeModels?: ReadonlySet<string>
 }
 
 function selectors(value?: Selectors): string[] {
@@ -35,8 +39,52 @@ function configuredCandidates(input: Selectors | undefined, roles: TaskRouting["
 }
 
 // Deliberately classify concrete managed small model families, not role names: a preset can
-// point @sub-small at a larger model. Unclassified selectors need a reason, too.
-const smallModel = /^(?:(?:anthropic\/)?claude-haiku-\d+(?:[-.][\w]+)*|(?:(?:openai-codex|opencode-go)\/)?gpt-(?:5\.6|6)-luna|opencode-go\/deepseek-v4\.1-flash|opencode-go\/(?!\S*contributor)[\w.-]+-free)(?::[\w-]+)?$/i
+// point @sub-small at a larger model. Free models beyond the seed model are small only when
+// the local watcher state and config explicitly approve their exact id.
+const smallModel = /^(?:(?:anthropic\/)?claude-haiku-\d+(?:[-.][\w]+)*|(?:(?:openai-codex|opencode-go)\/)?gpt-(?:5\.6|6)-luna|opencode-go\/deepseek-v4\.1-flash|opencode-go\/subq-savant-1\.4-free)(?::[\w-]+)?$/i
+const freeModelId = /^opencode-go\/([A-Za-z0-9][A-Za-z0-9._-]{0,80})(?::[\w-]+)?$/i
+
+export function approvedFreeModels(configText: string, state: unknown): Set<string> {
+  const allowTrains = freeModelWatchSettings(configText).allowTrains
+  const configured = new Set<string>()
+  for (const match of configText.matchAll(/\bopencode-go\/([A-Za-z0-9][A-Za-z0-9._-]{0,80})(?::[\w-]+)?/gi)) configured.add(match[1].toLowerCase())
+  const activeSmall = currentSubSmall(configText)
+  const retainsActiveSelection = Boolean(activeSmall && retainsExplicitCurrent(state, activeSmall))
+  const models = state && typeof state === "object" && !Array.isArray(state) && "models" in state
+    ? (state as { models?: unknown }).models
+    : undefined
+  const out = new Set<string>()
+  if (!models || typeof models !== "object" || Array.isArray(models)) return out
+  for (const [id, entry] of Object.entries(models)) {
+    const activeExplicit = retainsActiveSelection && activeSmall?.toLowerCase() === id.toLowerCase()
+    if (!configured.has(id.toLowerCase()) && !activeExplicit) continue
+    if (!entry || typeof entry !== "object") continue
+    const eligible = isEligibleFree(entry, allowTrains) ||
+      (activeExplicit && (entry.terms === "trains" || entry.terms === "unknown"))
+    if (eligible) out.add(`opencode-go/${id}`.toLowerCase())
+  }
+  return out
+}
+export type ApprovedFreeCache = {
+  configSignature?: string
+  stateSignature?: string
+  models?: ReadonlySet<string>
+}
+
+export function cachedApprovedFreeModels(
+  cache: ApprovedFreeCache,
+  configSignature: string,
+  stateSignature: string,
+  configText: () => string,
+  state: () => unknown,
+): ReadonlySet<string> {
+  if (cache.models && cache.configSignature === configSignature && cache.stateSignature === stateSignature) return cache.models
+  const models = approvedFreeModels(configText(), state())
+  cache.configSignature = configSignature
+  cache.stateSignature = stateSignature
+  cache.models = models
+  return models
+}
 const reasonLabel = /^\s*(?:(?:[-*+]|\d+[.)])\s+)?(?:\*\*|__)?model\s+reason(?:\*\*|__)?\s*:\s*(.*)$/i
 const placeholder = /^(?:todo|tbd|na|n\/a|none|placeholder|fixme)$/
 const filler = /^(?:sonnet|opus|haiku|fable|inherit|luna|sol|astra|model|suggested|default|the|for|this|agent|a|is|why|reason)$/
@@ -66,6 +114,12 @@ function hasModelReason(text: string, models: Set<string>, agent: string): boole
   }
   return false
 }
+function isSmallModel(model: string, approvedFree: ReadonlySet<string> | undefined): boolean {
+  if (smallModel.test(model)) return true
+  const match = freeModelId.exec(model)
+  return Boolean(match && approvedFree?.has(`opencode-go/${match[1].toLowerCase()}`))
+}
+
 
 export function taskRoutingProblem(routing: TaskRouting, agentName: string, context: string | undefined, text: string | readonly string[]): string | undefined {
   const agent = routing.agents.find((candidate) => candidate.name === agentName)
@@ -83,7 +137,7 @@ export function taskRoutingProblem(routing: TaskRouting, agentName: string, cont
   if (candidates.models.size && !inherits) {
     let allSmall = true
     for (const model of candidates.models) {
-      if (smallModel.test(model)) continue
+      if (isSmallModel(model, routing.approvedFreeModels)) continue
       allSmall = false
       break
     }

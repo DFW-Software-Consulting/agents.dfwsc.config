@@ -7,7 +7,10 @@
 // models, Codex and Claude, unknown usage and every error pass through to omp unchanged. It runs in the parent and in each
 // subagent session; the wrap is marked so it is applied once.
 // Off switch: OMP_FREE_MODEL_RESERVE=keep.
-import { exemptResult } from "./decide.ts"
+import { readFileSync, statSync } from "node:fs"
+import { defaultConfigPath, defaultStateDir, loadState } from "../free-model-watch/watch.mjs"
+import { cachedApprovedFreeModels, type ApprovedFreeCache } from "../claude-hook-bridge/task-routing.ts"
+import { exemptResult, GO_PROVIDER } from "./decide.ts"
 
 type Pi = { on: (event: string, handler: (event: any, ctx: any) => unknown) => void }
 const MARK = Symbol.for("omp.freeModelReserve.wrapped")
@@ -21,14 +24,40 @@ export function makeExtension(deps: { env?: Record<string, string | undefined> }
         if (!health || typeof health.model !== "function" || health[MARK]) return
         const original = health.model.bind(health)
         const limits = ctx.modelRegistry.authStorage.limits
+        const approvalCache: ApprovedFreeCache = {}
+        const approval = (provider: string) => {
+          if (provider !== GO_PROVIDER) return new Set<string>()
+          const configPath = defaultConfigPath()
+          const statePath = `${defaultStateDir()}/state.json`
+          const signature = (path: string) => {
+            try {
+              const stat = statSync(path, { bigint: true })
+              return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`
+            } catch {
+              return "missing"
+            }
+          }
+          try {
+            return cachedApprovedFreeModels(
+              approvalCache,
+              signature(configPath),
+              signature(statePath),
+              () => readFileSync(configPath, "utf8"),
+              () => loadState(defaultStateDir()),
+            )
+          } catch {
+            return new Set<string>()
+          }
+        }
         health.model = async (provider: string, options: any) => {
           const result = await original(provider, options)
-          if (result?.state !== "depleted") return exemptResult(provider, options?.modelId, result)
+          const approved = approval(provider)
+          if (result?.state !== "depleted") return exemptResult(provider, options?.modelId, result, undefined, approved)
           let blocks: unknown
           try {
             blocks = limits?.credentialBlocks?.(provider, options?.sessionId, options?.modelId)
           } catch {}
-          return exemptResult(provider, options?.modelId, result, blocks)
+          return exemptResult(provider, options?.modelId, result, blocks, approved)
         }
         Object.defineProperty(health, MARK, { value: true, enumerable: false })
       } catch {

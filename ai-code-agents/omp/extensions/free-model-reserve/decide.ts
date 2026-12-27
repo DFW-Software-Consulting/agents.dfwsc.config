@@ -6,10 +6,10 @@
 export const GO_PROVIDER = "opencode-go"
 
 // Only a free opencode-go model. A contributor model is not exempt.
-export function isExemptModel(provider: unknown, modelId: unknown): boolean {
+export function isExemptModel(provider: unknown, modelId: unknown, approvedFreeModels?: ReadonlySet<string>): boolean {
   if (provider !== GO_PROVIDER || typeof modelId !== "string") return false
-  const id = modelId.toLowerCase()
-  return id.endsWith("-free") && !id.includes("contributor")
+  const id = modelId.split(":", 1)[0].toLowerCase()
+  return id === "subq-savant-1.4-free" || Boolean(approvedFreeModels?.has(`${GO_PROVIDER}/${id}`))
 }
 
 type Health = { state?: string; accounts?: { state?: string }[] } & Record<string, unknown>
@@ -26,8 +26,8 @@ export function planOnlyDepleted(blocks: unknown): boolean {
 // block exists on the credential (`blocks`, from authStorage.limits.credentialBlocks), because OpenCode says a
 // free model still works at the limit. Unknown stays unknown, and anything blocked stays depleted, so the
 // normal fallback chain still runs when the free model itself fails.
-export function exemptResult<T extends Health | undefined>(provider: unknown, modelId: unknown, result: T, blocks?: unknown): T {
-  if (!result || !isExemptModel(provider, modelId)) return result
+export function exemptResult<T extends Health | undefined>(provider: unknown, modelId: unknown, result: T, blocks?: unknown, approvedFreeModels?: ReadonlySet<string>): T {
+  if (!result || !isExemptModel(provider, modelId, approvedFreeModels)) return result
   const open = result.state === "reserve" || (result.state === "depleted" && planOnlyDepleted(blocks))
   if (!open) return result
   const accounts = Array.isArray(result.accounts) ? result.accounts.map((a) => (a?.state === "reserve" || a?.state === "depleted" ? { ...a, state: "healthy" } : a)) : result.accounts

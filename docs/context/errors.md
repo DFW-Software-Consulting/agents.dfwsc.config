@@ -2,6 +2,15 @@
 
 Newest first. Before proposing a fix, search here for the failure's signature; an entry whose Status is not fixed, or with a `Tried and failed` line, changes the theory before another attempt. Entry fields: Signature (optional, the stable searchable part of the message or symptom), Cause, Fix, Tried and failed (optional, what was attempted that did not work and why), Guard (optional, the test, check or hook that now prevents a repeat), Status (optional: open, fixed or worked around; none means fixed), Date.
 
+## Codex-standby runtime test reached api.anthropic.com with a synthetic key
+- Signature: a 401 from `api.anthropic.com` for a synthetic API key during the runtime tests; the test had stubbed `globalThis.fetch` and saw no request.
+- Cause: a Claude fixture sent its request through `coworkFetch`, which uses `node:https`, so the global fetch stub never saw it and the call left the machine.
+- Fix: `runtime/test/network-guard.mjs` denies non-loopback fetch, WebSocket, net, tls, http/https, http2 and dns before connect. `runtime/bunfig.toml` (`[test] preload`) and the `test` script in `runtime/package.json` load it for every `bun test` run; the interactive PTY test passes `BUN_OPTIONS=--preload <guard>` so the spawned child OMP loads it too (the launchers are unchanged, normal `omp-codex-standby` use is not guarded). Fixtures use loopback `baseUrl`s only.
+- Guard: `runtime/test/network-guard.test.ts` (non-loopback fetch and `node:https` request are refused).
+- Limits: a child started by other means (a different launcher, a bare `bun` without `BUN_OPTIONS`) is not guarded.
+- Status: fixed
+- Date: 2026-12-26
+
 ## OMP parent could not message its own subagents (delegate gate refused `write agent://<id>`)
 - Signature: `[delegate-gate] ... Blocked write target: agent://UpstreamSources. The main agent may write only local:// plan files.` (2026-12-21T04:09:59Z; the call input was `i`, `path`, `content`).
 - Cause: the main agent's `write` was allowed for `local://` plan files only, and its input keys were `path`/`content`; omp's `write agent://<id>` is the way to message a live subagent.

@@ -708,8 +708,9 @@ bash as well. Not blocked: `security_scan` (off unless `security.enabled`; it ru
 optional Codex cloud operations, so it can spend model tokens but does not touch git or the shell), `vibe_wait`,
 `vibe_kill`, `vibe_list`, `browser` and
 `computer` (helpers inside `eval`, so reachable only through it), `tts`, `generate_image`, `manage_skill`, `memory_edit`
-and the other tools that write to omp's own stores, not to git, GitHub or the shell. Any other tool (grep, glob, todo, ...)
-passes with no script run. The scripts are unchanged; the delegate gate has its own omp port (`delegate-gate/`) and is not bridged.
+and the other tools that write to omp's own stores, not to git, GitHub or the shell. `grep` and `ast_grep` have the
+filename-only credential guard described below; other tools (glob, todo, ...) pass with no script run. The scripts are
+unchanged; the delegate gate has its own omp port (`delegate-gate/`) and is not bridged.
 
 `merge-gate.sh` also refuses a write to anything in the live `~/.omp/agent/extensions/` tree, including a new extension folder next to `claude-hook-bridge/` and `delegate-gate/` (by the `~/.omp` path, a symlink alias, a `..` after a symlink or the primary checkout's real path, for the file tools and the shell, including glued redirects and `bash -c`, `eval` and `sudo` wrappers; a `.md` or `.txt` file straight under it is allowed). Not covered: `curl -o`, `wget -O`, `patch`, `git apply`, `tar -x`, `find -exec`, interpreters, so a session cannot edit its own gates in place; make the change in a worktree, and it goes live when merged and pulled in the primary checkout.
 
@@ -861,7 +862,7 @@ the bridge's own code all end in one warning (shown with `ctx.ui.notify`) and th
 Only a script's own verdict counts. The same runner, `runChain`, serves both: its `advisory` option
 turns infrastructure failures into warnings, `joinBlocks` runs every script and joins the reasons of all
 that block, and `plainContext` reads non-JSON stdout as context (the prompt scripts print plain text).
-Pre-tool behaviour is unchanged.
+Pre-tool behaviour is unchanged for ordinary reads and searches. Before native `read`, `grep` and `ast_grep`, the bridge applies a filename-only credential-path guard to both main and subagent calls (including selectors, lists and resolvable symlinks); `.env.example`-style templates remain allowed. Search globs are conservatively denied because they can expand to credential names; with `gitignore: false`, unresolved paths and directory traversal are denied too. Use an ordinary directory or an explicit file for allowed searches. This is not a security isolation boundary: `bash` and `user_bash` are not protected; default `grep`/`ast_grep` directory/no-path searches may still read non-gitignored hidden secret files. Archives and shell-based access remain outside, along with unresolved aliases/expansions, broad scans the boundary cannot resolve and fail-open host/filesystem behaviors.
 
 | Claude hook | Scripts (in order) | omp event | What the bridge sends | What a block or output does | On failure |
 |-------------|--------------------|-----------|-----------------------|-----------------------------|------------|

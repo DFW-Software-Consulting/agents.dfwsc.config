@@ -2,7 +2,7 @@
 // says which scripts judge it. Pure apart from reading file metadata for `read`. A call of a gated
 // kind whose arguments cannot be judged is blocked; a tool no gate covers is skipped.
 // Argument names come from omp://tools/<tool>.md and the omp source (see README, "Hook bridge").
-import { existsSync, statSync } from "node:fs"
+import { existsSync, realpathSync, statSync } from "node:fs"
 import { dirname, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { textTargets } from "../delegate-gate/decide.ts"
@@ -47,6 +47,7 @@ function sqlToolName(name: string): string | undefined {
 export function gatedKinds(toolName: unknown): GateKind[] {
   if (typeof toolName !== "string") return []
   if (toolName === "bash") return ["bash"]
+  if (toolName === "grep" || toolName === "ast_grep") return ["secret-path"]
   if (FILE_TOOLS.has(toolName)) return ["file-write"]
   if (toolName === "read") return ["read"]
   // The lsp tool writes files for rename, rename_file and code actions applied (lsp/tool.ts); planLsp tells which.
@@ -263,6 +264,96 @@ const isFile = (p: string) => {
     return false
   }
 }
+// Secret path policy is deliberately filename-only: it never opens or searches file contents.
+// Template suffixes are documented safe fixtures, while ordinary .env variants remain protected.
+const TEMPLATE_SUFFIX = /\.(?:example|template|sample)$/i
+const SECRET_BASENAMES = new Set([".dev.vars", ".npmrc", ".netrc", ".pgpass", ".git-credentials", ".aws", ".envrc", ".env~"])
+const isProtectedName = (name: string) => {
+  const lower = name.toLowerCase()
+  if (TEMPLATE_SUFFIX.test(name)) return false
+  if (lower === ".env" || lower.startsWith(".env.") || lower === ".env*") return true
+  if (SECRET_BASENAMES.has(lower)) return true
+  if (lower.endsWith(".tfvars") || lower.endsWith(".tfvars.json")) return true
+  if (/^service-account.*\.json$/i.test(name)) return true
+  return false
+}
+const protectedPath = (path: string): boolean => {
+  const candidates = new Set([path])
+  try { candidates.add(realpathSync(path)) } catch {}
+  for (const candidate of candidates) {
+    const parts = candidate.split(/[\\/]+/)
+    if (parts.some(isProtectedName)) return true
+    for (let i = 0; i + 1 < parts.length; i++) {
+      if (parts[i].toLowerCase() === ".aws" && parts[i + 1].toLowerCase() === "credentials") return true
+    }
+  }
+  return false
+}
+const selectorless = (raw: string): string => {
+  let base = raw
+  const q = base.indexOf("?")
+  if (q > 0) base = base.slice(0, q)
+  for (;;) {
+    const i = base.lastIndexOf(":")
+    if (i <= 0 || !isSelector(base.slice(i + 1))) return base
+    base = base.slice(0, i)
+  }
+}
+const secretPathInputs = (a: PlanArgs): { paths: string[]; broad: boolean } | undefined => {
+  if (a.toolName === "read") {
+    if (!isRecord(a.input) || !isText(a.input.path)) return undefined
+    return { paths: [a.input.path], broad: false }
+  }
+  if (a.toolName !== "grep" && a.toolName !== "ast_grep") return undefined
+  if (!isRecord(a.input)) return undefined
+  const values: string[] = []
+  for (const key of ["path", "paths", "directory"]) {
+    const value = a.input[key]
+    if (typeof value === "string" && value.trim()) values.push(value)
+    else if (Array.isArray(value) && value.every(isText)) values.push(...value)
+  }
+  const broad = a.toolName === "grep" && a.input.gitignore === false
+  return { paths: values, broad }
+}
+const hasGlob = (path: string): boolean => /[*?{}\[\]]/.test(path)
+export function secretPathProblem(a: PlanArgs): string | undefined {
+  const selected = secretPathInputs(a)
+  if (!selected) return undefined
+  const parts = selected.paths.flatMap((raw) => {
+    try { return scopeEntries(raw, a.cwd, a.home) }
+    catch { return [raw] }
+  })
+  const candidates = parts.flatMap((part) => {
+    const n = normalizeLocalPath(selectorless(part), a.cwd, a.home)
+    return n.kind === "disk" ? [n.path] : []
+  })
+  if (candidates.some(protectedPath)) return "names a protected credential path"
+  // A special-character path is safe only when the exact lexical path exists. Check both that
+  // lexical name and its resolved target above before allowing a literal route such as app/[id]/page.tsx.
+  if (parts.some((part) => {
+    const n = normalizeLocalPath(selectorless(part), a.cwd, a.home)
+    return n.kind === "disk" && hasGlob(part) && !existsSync(n.path)
+  })) {
+    return "uses unresolved glob search paths that could reach protected credentials; use an ordinary directory or explicit file instead"
+  }
+  // Directory traversal cannot be checked safely without an unbounded filesystem walk. Fail closed for
+  // gitignore:false directory searches, unresolved paths and globs, while preserving explicit files and
+  // ordinary default searches.
+  if (selected.broad) {
+    if (!selected.paths.length || parts.some((part) => {
+      const n = normalizeLocalPath(selectorless(part), a.cwd, a.home)
+      return n.kind === "disk" && !existsSync(n.path)
+    })) {
+      return "uses unresolved search paths with `gitignore: false`; use an ordinary directory or explicit file instead"
+    }
+    if (candidates.some((path) => {
+      try { return statSync(path).isDirectory() } catch { return false }
+    })) {
+      return "would traverse untrusted directory paths with `gitignore: false`; use an ordinary directory or explicit file instead"
+    }
+  }
+  return undefined
+}
 
 // The read tool takes one `path` with the line range inline (`file:10-60`), and also `offset` and `limit`, which
 // omp turns into the same inline range (tools/read.ts translateReadRangeArguments). The Claude gate wants
@@ -409,11 +500,15 @@ function stepsFor(byKind: Map<GateKind, Record<string, unknown>[]>): ChainStep[]
 }
 
 export function planToolCall(a: PlanArgs): ToolPlan {
+  const secretProblem = secretPathProblem(a)
+  if (secretProblem) return { kind: "block", reason: `[claude-hook-bridge] this ${a.toolName} call is blocked because it ${secretProblem}.` }
   const kinds = gatedKinds(a.toolName)
   if (kinds.length === 0) return { kind: "skip" }
   const byKind = new Map<GateKind, Record<string, unknown>[]>()
   for (const kind of kinds) {
-    if (kind === "blocked") {
+    if (kind === "secret-path") {
+      // The filename-only guard ran above; retaining this kind keeps native search tools on the bridge boundary.
+    } else if (kind === "blocked") {
       const why = planBlocked(a)
       if (why) return { kind: "block", reason: why }
     } else if (kind === "file-write") {

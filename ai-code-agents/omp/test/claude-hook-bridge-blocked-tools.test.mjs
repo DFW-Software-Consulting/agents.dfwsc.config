@@ -94,7 +94,9 @@ test("planner: blocks are decided without starting any script", async () => {
 
 test("gatedKinds: the tools are covered; other tools stay uncovered", () => {
   for (const t of ["eval", "debug", "ssh", "github", "gitlab"]) assert.notDeepEqual(gatedKinds(t), [], t)
-  for (const t of ["grep", "glob", "todo", "ask", "wait", "web_search", "browser", "Eval", "mcp__github_search"]) assert.deepEqual(gatedKinds(t), [], t)
+  assert.deepEqual(gatedKinds("grep"), ["secret-path"])
+  assert.deepEqual(gatedKinds("ast_grep"), ["secret-path"])
+  for (const t of ["glob", "todo", "ask", "wait", "web_search", "browser", "Eval", "mcp__github_search"]) assert.deepEqual(gatedKinds(t), [], t)
 })
 
 test("bash, write and task keep their own routes", () => {

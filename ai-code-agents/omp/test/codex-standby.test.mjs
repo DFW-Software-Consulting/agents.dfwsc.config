@@ -88,14 +88,39 @@ test("off then on re-arms polling and status refresh reads current usage", async
   c.shutdown()
 })
 
-test("admission reuses a report fetched within the TTL, but not after the TTL or a hold wake", async () => {
-  const h = harness(50); h.c.setEnabled(true)
-  await h.c.beforeAttempt(); await h.c.beforeAttempt(); await h.c.beforeAttempt(); assert.equal(h.reads.length, 1)
-  h.tick(29_000); await h.c.beforeAttempt(); assert.equal(h.reads.length, 1)
-  h.tick(31_000); await h.c.beforeAttempt(); assert.equal(h.reads.length, 2)
-  h.set(9); h.tick(100_000); await h.c.beforeAttempt(); assert.equal(h.reads.length >= 4, true, "hold probes then wake reads fresh")
-  const afterWake = h.reads.length; h.set(50); await h.c.beforeAttempt(); assert.equal(h.reads.length, afterWake, "wake report is fresh and reusable")
-  h.tick(100_000 + 31_000); await h.c.beforeAttempt(); assert.equal(h.reads.length, afterWake + 1)
+test("admission reads fresh usage on every sequential attempt and recovers after a quota hold", async () => {
+  let remaining = 50
+  let reads = 0
+  let releaseSleep
+  let startSleep
+  const sleepStarted = new Promise((resolve) => { startSleep = resolve })
+  const c = new StandbyController({
+    read: async () => { reads++; return { remaining, resetsAt: 100_000, fetchedAt: reads } },
+    sleep: async () => { startSleep(); await new Promise((resolve) => { releaseSleep = resolve }) },
+  })
+  c.setEnabled(true)
+  await c.beforeAttempt()
+  await c.beforeAttempt()
+  await c.beforeAttempt()
+  assert.equal(reads, 3, "each sequential attempt reads current usage")
+
+  remaining = 9
+  let released = false
+  const blocked = c.beforeAttempt().then(() => { released = true })
+  await sleepStarted
+  assert.equal(reads, 4, "quota drop is observed by a fresh report")
+  assert.equal(released, false, "usage at or below 10% remains held")
+  assert.equal(c.status().state, "standby")
+
+  remaining = 50
+  releaseSleep()
+  await blocked
+  assert.equal(reads, 5, "hold wake reads fresh recovered usage")
+  assert.equal(released, true)
+  assert.equal(c.status().state, "ready")
+  await c.beforeAttempt()
+  assert.equal(reads, 6, "recovered usage is freshly read on the next attempt")
+  c.shutdown()
 })
 
 test("a held report is never reused for admission and a reset-passed report is refetched", async () => {

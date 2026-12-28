@@ -2,6 +2,14 @@
 
 Newest first. Before proposing a fix, search here for the failure's signature; an entry whose Status is not fixed, or with a `Tried and failed` line, changes the theory before another attempt. Entry fields: Signature (optional, the stable searchable part of the message or symptom), Cause, Fix, Tried and failed (optional, what was attempted that did not work and why), Guard (optional, the test, check or hook that now prevents a repeat), Status (optional: open, fixed or worked around; none means fixed), Date.
 
+## Overlay script returned success while leaving the staged runner unpatched (`apply-overlays.sh`)
+- Signature: `bootstrap.sh` printed `source runtime ready`, but `packages/coding-agent/src/extensibility/extensions/runner.ts` had no `codexStandby` wiring.
+- Cause: the staged package lives inside the repository worktree. `git apply --no-index` still discovered the parent repository and reported every patch as `Skipped patch ...` with exit code 0; the script's forward check therefore treated a skipped patch as applied.
+- Fix: set `GIT_DIR=/dev/null` for each `git apply`, forcing paths to resolve from the staged package directory rather than the parent repository.
+- Guard: `ai-code-agents/omp/runtime/test/apply-overlays.test.ts` runs under a repository-contained temporary package, asserts wiring content, repeat digest stability, and incompatible-patch failure.
+- Status: fixed
+- Date: 2026-12-27
+
 ## Hidden-reply hand-back reached the parent uncapped (omp async `task` result)
 - Signature: `[custom:async-result]` row of ~5.7k code points holding `[hidden-reply id=...]` plus the whole draft in the parent session, while the `tool_result` hook saw only `Spawned agent ... (job ...)`.
 - Cause: `task` spawns run in the background by default; the settled result is delivered later as an async-result message, not as the `task` tool result, so a `tool_result` hook never sees it. The first design also trusted a model-chosen id and the model's own marker, took the newest file for a bare `expand` after a failed save, and relied on the local:// root's mode.

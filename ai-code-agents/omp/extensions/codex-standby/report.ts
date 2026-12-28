@@ -12,12 +12,17 @@ const left = (row: any): number | undefined => {
   return undefined
 }
 
-// Read the host's current report view without mutating its shared cache. Freshness is enforced locally from fetchedAt;
-// stale and last-good snapshots cannot release standby. A runtime may supply a private fresh reader through readReports.
+// Read only the latest private Codex snapshot. The standbyReports API bypasses shared
+// reports() cache state and coalesces concurrent upstream reads without mutating it.
 export async function readFreshUsage(ctx: any, signal?: AbortSignal, readReports: (ctx: any, provider: string) => Promise<any[]> = defaultReports, now = Date.now()): Promise<StandbyUsage | undefined> {
   try {
     const privateReader = ctx?.codexStandby?.reports
-    const reports = typeof privateReader === "function" ? await privateReader(signal) : await readReports(ctx, CODEX)
+    const usageReader = ctx?.modelRegistry?.authStorage?.usage?.standbyReports
+    const reports = typeof privateReader === "function"
+      ? await privateReader(signal)
+      : typeof usageReader === "function"
+        ? await usageReader.call(ctx.modelRegistry.authStorage.usage, signal)
+        : await readReports(ctx, CODEX)
     const eligible: { left: number; reset?: number; fetched: number }[] = []
     for (const report of reports) {
       const fetched = number(report?.fetchedAt)

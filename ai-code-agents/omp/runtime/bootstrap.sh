@@ -9,7 +9,6 @@ mkdir -p "$PACKAGES" "$TMP"
 trap 'rm -rf "$TMP"' EXIT
 
 command -v npm >/dev/null 2>&1 || { echo "omp source runtime: npm is required" >&2; exit 127; }
-command -v bun >/dev/null 2>&1 || true
 
 stage() {
   local name="$1" dir="$PACKAGES/$2" archive
@@ -41,10 +40,24 @@ ln -s ../../packages/coding-agent "$ROOT/node_modules/@oh-my-pi/pi-coding-agent"
 ln -s ../../packages/pi-ai "$ROOT/node_modules/@oh-my-pi/pi-ai"
 
 "$ROOT/apply-overlays.sh"
-if [[ -x "$ROOT/node_modules/@oven/bun-linux-x64/bin/bun" ]]; then
-  "$ROOT/node_modules/@oven/bun-linux-x64/bin/bun" --version >/dev/null
-elif ! command -v bun >/dev/null 2>&1; then
-  echo "omp source runtime: Bun >=1.4.4 is required (install the pinned bun dependency)" >&2
+# Pick the first Bun that runs and is >=1.4.4. Order: platform package (the real binary
+# under `npm install --ignore-scripts`), node_modules/.bin/bun (a placeholder that exits 1
+# until its postinstall runs), then PATH. Keep in sync with the copy in omp-src.
+BUN=""
+BUN_FOUND=()
+for candidate in "$ROOT"/node_modules/@oven/bun-*/bin/bun "$ROOT/node_modules/.bin/bun" "$(command -v bun || true)"; do
+  [[ -n "$candidate" && -x "$candidate" ]] || continue
+  if ! candidate_version=$("$candidate" --version 2>/dev/null | head -n 1) || [[ -z "$candidate_version" ]]; then
+    BUN_FOUND+=("unusable $candidate (--version failed)")
+  elif [[ "$(printf '%s\n' "$candidate_version" 1.4.4 | sort -V | head -1)" != "1.4.4" ]]; then
+    BUN_FOUND+=("found $candidate_version at $candidate")
+  else
+    BUN="$candidate"
+    break
+  fi
+done
+if [[ -z "$BUN" ]]; then
+  echo "omp source runtime: Bun >=1.4.4 is required ($(IFS=';'; echo "${BUN_FOUND[*]:-no bun found}"))" >&2
   exit 127
 fi
 echo "omp source runtime ready: $ROOT (source entry $PACKAGES/coding-agent/src/cli.ts)"

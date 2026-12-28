@@ -12,9 +12,9 @@ apply_set() {
   }
   [[ -d "$patch_dir" ]] || return 0
   while IFS= read -r -d '' patch; do
-    if (cd "$dir" && git apply --no-index --check "$patch" >/dev/null 2>&1); then
-      (cd "$dir" && git apply --no-index --whitespace=nowarn "$patch")
-    elif (cd "$dir" && git apply --no-index --reverse --check "$patch" >/dev/null 2>&1); then
+    if (cd "$dir" && GIT_DIR=/dev/null git apply --no-index --check "$patch" >/dev/null 2>&1); then
+      (cd "$dir" && GIT_DIR=/dev/null git apply --no-index --whitespace=nowarn "$patch")
+    elif (cd "$dir" && GIT_DIR=/dev/null git apply --no-index --reverse --check "$patch" >/dev/null 2>&1); then
       : # Already applied; this makes a complete overlay rerun idempotent.
     else
       echo "omp source runtime: overlay does not apply cleanly: $patch" >&2

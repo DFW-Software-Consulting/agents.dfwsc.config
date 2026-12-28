@@ -272,6 +272,7 @@ const isProtectedName = (name: string) => {
   const lower = name.toLowerCase()
   if (TEMPLATE_SUFFIX.test(name)) return false
   if (lower === ".env" || lower.startsWith(".env.") || lower === ".env*") return true
+  if (lower.startsWith(".dev.vars.")) return true
   if (SECRET_BASENAMES.has(lower)) return true
   if (lower.endsWith(".tfvars") || lower.endsWith(".tfvars.json")) return true
   if (/^service-account.*\.json$/i.test(name)) return true
@@ -323,14 +324,18 @@ export function secretPathProblem(a: PlanArgs): string | undefined {
     try { return scopeEntries(raw, a.cwd, a.home) }
     catch { return [raw] }
   })
-  const candidates = parts.flatMap((part) => {
+  // Search tools accept `!path` exclusions in their path list. They narrow the
+  // native search and are not positive scopes, so unresolved exclusion globs
+  // must not turn an otherwise safe search into a denial.
+  const positives = a.toolName === "read" ? parts : parts.filter((part) => !part.trimStart().startsWith("!"))
+  const candidates = positives.flatMap((part) => {
     const n = normalizeLocalPath(selectorless(part), a.cwd, a.home)
     return n.kind === "disk" ? [n.path] : []
   })
   if (candidates.some(protectedPath)) return "names a protected credential path"
   // A special-character path is safe only when the exact lexical path exists. Check both that
   // lexical name and its resolved target above before allowing a literal route such as app/[id]/page.tsx.
-  if (a.toolName !== "read" && parts.some((part) => {
+  if (a.toolName !== "read" && positives.some((part) => {
     const n = normalizeLocalPath(selectorless(part), a.cwd, a.home)
     return n.kind === "disk" && hasGlob(part) && !existsSync(n.path)
   })) {
@@ -340,7 +345,7 @@ export function secretPathProblem(a: PlanArgs): string | undefined {
   // gitignore:false directory searches, unresolved paths and globs, while preserving explicit files and
   // ordinary default searches.
   if (selected.broad) {
-    if (!selected.paths.length || parts.some((part) => {
+    if (!positives.length || positives.some((part) => {
       const n = normalizeLocalPath(selectorless(part), a.cwd, a.home)
       return n.kind === "disk" && !existsSync(n.path)
     })) {

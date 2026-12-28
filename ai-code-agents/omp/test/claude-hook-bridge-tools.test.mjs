@@ -257,6 +257,21 @@ test("grep with gitignore false denies directory traversal, globs and unresolved
   }
   assert.equal(blocked(await call("grep", { pattern: "x", path: join(home, "small.txt"), gitignore: false })), false)
 })
+test("grep exclusions narrow a safe positive scope without triggering unresolved-glob denial", async () => {
+  assert.equal(await call("grep", { pattern: "safe", path: "src;!**/*.test.ts" }, home), undefined)
+})
+test("grep exclusions cannot mask protected positives or broad traversal", async () => {
+  const secret = await call("grep", { pattern: "x", path: `${join(home, "secrets", ".env")};!**/*.test.ts` }, home)
+  assert.equal(blocked(secret), true)
+  assert.match(secret.reason, /protected credential path/)
+  const broad = await call("grep", { pattern: "x", path: `${home};!**/*.test.ts`, gitignore: false }, home)
+  assert.equal(blocked(broad), true)
+  assert.match(broad.reason, /untrusted directory paths/)
+})
+test("native secret path guard protects .dev.vars environments but permits templates", async () => {
+  assert.equal(blocked(await call("read", { path: join(home, ".dev.vars.production") }, home)), true)
+  assert.equal(blocked(await call("read", { path: join(home, ".dev.vars.example") }, home)), false)
+})
 test("read gate: range arguments other than offset and limit cannot be judged, so the call is blocked", async () => {
   const r = await call("read", { path: big, start_line: 1, end_line: 10 })
   assert.equal(blocked(r), true)

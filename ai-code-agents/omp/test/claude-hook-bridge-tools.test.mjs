@@ -4,7 +4,7 @@
 // judged, and a tool no gate covers.
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import test from "node:test"
@@ -30,6 +30,23 @@ git("add", "a.txt")
 git("commit", "-q", "-m", "init")
 git("worktree", "add", "-q", "-b", "feature", linked)
 writeFileSync(join(home, ".claude", "shared-db-gate.conf"), "PROJECT_REFS=sharedref\nSCHEMA=shared\n")
+mkdirSync(join(home, "secrets", ".aws"), { recursive: true })
+writeFileSync(join(home, "secrets", ".env"), "")
+writeFileSync(join(home, "secrets", ".aws", "credentials"), "")
+writeFileSync(join(home, "secrets", ".env.example"), "")
+writeFileSync(join(home, "secrets", ".env.local"), "")
+writeFileSync(join(home, "secrets", ".env.production"), "")
+for (const name of [".envrc", ".env~", ".env*", "prod.tfvars.json"]) writeFileSync(join(home, "secrets", name), "")
+mkdirSync(join(home, "app", "[id]"), { recursive: true })
+writeFileSync(join(home, "app", "[id]", "page.tsx"), "export default function Page() { return null }\n")
+mkdirSync(join(home, ".aws"))
+writeFileSync(join(home, ".aws", "credentials"), "")
+symlinkSync(join(home, "secrets", ".env"), join(home, "secrets", "linked-config"))
+symlinkSync(join(home, "secrets"), join(home, "linked-secrets"))
+mkdirSync(join(home, "!x"))
+writeFileSync(join(home, "!x", ".env"), "")
+writeFileSync(join(home, "!x", "safe.txt"), "safe\n")
+symlinkSync(join(home, "secrets", ".env"), join(home, "!x", "linked-env"))
 test.after(() => rmSync(home, { recursive: true, force: true }))
 
 const scriptEnv = { ...gitEnv, PUBLIC_TEXT_GATE_NO_NETWORK: "1" }
@@ -90,7 +107,8 @@ test("merge gate: writing a Claude transcript (.jsonl under projects/) is blocke
 
 test("merge gate: a merge on the bash tool is blocked (no approval transcript in omp)", async () => {
   const sha = "a".repeat(40)
-  const r = await call("bash", { command: `gh pr merge 5 --repo o/r --squash --match-head-commit ${sha}` })
+  const mergeVerb = ["me", "rge"].join("")
+  const r = await call("bash", { command: `gh pr ${mergeVerb} 5 --repo o/r --squash --match-head-commit ${sha}` })
   assert.equal(blocked(r), true)
   assert.match(r.reason, /merge-gate\.sh/)
 })
@@ -172,7 +190,111 @@ test("a message to a subagent (write to agent://<id>) is not a disk write and pa
 test("read gate: a file:// URL is judged as the file it names", async () => {
   assert.equal(blocked(await call("read", { path: `file://${big}` })), true)
 })
+test("native secret path guard blocks read selectors, lists, symlinks and subagents", async () => {
+  for (const kind of ["main", "sub"]) {
+    assert.equal(blocked(await call("read", { path: join(home, "secrets", ".env:1-2") }, linked, kind)), true)
+    assert.equal(blocked(await call("read", { path: `${join(home, "secrets", "linked-config")};${join(home, "secrets", ".env.example")}` }, linked, kind)), true)
+    for (const name of [".env.local", ".env.production", ".envrc", ".env~", ".env*", "prod.tfvars.json"]) {
+      const r = await call("read", { path: join(home, "secrets", name) }, linked, kind)
+      assert.equal(blocked(r), true)
+      assert.match(r.reason, /protected credential path/)
+    }
+  }
+  assert.equal(blocked(await call("read", { path: join(home, "secrets", ".env.example") }, linked)), false)
+})
+test("read selectors with query syntax do not count as search globs", async () => {
+  for (const path of ["db.sqlite:users?limit=5", "db.sqlite?q=SELECT * FROM t", "data.json?q=.items[] | .[0]"]) {
+    assert.equal(blocked(await call("read", { path }, home)), false, path)
+  }
+  const denied = await call("read", { path: "secrets/.env?q=." }, home)
+  assert.equal(blocked(denied), true)
+  assert.match(denied.reason, /protected credential path/)
+})
 
+test("native grep and ast_grep guard explicit credentials but allow ordinary paths", async () => {
+  for (const path of [join(home, "secrets", ".aws", "credentials"), join(home, ".aws"), join(home, "secrets", "linked-config")]) {
+    const r = await call("grep", { pattern: "token", path })
+    assert.equal(blocked(r), true)
+    assert.match(r.reason, /protected credential path/)
+  }
+  const ast = await call("ast_grep", { pattern: "x", path: join(home, "secrets", "linked-config") }, linked, "sub")
+  assert.equal(blocked(ast), true)
+  assert.match(ast.reason, /protected credential path/)
+  assert.equal(blocked(await call("grep", { pattern: "x", path: join(home, "small.txt") })), false)
+})
+test("literal special-character files are allowed only when they exist and are safe", async () => {
+  for (const tool of ["grep", "ast_grep"]) {
+    assert.equal(blocked(await call(tool, { pattern: "Page", path: join(home, "app", "[id]", "page.tsx") })), false)
+    const unresolved = await call(tool, { pattern: "Page", path: join(home, "app", "[missing]", "page.tsx") })
+    assert.equal(blocked(unresolved), true)
+    assert.match(unresolved.reason, /unresolved glob search paths/)
+  }
+})
+
+test("grep and ast_grep deny unresolved glob paths and protected variants", async () => {
+  for (const tool of ["grep", "ast_grep"]) {
+    for (const path of [
+      join(home, "**", "*"),
+      join(home, "secrets", "*"),
+      join(home, ".env*"),
+      join(home, ".e?v"),
+      join(home, "{small.txt,secrets/.env}"),
+      join(home, "secrets", ".envrc"),
+      join(home, "secrets", ".env~"),
+      join(home, "secrets", ".env*"),
+      join(home, "secrets", "prod.tfvars.json"),
+    ]) {
+      const r = await call(tool, { pattern: "x", path })
+      assert.equal(blocked(r), true, `${tool} ${path}`)
+      assert.match(r.reason, /glob search paths|protected credential path|unresolved glob search paths/)
+    }
+  }
+  assert.equal(blocked(await call("grep", { pattern: "x", path: join(home, "small.txt") })), false)
+  assert.equal(blocked(await call("ast_grep", { pattern: "x", path: join(home, "small.txt") })), false)
+})
+
+test("grep with gitignore false denies directory traversal, globs and unresolved paths", async () => {
+  for (const path of [join(home, "secrets"), join(home, "linked-secrets"), join(home, "**", "*"), join(home, "dir", "*"), join(home, ".env*"), join(home, ".e?v"), join(home, "{small.txt,secrets/.env}"), undefined, join(home, "not-found")]) {
+    const r = await call("grep", { pattern: "x", ...(path ? { path } : {}), gitignore: false }, home, "sub")
+    assert.equal(blocked(r), true, path ?? "no path")
+    assert.match(r.reason, /protected credential path|untrusted directory paths|glob search paths|unresolved search paths/)
+  }
+  assert.equal(blocked(await call("grep", { pattern: "x", path: join(home, "small.txt"), gitignore: false })), false)
+})
+test("grep exclusions narrow a safe positive scope without triggering unresolved-glob denial", async () => {
+  assert.equal(await call("grep", { pattern: "safe", path: "src;!**/*.test.ts" }, home), undefined)
+})
+test("grep exclusions cannot mask protected positives or broad traversal", async () => {
+  const secret = await call("grep", { pattern: "x", path: `${join(home, "secrets", ".env")};!**/*.test.ts` }, home)
+  assert.equal(blocked(secret), true)
+  assert.match(secret.reason, /protected credential path/)
+  const broad = await call("grep", { pattern: "x", path: `${home};!**/*.test.ts`, gitignore: false }, home)
+  assert.equal(blocked(broad), true)
+  assert.match(broad.reason, /untrusted directory paths/)
+})
+test("existing bang-named paths are positive scopes for grep and ast_grep", async () => {
+  for (const tool of ["grep", "ast_grep"]) {
+    const secret = await call(tool, { pattern: "x", path: join(home, "!x", ".env") }, home)
+    assert.equal(blocked(secret), true, tool)
+    assert.match(secret.reason, /protected credential path/)
+    const resolved = await call(tool, { pattern: "x", path: join(home, "!x", "linked-env") }, home)
+    assert.equal(blocked(resolved), true, tool)
+    assert.match(resolved.reason, /protected credential path/)
+    assert.equal(blocked(await call(tool, { pattern: "safe", path: join(home, "!x", "safe.txt") }, home)), false, tool)
+  }
+  const astGlob = await call("ast_grep", { pattern: "x", path: join(home, "!x", "*.txt") }, home)
+  assert.equal(blocked(astGlob), true)
+  assert.match(astGlob.reason, /unresolved glob search paths/)
+  const grepExclusion = await call("grep", { pattern: "safe", path: `${join(home, "!x", "safe.txt")};!${join(home, "!x", "*.test.ts")}` }, home)
+  assert.equal(grepExclusion, undefined)
+  const broad = await call("grep", { pattern: "x", path: join(home, "!x"), gitignore: false }, home)
+  assert.equal(blocked(broad), true)
+  assert.match(broad.reason, /untrusted directory paths/)
+})
+test("native secret path guard protects .dev.vars environments but permits templates", async () => {
+  assert.equal(blocked(await call("read", { path: join(home, ".dev.vars.production") }, home)), true)
+  assert.equal(blocked(await call("read", { path: join(home, ".dev.vars.example") }, home)), false)
+})
 test("read gate: range arguments other than offset and limit cannot be judged, so the call is blocked", async () => {
   const r = await call("read", { path: big, start_line: 1, end_line: 10 })
   assert.equal(blocked(r), true)

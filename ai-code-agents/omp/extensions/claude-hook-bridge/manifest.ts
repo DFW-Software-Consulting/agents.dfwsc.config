@@ -16,7 +16,7 @@
 //   session-start   the first prompt of a main session, and the first after a clear (Claude: SessionStart)
 //   subagent-start  the first prompt of a subagent (Claude: SubagentStart)
 //   handback        a subagent's final yield (Claude: the SubagentHandback pre-tool matcher)
-export type GateKind = "bash" | "file-write" | "read" | "task" | "mcp-sql" | "mcp-mail" | "blocked" | "stop" | "prompt" | "session-start" | "subagent-start" | "handback"
+export type GateKind = "bash" | "file-write" | "read" | "secret-path" | "task" | "mcp-sql" | "mcp-mail" | "blocked" | "stop" | "prompt" | "session-start" | "subagent-start" | "handback"
 export type BridgedScript = { file: string; dir: "local-hooks" | "hooks"; interpreter: "bash" | "python3"; kinds?: GateKind[] }
 
 export const SCRIPTS: BridgedScript[] = [

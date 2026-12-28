@@ -10,6 +10,14 @@ Newest first. Before proposing a fix, search here for the failure's signature; a
 - Status: fixed
 - Date: 2026-12-28
 
+## Existing bang-named grep paths were treated as exclusions (omp claude-hook-bridge)
+- Signature: `grep` or `ast_grep` on an existing `!x/.env` path could evade the credential-path guard.
+- Cause: the bridge filtered every bang-prefixed search path before checking whether it named an existing literal path; `ast_grep` has no exclusion syntax.
+- Fix: native `grep` now treats `!` as exclusion only for non-existing literal paths; existing lexical and resolved paths remain positive scopes, while `ast_grep` keeps every bang-prefixed path positive.
+- Guard: `ai-code-agents/omp/test/claude-hook-bridge-tools.test.mjs` covers protected and safe existing bang paths, non-existing exclusions, ast_grep globs and `gitignore:false` traversal.
+- Status: fixed
+- Date: 2026-12-28
+
 ## Overlay script returned success while leaving the staged runner unpatched (`apply-overlays.sh`)
 - Signature: `bootstrap.sh` printed `source runtime ready`, but `packages/coding-agent/src/extensibility/extensions/runner.ts` had no `codexStandby` wiring.
 - Cause: the staged package lives inside the repository worktree. `git apply --no-index` still discovered the parent repository and reported every patch as `Skipped patch ...` with exit code 0; the script's forward check therefore treated a skipped patch as applied.

@@ -1,6 +1,14 @@
 # Error log
 
 Newest first. Before proposing a fix, search here for the failure's signature; an entry whose Status is not fixed, or with a `Tried and failed` line, changes the theory before another attempt. Entry fields: Signature (optional, the stable searchable part of the message or symptom), Cause, Fix, Tried and failed (optional, what was attempted that did not work and why), Guard (optional, the test, check or hook that now prevents a repeat), Status (optional: open, fixed or worked around; none means fixed), Date.
+## Prose commit snapshot recipes were ambiguous across approval calls
+- Signature: prose-only snapshot instructions could be interpreted differently for deleted, renamed, untracked, mode, or symlink paths.
+- Cause: a stateless router needs executable, byte-stable fingerprinting across calls; prose omitted enough command and metadata details to guarantee identical bytes.
+- Fix: use `ai-code-agents/omp/scripts/commit-proposal-snapshot.mjs`, a single tested CLI shared through `~/.omp/agent/scripts`, and compare its `{root,branch,head,snapshot}` result before approval.
+- Tried and failed: two rounds of prose recipes covering HEAD, path sets, status/diff bytes, and untracked metadata remained ambiguous.
+- Guard: `ai-code-agents/omp/test/commit-proposal-snapshot.test.mjs` exercises stability, tracked/untracked/symlink drift, unsupported types, and malformed input.
+- Status: fixed
+- Date: 2026-12-28
 
 ## Overlay script returned success while leaving the staged runner unpatched (`apply-overlays.sh`)
 - Signature: `bootstrap.sh` printed `source runtime ready`, but `packages/coding-agent/src/extensibility/extensions/runner.ts` had no `codexStandby` wiring.

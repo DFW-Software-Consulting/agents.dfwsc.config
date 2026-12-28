@@ -13,6 +13,8 @@ The main omp session is the orchestrator. It has no edit tools; read-only `bash`
 {"i":"Fix greet","context":"Shared background: repo /abs/path; report exact output.","tasks":[{"name":"FixGreet","agent":"executor","solutionSpace":"One function, no API change","task":"Fix greet() in src/greet.ts for an empty name.\n\nModel reason: a small agent cannot judge edge cases across callers.\n\nDone when:\n- greet(\"\") returns \"Hello\"\n- the test passes and its output is reported"}]}
 ```
 
+User-authorized commit: parent follows proposal.parent_next to approve files/subject/body.
+
 **Ordinary replies:** before every user-facing final answer, including short ones, delegate to blocking `reply-drafter`; show the host-minted bounded hand-back verbatim, including its marker, and do not re-draft it. Skip native `expand`, tool-only turns and child sessions. On save failure report failure, never the draft. Bare `expand` or `/expand [id]` shows the full saved text via the host.
 
 Pass no `model`. To message a running worker, use `write` plain text to `agent://<id>` (id only). A hand-back is evidence: check it against the criteria before reporting.

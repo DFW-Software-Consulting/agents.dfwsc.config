@@ -34,6 +34,54 @@ test("real extension command binds a session-local bridge and controls status", 
   await h.commands.get("codex-standby").handler("off", h.ctx);
   assert.equal(h.notices.at(-1), "Codex Standby: off");
 });
+test("extension binding reads fresh standby usage for every attempt", async () => {
+  let now = Date.now();
+  let standbyReads = 0, reportsReads = 0;
+  let usageReport: { fetchedAt: number; limits: { window: { id: string; resetsAt: number }; amount: { unit: "percent"; used: number } }[] } | undefined = { fetchedAt: now, limits: [{ window: { id: "5h", resetsAt: now + 7_200_000 }, amount: { unit: "percent", used: 50 } }] };
+  const usage = {
+    standbyReports: async () => { standbyReads++; return usageReport ? [usageReport] : []; },
+    reports: async () => { reportsReads++; return usageReport ? [usageReport] : []; },
+  };
+  let sleepWake!: () => void;
+  let sleepCalls = 0;
+  let controller: StandbyController | undefined;
+  const handlers = new Map<string, (...args: unknown[]) => unknown>();
+  const bridge = { bind(value: StandbyController) { controller = value; } };
+  const ctx = { codexStandby: bridge, modelRegistry: { authStorage: { usage } } };
+  const pi = {
+    on(event: string, handler: (...args: unknown[]) => unknown) { handlers.set(event, handler); },
+    registerCommand(_name: string, def: { handler: (args: string, ctx: unknown) => Promise<void> }) { handlers.set("command", def.handler); },
+  };
+  makeExtension({ now: () => now, pollMs: 1, maxPollMs: 1, sleep: () => {
+    sleepCalls++;
+    return new Promise<void>(resolve => { sleepWake = resolve; });
+  } })(pi);
+  handlers.get("session_start")?.({}, ctx);
+  assert.ok(controller);
+  await handlers.get("command")?.("on", ctx);
+  await controller.beforeAttempt();
+  assert.equal(standbyReads, 2);
+  assert.equal(reportsReads, 0);
+
+  now = Date.now();
+  usageReport = { fetchedAt: now, limits: [{ window: { id: "5h", resetsAt: now + 7_200_000 }, amount: { unit: "percent", used: 95 } }] };
+  const low = controller.beforeAttempt();
+  await until(() => sleepCalls === 1);
+  assert.equal(standbyReads, 3);
+  assert.equal(reportsReads, 0);
+  usageReport = { fetchedAt: now, limits: [{ window: { id: "5h", resetsAt: now + 7_200_000 }, amount: { unit: "percent", used: 50 } }] };
+  sleepWake();
+  await low;
+
+  usageReport = undefined;
+  const missing = controller.beforeAttempt();
+  await until(() => sleepCalls === 2);
+  assert.equal(standbyReads, 6);
+  usageReport = { fetchedAt: Date.now(), limits: [{ window: { id: "5h", resetsAt: Date.now() + 7_200_000 }, amount: { unit: "percent", used: 50 } }] };
+  sleepWake();
+  await missing;
+  assert.equal(reportsReads, 0);
+});
 
 test("above threshold admits parent and a real child gate", async () => {
   let reads = 0;
@@ -50,7 +98,7 @@ test("mid-task crossing holds before the next provider attempt while completed t
   c.setEnabled(true);
   await c.beforeAttempt();
   sideEffects++;
-  t += 30_000; current = report(10);
+  t += 1; current = report(10);
   const pending = c.beforeAttempt();
   await until(() => typeof wake === "function");
   assert.equal(sideEffects, 1);
@@ -95,7 +143,7 @@ test("two sessions have independent standby gates", async () => {
   a.setEnabled(false); wakeA(); await held;
 });
 
-test("missing and stale usage fail closed until a fresh report arrives", async () => {
+test("unavailable usage blocks until a fresh report arrives", async () => {
   let value: FixtureReport | undefined, wake!: () => void;
   const c = new StandbyController({ now: () => 100, read: async () => value, pollMs: 1, maxPollMs: 1, sleep: () => new Promise<void>(resolve => { wake = resolve; }) });
   c.setEnabled(true);

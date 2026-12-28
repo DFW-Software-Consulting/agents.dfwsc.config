@@ -4,7 +4,6 @@ export type ControllerDeps = { now?: () => number; read?: (signal?: AbortSignal)
 const DEFAULT_POLL = 30_000
 const DEFAULT_MAX_POLL = 5 * 60_000
 const MIN_REMAINING = 10
-const ADMISSION_TTL = 30_000
 const abortError = () => Object.assign(new Error("Codex Standby wait cancelled"), { name: "AbortError" })
 const countdown = (ms: number): string => { const s = Math.max(0, Math.ceil(ms / 1000)); const h = Math.floor(s / 3600); const m = Math.floor((s % 3600) / 60); const sec = s % 60; return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}` }
 const defaultSleep = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve, reject) => {
@@ -26,7 +25,6 @@ export class StandbyController {
   private openGate?: () => void
   private rejectGate?: (reason?: unknown) => void
   private last?: StandbyReport
-  private lastReadAt = -Infinity
   private generation = 0
   private refreshInFlight?: Promise<StandbyReport | undefined>
   private loopAbort?: AbortController
@@ -35,8 +33,7 @@ export class StandbyController {
   private async refresh(signal?: AbortSignal): Promise<StandbyReport | undefined> {
     if (this.refreshInFlight) return this.refreshInFlight
     const generation = this.generation
-    const startedAt = this.now()
-    this.refreshInFlight = (async () => { try { const report = await this.read(signal); const valid = report && Number.isFinite(report.remaining) && report.remaining >= 0 && report.remaining <= 100 && Number.isFinite(report.fetchedAt) ? report : undefined; if (generation === this.generation && this.enabled && !this.stopped) { this.last = valid; this.lastReadAt = startedAt }; return valid } catch { if (generation === this.generation && this.enabled && !this.stopped) this.last = undefined; return undefined } })()
+    this.refreshInFlight = (async () => { try { const report = await this.read(signal); const valid = report && Number.isFinite(report.remaining) && report.remaining >= 0 && report.remaining <= 100 && Number.isFinite(report.fetchedAt) ? report : undefined; if (generation === this.generation && this.enabled && !this.stopped) this.last = valid; return valid } catch { if (generation === this.generation && this.enabled && !this.stopped) this.last = undefined; return undefined } })()
     try { return await this.refreshInFlight } finally { this.refreshInFlight = undefined }
   }
   private startLoop(initial?: StandbyReport): void {
@@ -48,9 +45,7 @@ export class StandbyController {
   }
   async beforeAttempt(signal?: AbortSignal): Promise<void> {
     if (!this.enabled || this.stopped) return
-    const cached = this.last
-    const reusable = cached && !this.refreshInFlight && cached.remaining > MIN_REMAINING && this.now() - this.lastReadAt >= 0 && this.now() - this.lastReadAt < ADMISSION_TTL && (cached.resetsAt === undefined || cached.resetsAt > this.now())
-    const report = reusable ? cached : await this.refresh(signal)
+    const report = await this.refresh(signal)
     if (!this.enabled || this.stopped || (report && report.remaining > MIN_REMAINING)) return
     if (!this.gate) { const pending = Promise.withResolvers<void>(); this.gate = pending.promise; this.openGate = pending.resolve; this.rejectGate = pending.reject; this.startLoop(report) }
     const gate = this.gate
@@ -59,7 +54,7 @@ export class StandbyController {
     const pending = Promise.withResolvers<void>(); const cancel = () => pending.reject(abortError()); signal?.addEventListener("abort", cancel, { once: true }); gate.then(() => { signal?.removeEventListener("abort", cancel); pending.resolve() }, pending.reject); await pending.promise
   }
   async refreshStatus(signal?: AbortSignal): Promise<StandbyStatus> { if (this.enabled && !this.stopped) await this.refresh(signal); return this.status() }
-  setEnabled(value: boolean): void { if (this.stopped || this.enabled === value) return; this.generation++; this.loopAbort?.abort(); this.loopAbort = undefined; this.enabled = value; this.loop = undefined; if (!value) { this.openGate?.(); this.openGate = undefined; this.rejectGate = undefined; this.gate = undefined; this.last = undefined; this.lastReadAt = -Infinity } }
+  setEnabled(value: boolean): void { if (this.stopped || this.enabled === value) return; this.generation++; this.loopAbort?.abort(); this.loopAbort = undefined; this.enabled = value; this.loop = undefined;     if (!value) { this.openGate?.(); this.openGate = undefined; this.rejectGate = undefined; this.gate = undefined; this.last = undefined } }
   status(): StandbyStatus { if (!this.enabled) return { enabled: false, state: "off" }; const report = this.last; if (!report) return { enabled: true, state: "unknown" }; if (report.remaining <= MIN_REMAINING) return { enabled: true, state: "standby", remaining: report.remaining, resetsAt: report.resetsAt, countdown: report.resetsAt && report.resetsAt > this.now() ? countdown(report.resetsAt - this.now()) : undefined }; return { enabled: true, state: "ready", remaining: report.remaining, resetsAt: report.resetsAt } }
   shutdown(): void { this.generation++; this.stopped = true; this.enabled = false; this.loopAbort?.abort(); this.loopAbort = undefined; this.rejectGate?.(abortError()); this.openGate = undefined; this.rejectGate = undefined; this.gate = undefined; this.loop = undefined }
 }

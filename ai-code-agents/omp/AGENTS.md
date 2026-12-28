@@ -16,9 +16,16 @@ The imported rules were written for Claude Code. In omp:
 - In omp the main session is always the orchestrator. Its `bash` is limited to a
   short list of read-only commands (`git status`, `git diff --stat`, `git log -n 5`,
   `gh pr view 5 --json state`, `ls`, ...; one short line, no redirects or expansions;
-  long output must end in `| head -n N`); it never searches (no `grep`/`glob` tool, no
-  grep, find, rg or `git grep` in the shell, no directory reads) and hands every lookup to a
-  small worker (`codebase-locator`, `Explore`, `scout`); everything
+  long output must end in `| head -n N`); before any lookup or inspection, including a
+  single named path, it delegates to a free-first small role. This includes
+  `cfg://tools.approvalMode`, `cfg://modelRoles`, `cfg://task.perCallModel`, web URLs,
+  plain-file reads, searches and quick read-only checks; batch related keys. Use
+  `scout` or `sonic` for generic lookup and `cfg://` inspection, `codebase-locator` or `Explore` for
+  locating/searching, and `check` only for project verification checks. If unavailable or blocked, try another
+  free-first small role or report the blocker; never promote lookup work to a paid worker.
+  It never searches directly (no `grep`/`glob` tool, no grep, find, rg or `git grep`
+  in the shell, no directory reads). Its read-only `bash` allowance is a ceiling, not permission to perform lookups, and it never directly reads or uses `bash` for a lookup; it reads only worker-named result files or
+  hand-backs to verify evidence; everything
   else, including tests, builds and writes, goes to a subagent.
 - Enforced in omp by extensions: the delegation gate, and the Claude hook scripts
   through the hook bridge: the git-safety gates on shell commands, the worktree and

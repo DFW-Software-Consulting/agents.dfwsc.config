@@ -1,6 +1,6 @@
 // What the parent is told (APPEND_SYSTEM.md) must stay true: the example `task` call passes the real routing guard and
-// the real acceptance-criteria hook on the first try, a Model reason glued to a sentence does not, and a plain-file read
-// is allowed by the instructions and by the gate.
+// the real acceptance-criteria hook on the first try, a Model reason glued to a sentence does not, and read-only lookups are
+// delegated to small roles before the parent verifies worker evidence.
 import assert from "node:assert/strict"
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -12,6 +12,7 @@ import { execFileSync } from "node:child_process"
 const root = join(dirname(fileURLToPath(import.meta.url)), "..")
 const { makeExtension } = await import(join(root, "extensions/claude-hook-bridge/bridge.ts"))
 const { decideGate } = await import(join(root, "extensions/delegate-gate/decide.ts"))
+const { SEARCH_HELP } = await import(join(root, "extensions/delegate-gate/bash-allow.ts"))
 const append = readFileSync(join(root, "APPEND_SYSTEM.md"), "utf8")
 
 const home = realpathSync(mkdtempSync(join(tmpdir(), "parent-instr-")))
@@ -79,10 +80,16 @@ test("the same call without its Model reason or Done when is refused, with the o
   assert.match(r4.reason, /Done when/)
 })
 
-test("the instructions tell the parent to read plain files, and the gate lets it", () => {
-  assert.match(append, /`read` a plain file/)
-  assert.match(append, /Do not refuse a plain-file read/)
-  assert.doesNotMatch(append, /reads a file only to check/i)
+test("the instructions delegate named paths and the gate permits worker evidence", () => {
+  assert.match(append, /even a single named path/)
+  for (const key of ["cfg://tools.approvalMode", "cfg://modelRoles", "cfg://task.perCallModel"]) assert.ok(append.includes(key), key)
+  assert.match(append, /batch keys per task/)
+  assert.match(append, /plain-file reads/)
+  assert.match(append, /web URLs/)
+  assert.match(append, /searches/)
+  assert.match(append, /no paid worker/)
+  assert.match(append, /Main may read worker-named result files/)
+  assert.match(append, /ceiling, not permission for lookups/)
   for (const path of ["/tmp/omp-test.txt", "src/a.ts:1-20"]) {
     assert.deepEqual(decideGate({ tool: "read", input: { path }, agentKind: "main", offFile: { exists: false }, env: {}, now: Date.now() }), { block: false })
   }
@@ -92,10 +99,15 @@ test("the main rule is in the instructions: writes, edits, tests, builds and mer
   assert.match(append, /writes, edits, tests, builds and merges? (all )?go to a subagent/i)
 })
 
-test("the orchestrator and AGENTS text agree: plain-file reads allowed, searches and directories not", () => {
+test("the orchestrator and AGENTS text agree: delegate reads, searches and directories not", () => {
   const orch = readFileSync(join(root, "agents", "orchestrator.md"), "utf8")
-  assert.match(orch, /reading is allowed, searching and directory listings are not/)
-  assert.doesNotMatch(readFileSync(join(root, "AGENTS.md"), "utf8"), /reads a file only/i)
+  const adapter = readFileSync(join(root, "AGENTS.md"), "utf8")
+  assert.match(orch, /Before any lookup or inspection, delegate it/)
+  assert.match(adapter, /before any lookup or inspection/)
+  assert.match(orch, /worker-named result files/)
+  assert.match(adapter, /worker-named result files/)
+  assert.match(orch, /never promote lookup work to a paid worker/)
+  assert.match(adapter, /never promote lookup work to a paid worker/)
 })
 
 test("the refusal for a Model reason glued to a sentence names the own-line rule", async () => {
@@ -182,4 +194,23 @@ test("a single problem is refused with its exact text, not the several-problems 
   const body = "Fix it.\n\nDone when:\n- ok"
   const r = await task({ i: "x", context: "shared", tasks: [{ agent: "executor", task: body }] })
   assert.equal(r.reason, "[claude-hook-bridge] Task call: item 1 for agent `executor` needs a `Model reason:` line explaining why a small agent is insufficient. Add it on its own line, not at the end of another sentence, in that item's `task` or the shared `context`: `Model reason: <why a small agent cannot do this>` (replace the placeholder with a real reason of at least four words; no placeholders or fenced examples).")
+})
+
+test("free-first lookup lists exclude the paid analyzer; check is verification only; the hint agrees", () => {
+  const orch = readFileSync(join(root, "agents", "orchestrator.md"), "utf8")
+  const adapter = readFileSync(join(root, "AGENTS.md"), "utf8")
+  const readme = readFileSync(join(root, "README.md"), "utf8")
+  const lookupLines = (text) => text.split("\n").filter((l) => /free-first/.test(l))
+  for (const [name, text] of [["APPEND_SYSTEM", append], ["orchestrator", orch], ["AGENTS", adapter], ["README", readme]]) {
+    assert.ok(lookupLines(text).length > 0, name)
+    for (const l of lookupLines(text)) assert.doesNotMatch(l, /codebase-analyzer\W*(for|:)\s*how code works/, name)
+  }
+  assert.doesNotMatch(append, /codebase-analyzer`: how code works/)
+  assert.match(orch, /\| How code works[^|]*Model reason[^|]*\| `codebase-analyzer` \|/)
+  assert.match(append, /`check`: verification only/)
+  assert.match(adapter, /`check` only for project verification checks/)
+  assert.match(SEARCH_HELP, /even a single named path/)
+  assert.match(SEARCH_HELP, /`scout` or `sonic`/)
+  assert.doesNotMatch(SEARCH_HELP, /codebase-analyzer/)
+  assert.doesNotMatch(SEARCH_HELP, /read a file only to check/)
 })

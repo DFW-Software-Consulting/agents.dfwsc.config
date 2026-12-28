@@ -55,3 +55,50 @@ test("falls back to a new-enough system bun when the pinned bun is missing", () 
   expect(result.code).toBe(0);
   expect(result.out).toContain("ran-bun-1.5.0");
 });
+
+// --ignore-scripts installs leave node_modules/.bin/bun as a placeholder that exits 1.
+const placeholderBun = (path: string) => {
+  writeFileSync(path, `#!/usr/bin/env sh\necho "postinstall script was not run" >&2\nexit 1\n`);
+  chmodSync(path, 0o755);
+};
+const ovenBun = (version: string) => {
+  const dir = join(root, "node_modules/@oven/bun-linux-x64/bin");
+  mkdirSync(dir, { recursive: true });
+  stubBun(join(dir, "bun"), version);
+};
+
+test("selects the @oven binary when .bin/bun is an --ignore-scripts placeholder", () => {
+  placeholderBun(join(root, "node_modules/.bin/bun"));
+  ovenBun("1.4.4");
+  stubBun(join(pathBin, "bun"), "1.3.14");
+  const result = launch();
+  expect(result.code).toBe(0);
+  expect(result.out).toContain("ran-bun-1.4.4");
+});
+
+test("selects .bin/bun when the @oven bin directory is empty", () => {
+  mkdirSync(join(root, "node_modules/@oven/bun-linux-x64/bin"), { recursive: true });
+  stubBun(join(root, "node_modules/.bin/bun"), "1.4.4");
+  stubBun(join(pathBin, "bun"), "1.3.14");
+  const result = launch();
+  expect(result.code).toBe(0);
+  expect(result.out).toContain("ran-bun-1.4.4");
+});
+
+test("fails clearly when the only candidates are a placeholder and an old system bun", () => {
+  placeholderBun(join(root, "node_modules/.bin/bun"));
+  stubBun(join(pathBin, "bun"), "1.3.14");
+  const result = launch();
+  expect(result.code).toBe(127);
+  expect(result.err).toContain("Bun >=1.4.4 is required");
+  expect(result.err).toContain("found 1.3.14");
+  expect(result.err).toContain(join(root, "node_modules/.bin/bun"));
+});
+
+test("falls back to a new-enough system bun when .bin/bun is a placeholder", () => {
+  placeholderBun(join(root, "node_modules/.bin/bun"));
+  stubBun(join(pathBin, "bun"), "1.5.0");
+  const result = launch();
+  expect(result.code).toBe(0);
+  expect(result.out).toContain("ran-bun-1.5.0");
+});

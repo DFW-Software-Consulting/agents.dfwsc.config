@@ -324,10 +324,16 @@ export function secretPathProblem(a: PlanArgs): string | undefined {
     try { return scopeEntries(raw, a.cwd, a.home) }
     catch { return [raw] }
   })
-  // Search tools accept `!path` exclusions in their path list. They narrow the
-  // native search and are not positive scopes, so unresolved exclusion globs
-  // must not turn an otherwise safe search into a denial.
-  const positives = a.toolName === "read" ? parts : parts.filter((part) => !part.trimStart().startsWith("!"))
+  // Native grep accepts `!path` exclusions only for literal paths that do not exist.
+  // OMP's grep treats a leading `!` as an exclusion only when the literal path does not exist.
+  // ast_grep has no exclusion syntax, so every bang-prefixed path remains a positive scope.
+  const isExistingLiteral = (part: string): boolean => {
+    const n = normalizeLocalPath(selectorless(part), a.cwd, a.home)
+    return n.kind === "disk" && existsSync(n.path)
+  }
+  const positives = a.toolName === "read"
+    ? parts
+    : parts.filter((part) => a.toolName !== "grep" || !part.trimStart().startsWith("!") || isExistingLiteral(part))
   const candidates = positives.flatMap((part) => {
     const n = normalizeLocalPath(selectorless(part), a.cwd, a.home)
     return n.kind === "disk" ? [n.path] : []

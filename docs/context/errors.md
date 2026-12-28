@@ -4,7 +4,7 @@ Newest first. Before proposing a fix, search here for the failure's signature; a
 
 ## Runtime tests failed with `no such table: main.cache` on PATH Bun 1.3.14
 - Signature: `SQLiteError: ... auth.db: no such table: main.cache` at `sqlite-credential-store.ts:1124`; 12 failures in `child-standby` and `dispatch-codex-standby`, plus `test() inside another test()` errors (16 pass / 12 fail / 6 errors).
-- Cause: the runtime needs Bun >= 1.4.4 (bootstrap.sh enforces it); the PATH Bun was 1.3.14, whose SQLite handling of `initializeSqliteSchema`'s query_only read pass differs. Not a schema or test-isolation bug: the same tree passes 48/48 (runtime) and 701/701 (omp suite) on `node_modules/@oven/bun-linux-x64/bin/bun` 1.4.4.
+- Cause: observed, not root-caused: the same tree fails on the PATH Bun 1.3.14 and passes 48/48 (runtime) and 701/701 (omp suite) on `node_modules/@oven/bun-linux-x64/bin/bun` 1.4.4; the runtime needs Bun >= 1.4.4 (bootstrap.sh enforces it). Unconfirmed hypothesis, never tested: Bun 1.3.x handles the query_only read pass in `initializeSqliteSchema` (`pi-utils/src/sqlite.ts:513-527`) differently. Not shown to be a schema or test-isolation bug.
 - Fix: `runtime/test/network-guard.mjs` (preloaded by every run) throws a clear "need Bun >= 1.4.4" error on an older Bun. Run tests with the platform Bun package binary.
 - Guard: the preload itself.
 - Date: 2026-12-27

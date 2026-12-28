@@ -330,7 +330,7 @@ export function secretPathProblem(a: PlanArgs): string | undefined {
   if (candidates.some(protectedPath)) return "names a protected credential path"
   // A special-character path is safe only when the exact lexical path exists. Check both that
   // lexical name and its resolved target above before allowing a literal route such as app/[id]/page.tsx.
-  if (parts.some((part) => {
+  if (a.toolName !== "read" && parts.some((part) => {
     const n = normalizeLocalPath(selectorless(part), a.cwd, a.home)
     return n.kind === "disk" && hasGlob(part) && !existsSync(n.path)
   })) {

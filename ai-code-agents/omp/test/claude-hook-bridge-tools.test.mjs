@@ -198,6 +198,15 @@ test("native secret path guard blocks read selectors, lists, symlinks and subage
   }
   assert.equal(blocked(await call("read", { path: join(home, "secrets", ".env.example") }, linked)), false)
 })
+test("read selectors with query syntax do not count as search globs", async () => {
+  for (const path of ["db.sqlite:users?limit=5", "db.sqlite?q=SELECT * FROM t", "data.json?q=.items[] | .[0]"]) {
+    assert.equal(blocked(await call("read", { path }, home)), false, path)
+  }
+  const denied = await call("read", { path: "secrets/.env?q=." }, home)
+  assert.equal(blocked(denied), true)
+  assert.match(denied.reason, /protected credential path/)
+})
+
 test("native grep and ast_grep guard explicit credentials but allow ordinary paths", async () => {
   for (const path of [join(home, "secrets", ".aws", "credentials"), join(home, ".aws"), join(home, "secrets", "linked-config")]) {
     const r = await call("grep", { pattern: "token", path })

@@ -81,15 +81,17 @@ test("the same call without its Model reason or Done when is refused, with the o
 })
 
 test("the instructions delegate named paths and the gate permits worker evidence", () => {
-  assert.match(append, /even a single named path/)
+  assert.match(append, /Before any lookup, even a single named path, delegate to free-first small role/)
   for (const key of ["cfg://tools.approvalMode", "cfg://modelRoles", "cfg://task.perCallModel"]) assert.ok(append.includes(key), key)
   assert.match(append, /batch keys per task/)
   assert.match(append, /plain-file reads/)
   assert.match(append, /web URLs/)
-  assert.match(append, /searches/)
-  assert.match(append, /no paid worker/)
-  assert.match(append, /Main may read worker-named result files/)
-  assert.match(append, /ceiling, not permission for lookups/)
+  assert.match(append, /searches and quick read-only checks/)
+  assert.match(append, /without retry or paid fallback/)
+  assert.match(append, /No direct reads or `bash` lookups except worker-named skill text\/result evidence/)
+  assert.match(append, /worker-named skill text\/result evidence/)
+  assert.match(append, /never reread source/)
+  assert.match(append, /ceiling, not lookup permission/)
   for (const path of ["/tmp/omp-test.txt", "src/a.ts:1-20"]) {
     assert.deepEqual(decideGate({ tool: "read", input: { path }, agentKind: "main", offFile: { exists: false }, env: {}, now: Date.now() }), { block: false })
   }
@@ -106,8 +108,19 @@ test("the orchestrator and AGENTS text agree: delegate reads, searches and direc
   assert.match(adapter, /before any lookup or inspection/)
   assert.match(orch, /worker-named result files/)
   assert.match(adapter, /worker-named result files/)
-  assert.match(orch, /never promote lookup work to a paid worker/)
-  assert.match(adapter, /never promote lookup work to a paid worker/)
+  for (const text of [orch, adapter, append]) {
+    assert.match(text, /role is unavailable/i)
+    assert.match(text, /LOOKUP is denied by a gate.*without retry.*paid fallback/i)
+  }
+})
+
+test("skill reads are delegated by the main session but direct for subagents", () => {
+  const agents = readFileSync(join(root, "AGENTS.md"), "utf8")
+  const orch = readFileSync(join(root, "agents", "orchestrator.md"), "utf8")
+  assert.match(agents, /full\s+VERBATIM\s+text to a worker-named result file; the main reads it before acting/i)
+  assert.match(agents, /subagents[\s\S]*load matching skills directly/i)
+  assert.match(orch, /write full VERBATIM skill text to a worker-named result file, then read it before acting/i)
+  assert.match(orch, /subagents read skills directly/i)
 })
 
 test("the refusal for a Model reason glued to a sentence names the own-line rule", async () => {

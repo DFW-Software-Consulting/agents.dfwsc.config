@@ -21,8 +21,7 @@ The imported rules were written for Claude Code. In omp:
   `cfg://tools.approvalMode`, `cfg://modelRoles`, `cfg://task.perCallModel`, web URLs,
   plain-file reads, searches and quick read-only checks; batch related keys. Use
   `scout` or `sonic` for generic lookup and `cfg://` inspection, `codebase-locator` or `Explore` for
-  locating/searching, and `check` only for project verification checks. If unavailable or blocked, try another
-  free-first small role or report the blocker; never promote lookup work to a paid worker.
+  locating/searching, and `check` only for project verification checks. If a role is unavailable, try another free-first small role; if a LOOKUP is denied by a gate, report that blocker without retrying or using a paid fallback.
   It never searches directly (no `grep`/`glob` tool, no grep, find, rg or `git grep`
   in the shell, no directory reads). Its read-only `bash` allowance is a ceiling, not permission to perform lookups, and it never directly reads or uses `bash` for a lookup; it reads only worker-named result files or
   hand-backs to verify evidence; everything
@@ -37,8 +36,10 @@ The imported rules were written for Claude Code. In omp:
   model gate and the display condenser (`message-display-cap`). Follow those by hand.
   `eval`, `debug`, `ssh` and the write operations of `github` and `gitlab` are
   blocked; use `bash` with `git` and `gh`.
-- Skills are the same files Claude Code uses (`~/.omp/agent/skills`). Load one
-  with `/skill:<name>` or by reading `skill://<name>`.
+- Skills are the same files Claude Code uses (`~/.omp/agent/skills`). For each
+ matching skill, the write-capable free-first `sonic` writes its full VERBATIM
+ text to a worker-named result file; the main reads it before acting. Subagents
+ load matching skills directly with `/skill:<name>` or `skill://<name>`.
 - Slash commands come from the same folder as Claude Code's. Commands in a
   subfolder (for example `ce/`) are not loaded by omp.
 - Context docs, worktrees, delegation and reporting rules apply unchanged.

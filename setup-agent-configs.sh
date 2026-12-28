@@ -250,6 +250,7 @@ link_omp() {
   # Keep bridged Claude assets outside OMP's native hooks discovery paths.
   link_path "$repo_root/ai-code-agents/claude" "$agent_dir/dfwsc-hooks"
   link_omp_dir "$omp_src/agents" "$agent_dir/agents"
+  link_omp_dir "$omp_src/scripts" "$agent_dir/scripts"
 }
 
 # Filled in by a separate change; skip rather than leave a dangling link.

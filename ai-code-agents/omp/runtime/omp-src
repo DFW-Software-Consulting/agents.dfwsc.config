@@ -7,7 +7,7 @@ if [[ ! -f "$CLI" || ! -d "$ROOT/node_modules" || ! -L "$ROOT/node_modules/@oh-m
   echo "omp source runtime is not provisioned; run $ROOT/bootstrap.sh first" >&2
   exit 127
 fi
-BUN="$ROOT/node_modules/@oven/bun-linux-x64/bin/bun"
+BUN="$ROOT/node_modules/.bin/bun"
 if [[ ! -x "$BUN" ]]; then
   BUN="$(command -v bun || true)"
 fi

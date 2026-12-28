@@ -9,7 +9,6 @@ mkdir -p "$PACKAGES" "$TMP"
 trap 'rm -rf "$TMP"' EXIT
 
 command -v npm >/dev/null 2>&1 || { echo "omp source runtime: npm is required" >&2; exit 127; }
-command -v bun >/dev/null 2>&1 || true
 
 stage() {
   local name="$1" dir="$PACKAGES/$2" archive
@@ -41,10 +40,14 @@ ln -s ../../packages/coding-agent "$ROOT/node_modules/@oh-my-pi/pi-coding-agent"
 ln -s ../../packages/pi-ai "$ROOT/node_modules/@oh-my-pi/pi-ai"
 
 "$ROOT/apply-overlays.sh"
-if [[ -x "$ROOT/node_modules/@oven/bun-linux-x64/bin/bun" ]]; then
-  "$ROOT/node_modules/@oven/bun-linux-x64/bin/bun" --version >/dev/null
-elif ! command -v bun >/dev/null 2>&1; then
-  echo "omp source runtime: Bun >=1.4.4 is required (install the pinned bun dependency)" >&2
+BUN="$ROOT/node_modules/.bin/bun"
+if [[ ! -x "$BUN" ]]; then
+  BUN="$(command -v bun || true)"
+fi
+[[ -n "$BUN" && -x "$BUN" ]] || { echo "omp source runtime: Bun >=1.4.4 is required (install the pinned bun dependency)" >&2; exit 127; }
+BUN_VERSION=$("$BUN" --version)
+if [[ "$(printf '%s\n' "$BUN_VERSION" 1.4.4 | sort -V | head -1)" != "1.4.4" ]]; then
+  echo "omp source runtime: Bun >=1.4.4 is required (found $BUN_VERSION)" >&2
   exit 127
 fi
 echo "omp source runtime ready: $ROOT (source entry $PACKAGES/coding-agent/src/cli.ts)"

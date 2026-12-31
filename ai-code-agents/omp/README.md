@@ -134,8 +134,7 @@ keeps the tool set its Claude file had. Claude `effort` became `thinking-level`,
 Claude `skills:` became `autoloadSkills`. `general-purpose` declares no tools.
 
 - MCP: `mcp: none` is set on every agent except `git-workflow` (`supabase`,
-  which must match the server names in `mcp.json`) and `general-purpose`
-  (no `mcp` line, so it inherits every server). omp's `tools` list does not govern
+  which must match the server names in `mcp.json`). omp's `tools` list does not govern
   MCP tools, which is why `mcp` is set explicitly.
 - Delegation depth: omp's `task.maxRecursionDepth` defaults to 1, so a subagent
   cannot spawn another. `orchestrator` is the persona of the main session (see
@@ -371,13 +370,14 @@ inside the reserve, before any request). `omp/extensions/codex-guard/` adds one 
 
 ## Hidden replies
 
-A soft default for every ordinary user-facing final reply, including short replies. It is not a hard
-gate: omp 19.8.14 has no hook that holds an ordinary reply before it is displayed, so direct model
-output may still stream. The workflow bounds the `reply-drafter` hand-back and shows the full draft
-only on request; it does not claim a hard pre-display cap.
+Opt-in. By default the main session answers ordinary replies directly, in its own words, at most 1000
+characters unless JC asks for more, and never with a bare marker as the answer (the "Ordinary replies"
+line of `omp/APPEND_SYSTEM.md`; a prompt rule, not a gate). The workflow below runs only when JC asks
+for `reply-drafter`: it bounds the hand-back and shows the full draft only on request. omp 19.8.14 has
+no hook that holds an ordinary reply before it is displayed, so it does not claim a hard pre-display cap.
 
-1. Before each ordinary final reply, the main session delegates composition to `reply-drafter`
-   (`omp/agents/reply-drafter.md`). Native `expand`, tool-only turns and child sessions are excluded.
+1. When JC asks for it, the main session delegates composition to `reply-drafter`
+   (`omp/agents/reply-drafter.md`).
    The agent is `blocking: true`, so omp runs it inside the `task` call and the settled result comes back
    as that call's own tool result. (A background `task` spawn returns at once and its result arrives
    later as an async-result message that no extension hook can rewrite; that is why the agent is
@@ -556,8 +556,8 @@ enforces it with a deny-by-default tool list for the main agent (it checks
 Main agent tools: `read`, a read-only `bash` (below), `task`, `wait`, `todo`, `ask`, `recall`,
 `reflect`, `retain`, `context_notes` and `new_context` (list from `decide.ts`).
 The main agent never searches (2026-12-20): no `grep` or `glob` tool, no searching through the shell, and a `read` of a
-directory, a glob or a query is refused. It hands every lookup, even a single named path, to a free-first small worker (`scout` or `sonic`
-for generic lookup, `codebase-locator` or `Explore` for locating and searching; `check` only runs verification; the paid `codebase-analyzer` is
+directory, a glob or a query is refused. It hands every lookup, even a single named path, to a small lookup agent (`scout` or `sonic`
+for generic lookup, `codebase-locator` or `Explore` for locating and searching; `check` only runs verification; `codebase-analyzer` is
 a specialist route that needs a `Model reason:`); a refusal says so, names those agents and says not to retry. For matching skills, write full VERBATIM
 text with write-capable `sonic` to a worker-named result file; the main reads that text before acting. The instructions tell it to `read`
 only a worker-named path or full skill text in a result or hand-back, to verify evidence; never read the direct source. The gate itself still allows any plain-file `read` (instruction text, not a hard block)

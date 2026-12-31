@@ -18,6 +18,13 @@ Newest first. Before proposing a fix, search here for the failure's signature; a
 - Status: fixed
 - Date: 2026-12-28
 
+## Runtime tests failed with `no such table: main.cache` on PATH Bun 1.3.14
+- Signature: `SQLiteError: ... auth.db: no such table: main.cache` at `sqlite-credential-store.ts:1124`; 12 failures in `child-standby` and `dispatch-codex-standby`, plus `test() inside another test()` errors (16 pass / 12 fail / 6 errors).
+- Cause: observed, not root-caused: the same tree fails on the PATH Bun 1.3.14 and passes 48/48 (runtime) and 701/701 (omp suite) on `node_modules/@oven/bun-linux-x64/bin/bun` 1.4.4; the runtime needs Bun >= 1.4.4 (bootstrap.sh enforces it). Unconfirmed hypothesis, never tested: Bun 1.3.x handles the query_only read pass in `initializeSqliteSchema` (`pi-utils/src/sqlite.ts:513-527`) differently. Not shown to be a schema or test-isolation bug.
+- Fix: `runtime/test/network-guard.mjs` (preloaded by every run) throws a clear "need Bun >= 1.4.4" error on an older Bun. Run tests with the platform Bun package binary.
+- Guard: the preload itself.
+- Date: 2026-12-27
+
 ## Overlay script returned success while leaving the staged runner unpatched (`apply-overlays.sh`)
 - Signature: `bootstrap.sh` printed `source runtime ready`, but `packages/coding-agent/src/extensibility/extensions/runner.ts` had no `codexStandby` wiring.
 - Cause: the staged package lives inside the repository worktree. `git apply --no-index` still discovered the parent repository and reported every patch as `Skipped patch ...` with exit code 0; the script's forward check therefore treated a skipped patch as applied.

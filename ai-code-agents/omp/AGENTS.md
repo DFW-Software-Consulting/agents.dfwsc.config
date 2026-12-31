@@ -17,11 +17,11 @@ The imported rules were written for Claude Code. In omp:
   short list of read-only commands (`git status`, `git diff --stat`, `git log -n 5`,
   `gh pr view 5 --json state`, `ls`, ...; one short line, no redirects or expansions;
   long output must end in `| head -n N`); before any lookup or inspection, including a
-  single named path, it delegates to a free-first small role. This includes
+  single named path, it delegates to a lookup agent. This includes
   `cfg://tools.approvalMode`, `cfg://modelRoles`, `cfg://task.perCallModel`, web URLs,
   plain-file reads, searches and quick read-only checks; batch related keys. Use
   `scout` or `sonic` for generic lookup and `cfg://` inspection, `codebase-locator` or `Explore` for
-  locating/searching, and `check` only for project verification checks. If a role is unavailable, try another free-first small role; if a LOOKUP is denied by a gate, report that blocker without retrying or using a paid fallback.
+  locating/searching, and `check` only for project verification checks. If a role is unavailable, try another lookup agent; if a LOOKUP is denied by a gate, report that blocker without retrying or using a fallback.
   It never searches directly (no `grep`/`glob` tool, no grep, find, rg or `git grep`
   in the shell, no directory reads). Its read-only `bash` allowance is a ceiling, not permission to perform lookups, and it never directly reads or uses `bash` for a lookup; it reads only worker-named result files or
   hand-backs to verify evidence; everything
@@ -37,7 +37,7 @@ The imported rules were written for Claude Code. In omp:
   `eval`, `debug`, `ssh` and the write operations of `github` and `gitlab` are
   blocked; use `bash` with `git` and `gh`.
 - Skills are the same files Claude Code uses (`~/.omp/agent/skills`). For each
- matching skill, the write-capable free-first `sonic` writes its full VERBATIM
+ matching skill, the write-capable `sonic` writes its full VERBATIM
  text to a worker-named result file; the main reads it before acting. Subagents
  load matching skills directly with `/skill:<name>` or `skill://<name>`.
 - Slash commands come from the same folder as Claude Code's. Commands in a

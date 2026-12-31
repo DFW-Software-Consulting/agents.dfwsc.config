@@ -418,11 +418,11 @@ const READERS: Record<string, Spec> = {
 // ---------------------------------------------------------------------------------------------
 // Searching
 
-// Shown in every refusal of a search (shell, grep and glob tools, directory or pattern reads). It names free-first lookup agents that
+// Shown in every refusal of a search (shell, grep and glob tools, directory or pattern reads). It names the lookup agents that
 // exist (agents/ holds codebase-locator and Explore; scout and sonic are omp's built-ins) and says not to retry, so
 // the main agent spawns a worker once instead of looping on another way to search.
 export const SEARCH_HELP =
-  "The main agent does not search file names or contents: hand every lookup, even a single named path, to a free-first small worker subagent through the task tool: `scout` or `sonic` (generic lookup), `codebase-locator` or `Explore` (locate or search), and use its answer. Do not retry this search with another tool, flag or shell form; read a file directly only to verify a path a worker named in its result or hand-back."
+  "The main agent does not search file names or contents: hand every lookup, even a single named path, to a small lookup agent through the task tool: `scout` or `sonic` (generic lookup), `codebase-locator` or `Explore` (locate or search), and use its answer. Do not retry this search with another tool, flag or shell form; read a file directly only to verify a path a worker named in its result or hand-back."
 
 const SEARCH_COMMANDS = new Set(["grep", "egrep", "fgrep", "rgrep", "zgrep", "zegrep", "zfgrep", "bzgrep", "xzgrep", "rg", "ripgrep", "ag", "ack", "ack-grep", "pt", "sift", "ugrep", "ug", "find", "gfind", "fd", "fdfind", "locate", "mlocate", "plocate", "slocate", "tree", "fzf", "ast-grep", "sg", "semgrep", "ctags"])
 const WRAPPERS = new Set(["env", "command", "xargs", "sudo", "doas", "nice", "ionice", "time", "exec", "nohup", "setsid", "builtin", "timeout", "stdbuf", "watch"])

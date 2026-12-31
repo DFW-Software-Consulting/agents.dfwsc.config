@@ -1,5 +1,17 @@
 import { createRequire } from "node:module";
 
+// The runtime's SQLite schema bootstrap (initializeSqliteSchema) only works on Bun >= 1.4.4; older
+// Bun (e.g. 1.3.x) fails with `no such table: main.cache` and turns node:test into "test() inside
+// another test()" errors. Fail loudly instead of reporting dozens of misleading failures.
+{
+  const [major, minor, patch] = (globalThis.Bun?.version ?? "0.0.0").split(".").map((part) => Number.parseInt(part, 10) || 0);
+  if ([major, minor, patch].join(".") !== "0.0.0" && (major < 1 || (major === 1 && (minor < 4 || (minor === 4 && patch < 4))))) {
+    throw new Error(
+      `omp runtime tests need Bun >= 1.4.4 (running ${Bun.version}); use node_modules/@oven/bun-*/bin/bun from the bootstrapped runtime`,
+    );
+  }
+}
+
 const globalKey = "__dfwscNetworkGuard";
 if (globalThis[globalKey] === undefined) {
   const require = createRequire(import.meta.url);

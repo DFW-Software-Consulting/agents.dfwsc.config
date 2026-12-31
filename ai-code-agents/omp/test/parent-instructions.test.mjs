@@ -81,13 +81,13 @@ test("the same call without its Model reason or Done when is refused, with the o
 })
 
 test("the instructions delegate named paths and the gate permits worker evidence", () => {
-  assert.match(append, /Before any lookup, even a single named path, delegate to free-first small role/)
+  assert.match(append, /Before any lookup, even a single named path, delegate to a lookup agent/)
   for (const key of ["cfg://tools.approvalMode", "cfg://modelRoles", "cfg://task.perCallModel"]) assert.ok(append.includes(key), key)
   assert.match(append, /batch keys per task/)
   assert.match(append, /plain-file reads/)
   assert.match(append, /web URLs/)
   assert.match(append, /searches and quick read-only checks/)
-  assert.match(append, /without retry or paid fallback/)
+  assert.match(append, /without retry or fallback/)
   assert.match(append, /No direct reads or `bash` lookups except worker-named skill text\/result evidence/)
   assert.match(append, /worker-named skill text\/result evidence/)
   assert.match(append, /never reread source/)
@@ -110,7 +110,7 @@ test("the orchestrator and AGENTS text agree: delegate reads, searches and direc
   assert.match(adapter, /worker-named result files/)
   for (const text of [orch, adapter, append]) {
     assert.match(text, /role is unavailable/i)
-    assert.match(text, /LOOKUP is denied by a gate.*without retry.*paid fallback/i)
+    assert.match(text, /LOOKUP is denied by a gate.*without retry.*fallback/i)
   }
 })
 
@@ -209,16 +209,18 @@ test("a single problem is refused with its exact text, not the several-problems 
   assert.equal(r.reason, "[claude-hook-bridge] Task call: item 1 for agent `executor` needs a `Model reason:` line explaining why a small agent is insufficient. Add it on its own line, not at the end of another sentence, in that item's `task` or the shared `context`: `Model reason: <why a small agent cannot do this>` (replace the placeholder with a real reason of at least four words; no placeholders or fenced examples).")
 })
 
-test("free-first lookup lists exclude the paid analyzer; check is verification only; the hint agrees", () => {
+test("lookup lists exclude the analyzer and claim no free route; check is verification only; the hint agrees", () => {
   const orch = readFileSync(join(root, "agents", "orchestrator.md"), "utf8")
   const adapter = readFileSync(join(root, "AGENTS.md"), "utf8")
   const readme = readFileSync(join(root, "README.md"), "utf8")
-  const lookupLines = (text) => text.split("\n").filter((l) => /free-first/.test(l))
+  const lookupLines = (text) => text.split("\n").filter((l) => /lookup agent/i.test(l))
   for (const [name, text] of [["APPEND_SYSTEM", append], ["orchestrator", orch], ["AGENTS", adapter], ["README", readme]]) {
     assert.ok(lookupLines(text).length > 0, name)
     for (const l of lookupLines(text)) assert.doesNotMatch(l, /codebase-analyzer\W*(for|:)\s*how code works/, name)
   }
   assert.doesNotMatch(append, /codebase-analyzer`: how code works/)
+  for (const text of [orch, adapter, append, SEARCH_HELP]) assert.doesNotMatch(text, /free-first|paid fallback/i)
+  assert.doesNotMatch(readme, /free-first small/)
   assert.match(orch, /\| How code works[^|]*Model reason[^|]*\| `codebase-analyzer` \|/)
   assert.match(append, /`check`: verification only/)
   assert.match(adapter, /`check` only for project verification checks/)
@@ -226,4 +228,18 @@ test("free-first lookup lists exclude the paid analyzer; check is verification o
   assert.match(SEARCH_HELP, /`scout` or `sonic`/)
   assert.doesNotMatch(SEARCH_HELP, /codebase-analyzer/)
   assert.doesNotMatch(SEARCH_HELP, /read a file only to check/)
+})
+
+test("ordinary replies are answered directly; reply-drafter and /expand are opt-in", () => {
+  const rule = append.split("\n").find((l) => l.startsWith("**Ordinary replies:**"))
+  assert.match(rule, /answer directly/)
+  assert.match(rule, /at most 1000 characters/)
+  assert.match(rule, /never send a bare marker/)
+  assert.match(rule, /`reply-drafter` and `\/expand` are opt-in/)
+  assert.doesNotMatch(append, /delegate\s+to\s+blocking\s+`reply-drafter`/i)
+  assert.match(readFileSync(join(root, "agents/reply-drafter.md"), "utf8"), /^description: 'Opt-in: .*only when JC asks/m)
+})
+
+test("general-purpose loads no MCP servers", () => {
+  assert.match(readFileSync(join(root, "agents/general-purpose.md"), "utf8").split("\n---\n")[0], /^mcp: none$/m)
 })

@@ -363,3 +363,11 @@ Newest first. Before proposing a fix, search here for the failure's signature; a
 - Fix: two plugin rules after the existing one (the existing rule is unchanged). `-[a-zA-Z]*D` catches a `D` in any cluster; a delete token (`-d` cluster or `--delete`) and a force token (`-f` cluster or `--force`) in the same command, in any order, catch the rest. The `[^;&|\n]*` spans keep flags within one command, so `git branch -d x && rm -f /tmp/y` and `git branch -d x; git fetch --force` stay allowed.
 - Guard: `node --test ai-code-agents/opencode/test/safety-guard.test.mjs ai-code-agents/opencode/test/safety-guard-cleanup.test.mjs`.
 - Date: 2026-12-13
+
+## `merge-gate (merge-api)` denies a `gh api` write that could not merge (variable in the endpoint)
+- Signature: `the endpoint of this gh api write holds a variable or substitution`, on calls such as `R=o/r; gh api -X PATCH repos/$R/issues/comments/1 -F body=@f`.
+- Cause: the gate judges the text and cannot know what the shell will put in place of a variable.
+- Fix: write the owner, repository and number literally (`repos/OWNER/REPO/issues/comments/123`); keep variables to quoted body field values.
+- Tried and failed: clearing variables assigned once on the same line (a word denylist and a text search for the name) and excepting a quoted-variable `DELETE`. Both were reviewed before push and allowed commands that expand to a PR merge: a computed name (`export "$x=..."`), a sourcing command after `!`, `time` or `noglob`, zsh `"$name[@]"`, unquoted flag values that move the endpoint, and `-i=t` hiding a later `-X`. Do not resolve shell variables by text.
+- Guard: `tests/run-merge-gate-tests.sh` ("forms that text-based variable resolution got wrong").
+- Date: 2026-12-31

@@ -27,11 +27,13 @@ MERGE_GATE_NOW (epoch seconds) and MERGE_GATE_TEST_FAULT=1 (raise).
 """
 import json
 import os
+import posixpath
 import re
 import shlex
 import sys
 import time
 from datetime import datetime, timezone
+from urllib.parse import unquote
 
 sys.dont_write_bytecode = True
 _here = os.path.dirname(os.path.abspath(__file__))
@@ -263,14 +265,19 @@ def resolve(word, base):
     return os.path.realpath(word)
 
 
-def judge_api(pos, flags, base):
-    endpoint = pos[1].split("?")[0] if len(pos) > 1 else ""
-    norm = endpoint.strip("/")
-    if re.search(r"(^|/)repos/[^/]+/[^/]+/pulls/[^/]+/merge$", norm) or re.search(r"(^|/)repos/[^/]+/[^/]+/merges$", norm):
-        return ("merge-api", "this gh api call hits a merge endpoint; use gh pr merge with the approval phrase.")
-    fields = [(n, v) for n, v in flags if n in ("-f", "-F", "--field", "--raw-field")]
-    if norm == "graphql" or norm.endswith("/graphql"):
-        for n, v in fields:
+MERGE_ENDPOINT = ("merge-api", "this gh api call hits a merge endpoint; use gh pr merge with the approval phrase.")
+VARIABLE_ENDPOINT = ("merge-api", "the endpoint of this gh api write holds a variable or substitution, so the gate cannot "
+                     "judge it. Nothing in the text indicates a merge. Write the owner, repository and number literally, "
+                     "for example gh api -X PATCH repos/OWNER/REPO/issues/comments/123 -F body=@file, which is accepted; "
+                     'keep variables to quoted body field values, such as -f body="$TEXT".')
+
+
+def field_flags(flags):
+    return [(n, v) for n, v in flags if n in ("-f", "-F", "--field", "--raw-field")]
+
+
+def graphql_hit(flags, base):
+        for n, v in field_flags(flags):
             if not (v or "").startswith("query="):
                 continue
             q = v[len("query="):]
@@ -299,11 +306,129 @@ def judge_api(pos, flags, base):
                 if MERGE_TEXT.search(text):
                     return ("merge-api", "the --input file holds a merge mutation; use gh pr merge with the approval phrase.")
         return None
+
+
+def judge_api(pos, flags, base):
+    endpoint = pos[1].split("?")[0] if len(pos) > 1 else ""
+    norm = endpoint.strip("/")
+    if re.search(r"(^|/)repos/[^/]+/[^/]+/pulls/[^/]+/merge$", norm) or re.search(r"(^|/)repos/[^/]+/[^/]+/merges$", norm):
+        return MERGE_ENDPOINT
+    if norm == "graphql" or norm.endswith("/graphql"):
+        return graphql_hit(flags, base)
     if dynamic(endpoint):
         method = next((v for n, v in flags if n in ("-X", "--method")), None)
-        if (method and method.upper() != "GET") or (not method and fields):
-            return ("merge-api", "the endpoint of this gh api write is a variable or substitution and cannot be "
-                    "judged; write the endpoint literally.")
+        if (method and method.upper() != "GET") or (not method and field_flags(flags)):
+            return VARIABLE_ENDPOINT
+    return None
+
+
+# ---------------------------------------------------------------- gh api, read as gh reads it
+# The checks below only add denials to judge_api, so a reading that differs from parse_gh can never clear a command.
+API_SHORT_BOOL = set("ih")
+API_SHORT_VALUE = set("XFfHqtp")
+API_LONG_BOOL = {"--include", "--paginate", "--silent", "--slurp", "--verbose", "--help"}
+API_LONG_VALUE = {"--method", "--field", "--raw-field", "--header", "--input", "--jq", "--template", "--hostname",
+                  "--cache", "--preview"}
+MERGE_PATH = re.compile(r"(^|/)repos/[^/]+/[^/]+/(pulls/[^/]+/merge|merges)$", re.I)
+
+
+def parse_api(args):
+    """(positionals, flags, unknown) of a `gh api` call's words, following pflag: `-i=t` sets the boolean -i,
+    `-iXPUT` and `-X=PUT` are -X PUT. unknown is a flag gh api does not have, so the words cannot be told apart."""
+    pos, flags, i = [], [], 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if a == "--":
+            pos.extend(args[i:])
+            break
+        if a.startswith("--"):
+            name, eq, val = a.partition("=")
+            if name in API_LONG_BOOL:
+                flags.append((name, val if eq else None))
+                continue
+            if name not in API_LONG_VALUE:
+                return pos, flags, name
+            if not eq:
+                val = args[i] if i < len(args) else None
+                i += 1
+            flags.append((name, val))
+        elif a.startswith("-") and len(a) > 1:
+            rest = a[1:]
+            while rest:
+                ch, tail = rest[0], rest[1:]
+                if ch not in API_SHORT_BOOL and ch not in API_SHORT_VALUE:
+                    return pos, flags, "-" + ch
+                if len(rest) > 2 and rest[1] == "=":
+                    flags.append(("-" + ch, rest[2:]))
+                    break
+                if ch in API_SHORT_BOOL:
+                    flags.append(("-" + ch, None))
+                    rest = tail
+                    continue
+                val = tail
+                if not val:
+                    val = args[i] if i < len(args) else None
+                    i += 1
+                flags.append(("-" + ch, val))
+                break
+        else:
+            pos.append(a)
+    return pos, flags, None
+
+
+def command_word(args):
+    """The word gh takes as its command when flags come first (cobra skips a flag, and the next word after a
+    two-character or long flag written without `=`)."""
+    i = 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if a == "--":
+            break
+        if a.startswith("-"):
+            if "=" not in a and (a.startswith("--") or len(a) == 2):
+                i += 1
+        elif a:
+            return a
+    return None
+
+
+def canonical(word):
+    """The path a literal endpoint reaches: query and fragment cut, percent escapes decoded, `.`, `..` and // folded."""
+    path = re.split(r"[?#]", word, maxsplit=1)[0]
+    for _ in range(5):
+        path = unquote(path)
+    return posixpath.normpath("/" + path.lstrip("/")).strip("/")
+
+
+def judge_api_strict(args, base):
+    pos, flags, unknown = parse_api(args)
+    if unknown:
+        return ("merge-api", f"gh api has no flag {unknown} that the gate knows, so it cannot tell which word is the "
+                "endpoint; write the call with gh api's documented flags.")
+    words = list(pos)
+    if "api" in words:
+        words.remove("api")  # the command word; what is left is the endpoint
+    if any(MERGE_PATH.search(w.split("?")[0].strip("/")) or MERGE_PATH.search(canonical(w)) for w in words):
+        return MERGE_ENDPOINT
+    if any(n in ("-H", "--header") and (v or "").split(":")[0].strip().lower() == "x-http-method-override"
+           for n, v in flags):
+        return ("merge-api", "an X-HTTP-Method-Override header changes the method the gate judged; use --method.")
+    if not words:
+        return None
+    endpoint = words[0].split("?")[0]
+    norm = endpoint.strip("/")
+    if norm == "graphql" or norm.endswith("/graphql") or (not dynamic(endpoint) and canonical(endpoint) == "graphql"):
+        hit = graphql_hit(flags, base)
+        if hit:
+            return hit
+    if dynamic(endpoint):
+        # gh uses the last --method; any non-GET one counts. Fields or --input alone make the call a POST.
+        methods = [v for n, v in flags if n in ("-X", "--method")]
+        body = field_flags(flags) or any(n == "--input" for n, _ in flags)
+        if any((v or "").upper() != "GET" for v in methods) if methods else body:
+            return VARIABLE_ENDPOINT
     return None
 
 
@@ -1039,7 +1164,10 @@ def judge_bash(cmd, cwd, depth):
                 if k.lower().startswith("alias.") and (MERGE_TEXT.search(v or "") or unsure(v or "")):
                     return ("merge-alias", "a git -c alias holds merge text or a variable, so it cannot be judged.")
         elif e["kind"] == "gh":
-            hit, _is_merge = judge_gh(e)
+            hit, is_merge = judge_gh(e)
+            if not hit and not is_merge and (parse_gh(e["args"])[0][:1] == ["api"] or command_word(e["args"]) == "api"):
+                base = e.get("dir") if e.get("state") == "known" else None
+                hit = judge_api_strict(e["args"], base or os.environ.get("CWD") or None)
             if hit:
                 return hit
     w, ran = script_hits(cmd, cwd, bodies)

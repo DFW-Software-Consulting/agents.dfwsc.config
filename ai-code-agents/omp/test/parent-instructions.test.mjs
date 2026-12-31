@@ -1,6 +1,6 @@
 // What the parent is told (APPEND_SYSTEM.md) must stay true: the example `task` call passes the real routing guard and
-// the real acceptance-criteria hook on the first try, a Model reason glued to a sentence does not, and a plain-file read
-// is allowed by the instructions and by the gate.
+// the real acceptance-criteria hook on the first try, a Model reason glued to a sentence does not, and read-only lookups are
+// delegated to small roles before the parent verifies worker evidence.
 import assert from "node:assert/strict"
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -12,6 +12,7 @@ import { execFileSync } from "node:child_process"
 const root = join(dirname(fileURLToPath(import.meta.url)), "..")
 const { makeExtension } = await import(join(root, "extensions/claude-hook-bridge/bridge.ts"))
 const { decideGate } = await import(join(root, "extensions/delegate-gate/decide.ts"))
+const { SEARCH_HELP } = await import(join(root, "extensions/delegate-gate/bash-allow.ts"))
 const append = readFileSync(join(root, "APPEND_SYSTEM.md"), "utf8")
 
 const home = realpathSync(mkdtempSync(join(tmpdir(), "parent-instr-")))
@@ -79,10 +80,18 @@ test("the same call without its Model reason or Done when is refused, with the o
   assert.match(r4.reason, /Done when/)
 })
 
-test("the instructions tell the parent to read plain files, and the gate lets it", () => {
-  assert.match(append, /`read` a plain file/)
-  assert.match(append, /Do not refuse a plain-file read/)
-  assert.doesNotMatch(append, /reads a file only to check/i)
+test("the instructions delegate named paths and the gate permits worker evidence", () => {
+  assert.match(append, /Before any lookup, even a single named path, delegate to a lookup agent/)
+  for (const key of ["cfg://tools.approvalMode", "cfg://modelRoles", "cfg://task.perCallModel"]) assert.ok(append.includes(key), key)
+  assert.match(append, /batch keys per task/)
+  assert.match(append, /plain-file reads/)
+  assert.match(append, /web URLs/)
+  assert.match(append, /searches and quick read-only checks/)
+  assert.match(append, /without retry or fallback/)
+  assert.match(append, /No direct reads or `bash` lookups except worker-named skill text\/result evidence/)
+  assert.match(append, /worker-named skill text\/result evidence/)
+  assert.match(append, /never reread source/)
+  assert.match(append, /ceiling, not lookup permission/)
   for (const path of ["/tmp/omp-test.txt", "src/a.ts:1-20"]) {
     assert.deepEqual(decideGate({ tool: "read", input: { path }, agentKind: "main", offFile: { exists: false }, env: {}, now: Date.now() }), { block: false })
   }
@@ -92,10 +101,26 @@ test("the main rule is in the instructions: writes, edits, tests, builds and mer
   assert.match(append, /writes, edits, tests, builds and merges? (all )?go to a subagent/i)
 })
 
-test("the orchestrator and AGENTS text agree: plain-file reads allowed, searches and directories not", () => {
+test("the orchestrator and AGENTS text agree: delegate reads, searches and directories not", () => {
   const orch = readFileSync(join(root, "agents", "orchestrator.md"), "utf8")
-  assert.match(orch, /reading is allowed, searching and directory listings are not/)
-  assert.doesNotMatch(readFileSync(join(root, "AGENTS.md"), "utf8"), /reads a file only/i)
+  const adapter = readFileSync(join(root, "AGENTS.md"), "utf8")
+  assert.match(orch, /Before any lookup or inspection, delegate it/)
+  assert.match(adapter, /before any lookup or inspection/)
+  assert.match(orch, /worker-named result files/)
+  assert.match(adapter, /worker-named result files/)
+  for (const text of [orch, adapter, append]) {
+    assert.match(text, /role is unavailable/i)
+    assert.match(text, /LOOKUP is denied by a gate.*without retry.*fallback/i)
+  }
+})
+
+test("skill reads are delegated by the main session but direct for subagents", () => {
+  const agents = readFileSync(join(root, "AGENTS.md"), "utf8")
+  const orch = readFileSync(join(root, "agents", "orchestrator.md"), "utf8")
+  assert.match(agents, /full\s+VERBATIM\s+text to a worker-named result file; the main reads it before acting/i)
+  assert.match(agents, /subagents[\s\S]*load matching skills directly/i)
+  assert.match(orch, /write full VERBATIM skill text to a worker-named result file, then read it before acting/i)
+  assert.match(orch, /subagents read skills directly/i)
 })
 
 test("the refusal for a Model reason glued to a sentence names the own-line rule", async () => {
@@ -184,6 +209,27 @@ test("a single problem is refused with its exact text, not the several-problems 
   assert.equal(r.reason, "[claude-hook-bridge] Task call: item 1 for agent `executor` needs a `Model reason:` line explaining why a small agent is insufficient. Add it on its own line, not at the end of another sentence, in that item's `task` or the shared `context`: `Model reason: <why a small agent cannot do this>` (replace the placeholder with a real reason of at least four words; no placeholders or fenced examples).")
 })
 
+test("lookup lists exclude the analyzer and claim no free route; check is verification only; the hint agrees", () => {
+  const orch = readFileSync(join(root, "agents", "orchestrator.md"), "utf8")
+  const adapter = readFileSync(join(root, "AGENTS.md"), "utf8")
+  const readme = readFileSync(join(root, "README.md"), "utf8")
+  const lookupLines = (text) => text.split("\n").filter((l) => /lookup agent/i.test(l))
+  for (const [name, text] of [["APPEND_SYSTEM", append], ["orchestrator", orch], ["AGENTS", adapter], ["README", readme]]) {
+    assert.ok(lookupLines(text).length > 0, name)
+    for (const l of lookupLines(text)) assert.doesNotMatch(l, /codebase-analyzer\W*(for|:)\s*how code works/, name)
+  }
+  assert.doesNotMatch(append, /codebase-analyzer`: how code works/)
+  for (const text of [orch, adapter, append, SEARCH_HELP]) assert.doesNotMatch(text, /free-first|paid fallback/i)
+  assert.doesNotMatch(readme, /free-first small/)
+  assert.match(orch, /\| How code works[^|]*Model reason[^|]*\| `codebase-analyzer` \|/)
+  assert.match(append, /`check`: verification only/)
+  assert.match(adapter, /`check` only for project verification checks/)
+  assert.match(SEARCH_HELP, /even a single named path/)
+  assert.match(SEARCH_HELP, /`scout` or `sonic`/)
+  assert.doesNotMatch(SEARCH_HELP, /codebase-analyzer/)
+  assert.doesNotMatch(SEARCH_HELP, /read a file only to check/)
+})
+
 test("ordinary replies are answered directly; reply-drafter and /expand are opt-in", () => {
   const rule = append.split("\n").find((l) => l.startsWith("**Ordinary replies:**"))
   assert.match(rule, /answer directly/)
@@ -196,4 +242,26 @@ test("ordinary replies are answered directly; reply-drafter and /expand are opt-
 
 test("general-purpose loads no MCP servers", () => {
   assert.match(readFileSync(join(root, "agents/general-purpose.md"), "utf8").split("\n---\n")[0], /^mcp: none$/m)
+})
+
+test("the refusals and the rules agree: delegate the lookup, never reread source", () => {
+  const gate = (tool, input) => decideGate({ tool, input, agentKind: "main", offFile: { exists: false }, env: {}, now: Date.now() })
+  for (const path of ["cfg://modelRoles", "https://example.com/x"]) {
+    const r = gate("read", { path })
+    assert.equal(r.block, true, path)
+    assert.match(r.reason, /`scout` or `sonic`/, path)
+    assert.match(r.reason, /Do not retry this read in the main session/, path)
+    assert.match(r.reason, /delegating it is the next step/, path)
+    assert.doesNotMatch(r.reason, /executor|reads plain file paths/, path)
+  }
+  assert.match(gate("edit", { path: "a" }).reason, /usually the executor agent/)
+  assert.match(SEARCH_HELP, /Do not retry this search in the main session/)
+  assert.match(SEARCH_HELP, /delegating it is the next step/)
+  for (const text of [SEARCH_HELP, append]) {
+    assert.match(text, /worker-named skill text\/result evidence files and hand-backs/)
+    assert.match(text, /never reread source/)
+    assert.doesNotMatch(text, /a path a worker named/)
+  }
+  for (const file of ["AGENTS.md", join("agents", "orchestrator.md")]) assert.match(readFileSync(join(root, file), "utf8"), /delegated LOOKUP is denied by a gate/, file)
+  assert.match(append, /delegated LOOKUP is denied by a gate/)
 })

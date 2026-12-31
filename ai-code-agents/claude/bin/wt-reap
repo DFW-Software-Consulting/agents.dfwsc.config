@@ -47,6 +47,9 @@
 # a file in the primary is not unique), linked to or named by live settings, open in a process or container, or
 # modified in the last 10 minutes. The tip is saved as refs/landed/<branch> and the ref is deleted with
 # compare-and-delete. --include-ignored is refused with --pr. See the functions below for the primary update rules.
+# "Live settings": links and config text in the agent, editor and service folders under HOME (~/.codex, ~/.hermes and
+# OpenCode included), shell startup files, core.hooksPath and the crontab; transcripts, logs and caches are skipped and
+# an unreadable config file keeps the worktree. See probe().
 # Env:    WT_REAP_GH_PATH  a PATH used to resolve gh; honoured ONLY when WT_REAP_TEST=1 (otherwise ignored).
 # gh runs under `env -i` with a fixed PATH and a short pass-list of variables, under a timeout.
 # exit:   0 report produced / apply finished without a failed removal, 1 a removal failed in --apply,
@@ -510,6 +513,10 @@ for p in list(spellings):
 needle = re.compile(b"(?:" + b"|".join(re.escape(os.fsencode(s)) for s in spellings) + rb")(?![A-Za-z0-9._-])")
 
 
+def unreadable(path):
+    keep("unknown: cannot read " + path)
+
+
 def names_it(path):
     try:
         st = os.stat(path)
@@ -517,8 +524,10 @@ def names_it(path):
             return False
         with open(path, "rb") as f:
             data = f.read()
-    except OSError:
+    except FileNotFoundError:
         return False
+    except OSError:
+        unreadable(path)
     if os.path.basename(path) == ".claude.json":
         # The per-project history in this file names every directory ever opened; only server settings count.
         try:
@@ -560,16 +569,24 @@ deadline = time.monotonic() + 120
 queue, seen = [], set()
 
 
-def add(path, in_bin, state, linked=False):
+# In the agents' own folders these are never entered: transcripts, logs, caches and installed packages.
+SKIP_AGENT = {"sessions", "logs", "log", "cache", "caches", "Cache", ".cache", "node_modules", "__pycache__", "venv", ".venv",
+              ".git", "tmp", ".tmp", "checkpoints"}
+opencode = os.path.realpath(os.path.join(home, ".config", "opencode")) if home else ""
+
+
+def add(path, in_bin, state, linked=False, kind=""):
     real = os.path.realpath(path)
     # Never walk the worktree itself. A link to a folder that holds it, or the whole home directory, is not followed.
     if inside(real) or (linked and (inside(wt, real) or (real_home and inside(real_home, real)))):
         return
-    queue.append((real, in_bin, state))
+    queue.append((real, in_bin, state, "opencode" if real == opencode else kind))
 
 
-def check_file(path, name, in_bin):
-    if (name.endswith(SETTINGS) or in_bin) and names_it(path):
+def check_file(path, name, in_bin, kind=""):
+    # OpenCode loads plugin code from its config folder.
+    suffixes = SETTINGS + ((".ts", ".js", ".mjs") if kind == "opencode" else ())
+    if (name.endswith(suffixes) or in_bin) and names_it(path):
         keep("named in " + path)
 
 
@@ -577,18 +594,26 @@ if home:
     roots = [os.path.join(home, r) for r in (".omp", ".agents", ".config", ".local/bin", ".local/share/dfwsc-stack")]
     roots += sorted(glob.glob(os.path.join(glob.escape(home), ".claude*")))
     check_file(os.path.join(home, ".gitconfig"), ".gitconfig.conf", False)
+    for name in (".zshrc", ".zprofile", ".zshenv", ".bashrc", ".bash_profile", ".profile"):
+        rc = os.path.join(home, name)
+        if os.path.islink(rc) and link_into(rc):
+            keep("live link: " + rc + " points into it")
+        if names_it(rc):
+            keep("named in " + rc)
+    agents = [os.path.join(home, r) for r in (".codex", ".hermes")]
+    roots += agents
     for root in roots:
         in_bin = root.endswith(".local/bin")
         if os.path.islink(root) and link_into(root):
             keep("live link: " + root + " points into it")
         if os.path.isdir(root):
-            add(root, in_bin, False)
+            add(root, in_bin, False, False, "agent" if root in agents else "")
         elif os.path.isfile(root):
             check_file(root, os.path.basename(root), in_bin)
 while queue:
     if time.monotonic() > deadline:
         keep("the link scan did not finish in 120s")
-    top, in_bin, state = queue.pop()
+    top, in_bin, state, kind = queue.pop()
     try:
         ident = os.stat(top)
         if (ident.st_dev, ident.st_ino) in seen:
@@ -596,6 +621,8 @@ while queue:
         seen.add((ident.st_dev, ident.st_ino))
         entries = list(os.scandir(top))
     except PermissionError:
+        if kind:
+            unreadable(top)
         note("not scanned for links (unreadable): " + top)
         continue
     except OSError:
@@ -606,13 +633,15 @@ while queue:
                 if link_into(e.path):
                     keep("live link: " + e.path + " points into it")
                 if e.is_dir():
-                    add(e.path, in_bin, state or e.name in STATE, True)
+                    if not (kind and e.name in SKIP_AGENT):
+                        add(e.path, in_bin, state or e.name in STATE, True, kind)
                 elif not state:
-                    check_file(e.path, e.name, in_bin)
+                    check_file(e.path, e.name, in_bin, kind)
             elif e.is_dir(follow_symlinks=False):
-                add(e.path, in_bin, state or e.name in STATE)
+                if not (kind and e.name in SKIP_AGENT):
+                    add(e.path, in_bin, state or e.name in STATE, False, kind)
             elif not state and e.is_file(follow_symlinks=False):
-                check_file(e.path, e.name, in_bin)
+                check_file(e.path, e.name, in_bin, kind)
         except OSError:
             continue
 

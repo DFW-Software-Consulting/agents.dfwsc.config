@@ -722,7 +722,8 @@ srv="$fx/srv"
 # prfx [BASE]: fresh fixture plus a "server" clone that merges pull requests on the remote
 prfx() {
   local base="${1:-main}"
-  newfx; rm -rf "$HOME/.agents" "$HOME/.config/x" "$HOME/.config/systemd" "$HOME/.local" "$HOME/.omp" "$HOME/.claude-personal"
+  newfx; rm -rf "$HOME/.agents" "$HOME/.config/x" "$HOME/.config/systemd" "$HOME/.local" "$HOME/.omp" "$HOME/.claude-personal" "$HOME/.codex" "$HOME/.hermes" "$HOME/.config/opencode" "$HOME/wt"
+  rm -f "$HOME/.zshrc" "$HOME/.zprofile" "$HOME/.zshenv" "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.profile"
   if [ "$base" != main ]; then
     G switch -q -c "$base"; G push -q -u origin "$base"
     git -C "$REMOTE" symbolic-ref HEAD "refs/heads/$base"; G remote set-head origin "$base"
@@ -972,6 +973,52 @@ git -C "$srv" submodule --quiet add "$fx/sub" sm 2>/dev/null; git -C "$srv" comm
 one 1; git -C "$fx/sub" commit -q --allow-empty -m s2; git -C "$srv" pull -q; git -C "$srv/sm" pull -q 2>/dev/null; git -C "$srv" commit -q -am bump; git -C "$srv" push -q
 land 1
 t "pr primary: an incoming submodule bump is not a local-file overlap" hasre '^primary: would update '
+
+# agent config folders and shell startup files
+# named LABEL FILE TEXT: FILE under HOME holding TEXT keeps the worktree and is named
+named() {
+  prfx; one 1; mkdir -p "$(dirname "$HOME/$2")"; printf '%s\n' "${3//@W@/$W}" >"$HOME/$2"
+  keeps "$1" "named in $HOME/$2\$"
+}
+named "codex config" .codex/config.toml '[projects."@W@"]'
+named "hermes profile config" .hermes/profiles/coder/config.yaml 'external_dirs: [@W@/skills]'
+named "opencode plugin code" .config/opencode/plugins/p.ts 'const dir = "@W@"'
+for rc_file in .zshrc .zprofile .zshenv .bashrc .bash_profile .profile; do
+  named "$rc_file" "$rc_file" 'export PATH=@W@/bin:$PATH'
+done
+for where in .codex .hermes/profiles/coder; do
+  prfx; one 1; mkdir -p "$HOME/$where"; ln -s "$W/w1.txt" "$HOME/$where/linked"; keeps "link in ~/$where" "live link: .*$where/linked"
+done
+prfx; one 1; ln -s "$W/w1.txt" "$HOME/.zshrc"; keeps "shell startup file linked into it" "live link: .*\.zshrc"
+
+# the ~ and $HOME forms, for a worktree under HOME, stopping at a path boundary
+hw() { prfx; mkdir -p "$HOME/wt"; G worktree add -q -b feat-1 "$HOME/wt/w1" main; W="$HOME/wt/w1"; B=feat-1
+       echo a >"$W/a"; git -C "$W" add a; git -C "$W" commit -q -m a; G push -q origin feat-1; mergepr 1 feat-1; }
+for form in '~' '$HOME' '${HOME}'; do
+  hw; printf 'cd %s/wt/w1\n' "$form" >"$HOME/.zshrc"; keeps "$form form in a startup file" "named in .*\.zshrc"
+done
+hw; mkdir -p "$HOME/.codex"; printf 'cd ~/wt/w1-2 $HOME/wt/w1.old %s-2\n' "$W" >"$HOME/.zshrc"; cp "$HOME/.zshrc" "$HOME/.codex/config.toml"; land 1
+t "pr sibling paths in startup and codex text are not hits" hasre "^REMOVABLE $W "
+
+# unreadable config: unknown, and the worktree is kept
+if ! isroot; then
+  for f in .codex/config.toml .hermes/config.yaml .config/opencode/opencode.json .zshrc; do
+    prfx; one 1; mkdir -p "$(dirname "$HOME/$f")"; echo x >"$HOME/$f"; chmod 000 "$HOME/$f"
+    keeps "unreadable ~/$f" "unknown: cannot read $HOME/$f\$"; chmod 600 "$HOME/$f"
+  done
+  prfx; one 1; mkdir -p "$HOME/.hermes/profiles/x"; chmod 000 "$HOME/.hermes/profiles/x"
+  keeps "unreadable hermes profile folder" "unknown: cannot read $HOME/.hermes/profiles/x\$"; chmod 700 "$HOME/.hermes/profiles/x"
+fi
+
+# sessions, logs, caches, databases and node_modules are skipped by name
+prfx; one 1
+for d in .codex/sessions .codex/log .hermes/logs .hermes/cache .hermes/hermes-agent/node_modules; do mkdir -p "$HOME/$d"; printf '{"p":"%s"}\n' "$W" >"$HOME/$d/s.json"; done
+printf '%s\n' "$W" >"$HOME/.hermes/state.db"; land 1
+t "pr transcripts, logs, caches and databases naming the path are not hits" hasre "^REMOVABLE $W "
+mkdir -p "$HOME/.codex"; printf '%s\n' "$W" >"$HOME/.codex/config.toml"; land 1
+t "pr only the file's path is printed, never its text" bash -c 'grep -q "named in" <<<"$1" && ! grep -q SECRETVALUE <<<"$1"' _ "$out"
+printf 'token=SECRETVALUE %s\n' "$W" >"$HOME/.codex/config.toml"; land 1
+t "pr file contents stay out of the report" bash -c 'grep -q "named in" <<<"$1" && ! grep -q SECRETVALUE <<<"$1"' _ "$out"
 
 unset WT_REAP_RECENT_SECONDS
 

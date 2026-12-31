@@ -82,6 +82,12 @@ run through the `dfwsc-hooks` link.
 - The primary checkout is left alone when it is not on the base branch, has diverged, or an incoming
   file would touch a modified, untracked or ignored file there (a fast-forward overwrites ignored
   files without saying so). The command to run yourself is printed.
+- Live settings means links and config text under `~/.omp`, `~/.claude*`, `~/.agents`, `~/.config`
+  (systemd user units and OpenCode, its plugin code included), `~/.codex`, `~/.hermes` (profiles
+  included), `~/.local/bin` and `~/.local/share/dfwsc-stack`, the shell startup files, `~/.gitconfig`,
+  `core.hooksPath` and your crontab. Only the file's path is reported, never its text. A config file
+  that cannot be read counts as a hit. Codex lists trusted project folders in its config, so a
+  worktree you trusted there stays until you remove that entry.
 - Processes of other users cannot be inspected; the report says how many.
 
 ## config.yml and mcp.json are copies

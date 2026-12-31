@@ -363,3 +363,11 @@ Newest first. Before proposing a fix, search here for the failure's signature; a
 - Fix: two plugin rules after the existing one (the existing rule is unchanged). `-[a-zA-Z]*D` catches a `D` in any cluster; a delete token (`-d` cluster or `--delete`) and a force token (`-f` cluster or `--force`) in the same command, in any order, catch the rest. The `[^;&|\n]*` spans keep flags within one command, so `git branch -d x && rm -f /tmp/y` and `git branch -d x; git fetch --force` stay allowed.
 - Guard: `node --test ai-code-agents/opencode/test/safety-guard.test.mjs ai-code-agents/opencode/test/safety-guard-cleanup.test.mjs`.
 - Date: 2026-12-13
+
+## `merge-gate (merge-api)` denied a `gh api` write that could not merge (variable in the endpoint)
+- Signature: `the endpoint of this gh api write is a variable or substitution`, on calls such as `R=o/r; gh api --method PATCH repos/$R/issues/comments/1 -F body=@f`.
+- Cause: any `$` in the endpoint of a write was denied, even when the value was assigned on the same line.
+- Fix: assign the variable once on the same line (`R=OWNER/REPO; ...`) and keep it out of loops and `if` blocks; the gate then judges the real path (see the merge-gate row in hooks-overview.md). A value from an earlier call, a substitution or a loop stays denied, as do GraphQL queries holding `$`.
+- Tried and failed: allowing any variable inside a path such as `pulls/$x/update-branch`; `x` set to `1/merge?` earlier turns it into a merge. Allowing PATCH with an unknown value fails the same way through `git/refs`.
+- Guard: `tests/run-merge-gate-tests.sh` ("endpoints built from a variable").
+- Date: 2026-12-31

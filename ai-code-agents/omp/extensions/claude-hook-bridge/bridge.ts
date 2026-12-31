@@ -12,6 +12,7 @@
 // Code does. A failure in the bridge's own code blocks the call: shell work happens in subagents, so
 // failing open would silently switch every git gate off. Recovery switch the agent cannot reach:
 // start omp with OMP_HOOK_BRIDGE=off in its environment (read once, at load).
+import { isMainThread } from "node:worker_threads"
 import type { SessionEntry } from "@oh-my-pi/pi-coding-agent/session/session-entries"
 import { gateState } from "../delegate-gate/decide.ts"
 import { OFF_FILE, offFilePath, readOffFile } from "../delegate-gate/off-switch.ts"
@@ -43,6 +44,8 @@ export type BridgeDeps = {
   taskRouting?: (cwd: string, modelMentionEntries?: () => readonly SessionEntry[]) => TaskRouting | Promise<TaskRouting>
   // Is omp's composer.predictions setting on? Injected like taskRouting; unknown means on.
   predictions?: (cwd: string) => boolean | Promise<boolean>
+  // Is this copy of the extension on omp's main thread? (default: node:worker_threads; tests set it)
+  mainThread?: boolean
 }
 
 export function makeExtension(deps: BridgeDeps = {}) {
@@ -58,11 +61,12 @@ export function makeExtension(deps: BridgeDeps = {}) {
     return scriptsFor("bash").filter((s) => s.file !== "delegate-gate.sh" || (kind !== "sub" && restricted))
   }
   // Outside the factory on purpose: omp calls it again for every subagent, and they must see the main session's approvals.
+  // Only on the same thread: from 9 subagents at once omp starts more on worker threads, which load their own copy.
   const approvals = makeApprovalStore()
   // Why a typed approval cannot be recorded here, or undefined.
   const approvalRefusal = async (cwd: string): Promise<string | undefined> => {
     const marker = agentShellMarker(deps.env ?? process.env)
-    if (marker) return `merge approvals are not recorded: this omp was started with ${marker} set, as from an agent's shell. Start omp from your own terminal.`
+    if (marker) return `merge approvals are not recorded: this omp was started with ${marker} set, as from an agent's shell; it may be inherited from the terminal or a tmux or herdr server. Start omp from a fresh terminal, or run \`env -u CLAUDECODE -u OMPCODE omp\`.`
     let on = true
     try {
       on = (await deps.predictions?.(cwd)) !== false
@@ -167,7 +171,10 @@ export function makeExtension(deps: BridgeDeps = {}) {
         for (const n of result.notices) tell(ctx, n, "info")
         if (result.block) {
           // Say why typing the phrase would not help here.
-          const why = isBash && result.reason?.includes("merge-gate (no-approval)") ? await approvalRefusal(ctx.cwd) : undefined
+          if (!isBash || !result.reason?.includes("merge-gate (no-approval)")) return { block: true, reason: result.reason }
+          // A worker's store is always empty, so "type the phrase" would be the wrong advice: say that first.
+          if (ctx?.agent?.kind === "sub" && !(deps.mainThread ?? isMainThread)) return { block: true, reason: `[claude-hook-bridge] This subagent runs on a worker thread, which cannot see approvals typed in the main session. An approval already typed is still valid and typing it again will not help: run the merge from a subagent while fewer than 9 subagents are running. If none was typed yet, the person types it in the main session.\n${result.reason}` }
+          const why = await approvalRefusal(ctx.cwd)
           return { block: true, reason: why ? `${result.reason} In omp ${why}` : result.reason }
         }
         const lines = [...(result.additionalContext ? [result.additionalContext] : []), ...result.warnings.map((w) => `[claude-hook-bridge] warning: ${w}`)]

@@ -20,7 +20,7 @@ const WORD = "merge"
 const PHRASE = `${WORD} o/r#5 ${HEAD.slice(0, 7)}`
 const freePort = () => new Promise((resolve, reject) => { const s = createServer(); s.once("error", reject); s.listen(0, "127.0.0.1", () => { const { port } = s.address(); s.close(() => resolve(port)) }) })
 
-async function host(t, { predictions, marker }) {
+async function host(t, { predictions, marker, tasks = 1 }) {
   const dir = mkdtempSync(join(tmpdir(), "ma-host-"))
   const agentDir = join(dir, ".omp", "agent"); mkdirSync(join(agentDir, "agents"), { recursive: true })
   const work = join(dir, "work"); mkdirSync(work)
@@ -32,7 +32,7 @@ async function host(t, { predictions, marker }) {
   writeFileSync(join(agentDir, "models.yml"), `providers:\n  mock:\n    baseUrl: http://127.0.0.1:${port}/v1\n    apiKey: dummy\n    api: openai-completions\n    models:\n      - id: mock\n        name: Mock\n        input: [text]\n        contextWindow: 128000\n        maxTokens: 8000\n`)
   writeFileSync(join(agentDir, "config.yml"), `modelRoles:\n  default: mock/mock\n  task: mock/mock\n  smol: mock/mock\n  slow: mock/mock\nmodels:\n  noJudge: true\ncomposer:\n  predictions: ${predictions}\nstartup:\n  setupWizard: false\n  checkUpdate: false\n`)
   const logFile = join(dir, "mock.log")
-  const env = { PATH: `${bin}:${process.env.PATH}`, HOME: dir, TERM: "xterm-256color", PI_NO_TITLE: "1", PI_BASH_NO_LOGIN: "1", MOCK_LOG: logFile, MOCK_PORT: String(port), MERGE_COMMAND: `gh pr ${WORD} 5 --repo o/r --squash --match-head-commit ${HEAD}`, ...marker }
+  const env = { PATH: `${bin}:${process.env.PATH}`, HOME: dir, TERM: "xterm-256color", PI_NO_TITLE: "1", PI_BASH_NO_LOGIN: "1", MOCK_LOG: logFile, MOCK_PORT: String(port), MERGE_TASKS: String(tasks), MERGE_COMMAND: `gh pr ${WORD} 5 --repo o/r --squash --match-head-commit ${HEAD}`, ...marker }
   const mock = spawn("node", [join(here, "fixtures/merge-approval-mock-model.mjs")], { env, stdio: ["ignore", "pipe", "inherit"] })
   await new Promise((r) => mock.stdout.once("data", r))
   const cmd = `stty rows 50 cols 160; exec omp --offline --no-skills --no-context-files --no-lsp --approval-mode yolo --model mock/mock -e '${join(root, "extensions/claude-hook-bridge/index.ts")}'`
@@ -58,8 +58,21 @@ async function host(t, { predictions, marker }) {
     return requests().filter((r) => !r.main && r.role === "tool").at(-1)?.text ?? ""
   }
   const gh = () => (existsSync(ghLog) ? readFileSync(ghLog, "utf8") : "")
-  return { say, gh }
+  const results = () => requests().filter((r) => !r.main && r.role === "tool").map((r) => r.text)
+  return { say, gh, results }
 }
+
+// From 9 subagents at once omp moves the rest to worker threads, which load their own copy of the extension.
+test("subagents on worker threads are denied with the reason; the others merge", { skip, timeout: 180000 }, async (t) => {
+  const h = await host(t, { predictions: false, tasks: 14 })
+  await h.say(PHRASE)
+  const results = h.results()
+  const refused = results.filter((r) => /merge-gate/.test(r))
+  assert.equal(results.length, 14)
+  assert.ok(refused.length > 0 && refused.length < 14, `${refused.length} of 14 denied`)
+  for (const r of refused) assert.match(r, /runs on a worker thread[^]*typing it again will not help/)
+  assert.equal(h.gh().trim().split("\n").length, 14 - refused.length)
+})
 
 test("a phrase typed in the real TUI lets a subagent merge; before it the merge is denied", { skip, timeout: 180000 }, async (t) => {
   const h = await host(t, { predictions: false })

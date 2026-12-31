@@ -162,7 +162,7 @@ Newest first. Before proposing a fix, search here for the failure's signature; a
 ## Typed merge approval never counted in omp (merge-gate.sh, claude-hook-bridge)
 - Signature: `merge-gate (no-approval): the hook input has no session id or transcript path` on an omp merge, although the phrase was typed.
 - Cause: the bridge sends no `transcript_path`, and an omp session file records nothing that proves a person typed a message.
-- Fix: the bridge keeps the phrase in memory from omp's `input` event and sends it as `host_approvals`; see "Approving a merge" in `ai-code-agents/omp/README.md`. Still denied? Check `composer.predictions` is false, omp was not started from an agent's shell, and the phrase was typed in the main session since the last restart.
+- Fix: the bridge keeps the phrase in memory from omp's `input` event and sends it as `host_approvals`; see "Approving a merge" in `ai-code-agents/omp/README.md`. Still denied? Check `composer.predictions` is false, omp was not started from an agent's shell, and the phrase was typed in the main session since the last restart. "This subagent runs on a worker thread": from 9 subagents at once omp uses worker threads with their own copy of the bridge; the approval is still valid, run the merge from a subagent while fewer are running.
 - Guard: `ai-code-agents/omp/test/claude-hook-bridge-merge-approval.test.mjs`, `claude-hook-bridge-merge-approval-host.test.mjs` (needs `omp` and `script`), the `host:` cases in `run-merge-gate-tests.sh`.
 - Date: 2026-12-31
 

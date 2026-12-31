@@ -29,11 +29,11 @@ const ctxFor = (s, over = {}) => ({ cwd: tmp, agent: { kind: "main" }, mode: "tu
 const subOf = (main, name = "executor") => session(`${main.file.slice(0, -6)}/${name}.jsonl`)
 
 // One omp process: the factory runs once per session (main and every subagent), the handlers are kept per run.
-function host({ env = {}, predictions = () => false, factory } = {}) {
+function host({ env = {}, predictions = () => false, factory, mainThread } = {}) {
   const home = mkdtempSync(join(tmpdir(), "bridge-ma-home-"))
   const scriptEnv = { PATH: process.env.PATH, HOME: home }
   const extension = factory ?? makeExtension({
-    env, scriptEnv, predictions,
+    env, scriptEnv, predictions, mainThread,
     run: (o) => runBridge({ ...o, scripts: scriptsFor("bash").filter((s) => s.file === "merge-gate.sh") }),
   })
   const load = () => {
@@ -204,8 +204,28 @@ test("an omp started from an agent's shell records nothing and says why", async 
     s.notices = []
     await h.type(s, PHRASE)
     assert.match(s.notices.join("\n"), new RegExp(marker))
-    denied(await h.merge(s), new RegExp(`started with ${marker} set`))
+    const r = await h.merge(s)
+    denied(r, new RegExp(`started with ${marker} set`))
+    for (const text of [r.reason, s.notices.join("\n")]) {
+      assert.match(text, /inherited from the terminal or a tmux or herdr server/)
+      assert.match(text, /env -u CLAUDECODE -u OMPCODE omp/)
+    }
   }
+})
+
+test("a subagent on a worker thread is told why, and that typing again will not help", async () => {
+  const h = host({ mainThread: false })
+  const s = session() // a worker loads its own copy of the extension: nothing was typed into it
+  const r = await h.subMerge(subOf(s))
+  denied(r, /runs on a worker thread/)
+  assert.match(r.reason, /already typed is still valid and typing it again will not help/)
+  assert.match(r.reason, /fewer than 9/)
+})
+
+test("on the main thread the denial says nothing about worker threads", async () => {
+  const r = await host().subMerge(subOf(session()))
+  denied(r)
+  assert.doesNotMatch(r.reason, /worker thread/)
 })
 
 test("nothing is recorded while composer predictions are on, or when the setting cannot be read", async () => {

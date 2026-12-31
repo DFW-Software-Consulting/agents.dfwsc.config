@@ -849,8 +849,15 @@ for that repository, pull request and head, and only in the omp process and sess
 `/new` or a fork, or when the head moves, type it again.
 
 Not recorded: a phrase inside a longer message, with an image, from RPC, ACP, print mode, an extension or a subagent, or
-in an omp started with `OMPCODE` or `CLAUDECODE` set (from an agent's shell). A message pulled back from the queue, never
+in an omp started with `OMPCODE` or `CLAUDECODE` set (as in an agent's shell). A message pulled back from the queue, never
 sent or rewound out with `/tree` does not count.
+
+If omp says one of those variables is set and you started it yourself, your terminal or its tmux or herdr server
+inherited it: start omp from a fresh terminal, or run `env -u CLAUDECODE -u OMPCODE omp`.
+
+**Worker threads.** From 9 subagents running at once, omp starts further ones on worker threads, which load their own
+copy of the bridge and see no approval. Their merge is denied with that reason. The approval stays valid and typing it
+again does not help: run the merge from a subagent while fewer than 9 are running.
 
 How it works: a Claude session transcript proves who typed a turn, an omp session file does not. So `approvals.ts` keeps
 the phrase in memory from omp's `input` event and, on a bash call, sends it to `merge-gate.sh` alone as `host_approvals`,
@@ -859,8 +866,8 @@ only while that message is on the main session's current branch. The gate reads 
 
 What this cannot see, so it remains a guard against mistakes and casual self-approval, not a barrier:
 
-- keystrokes injected into the terminal (`tmux send-keys`, `herdr pane send-text`, `xdotool`);
-- an omp started by an agent without the two variables (`env -u`, or a pane opened in an already running tmux or herdr server);
+- keystrokes that another program types into the terminal;
+- an omp that an agent starts in a way that does not carry the two variables;
 - code loaded into omp: another extension can rewrite a typed message or reach the gate's input;
 - a ghost-text prediction already on screen when predictions are switched off.
 

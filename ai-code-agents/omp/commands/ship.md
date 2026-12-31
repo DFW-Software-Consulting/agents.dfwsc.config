@@ -7,6 +7,8 @@ argument-hint: "[--base <branch>] [scope note]"
 
 The user typed `/ship`. That is one authorization for this run. You coordinate; subagents do the git, review and fix work. `$ARGUMENTS` may name a base branch (`--base <branch>`) and a scope note.
 
+Every task brief in this run carries a `Done when:` section and, on its own line, `Model reason:` with why a small agent is not enough; without them the bridge refuses the call.
+
 ## What this authorizes, until your final message
 
 - Commits of this task's changes in this worktree, including follow-up commits that fix review findings or failing checks. You approve each commit proposal yourself; do not ask the user about messages or grouping.
@@ -32,7 +34,7 @@ Have one worker report: whether `~/.omp/agent/dfwsc-hooks` exists (without it th
 - If the repository has its own publication workflow (a `dfwsc-ship` skill with `.dfwsc/config.json`), also run its `dfwsc-stack verify` and publication review-record steps after step 3 and before every push. This command still does the commits.
 - Resume: from that report, continue at the first step that is not done. Never redo a review whose marker equals the current head, open a second PR, or post a second review comment.
 
-State the files you consider part of this task. A changed file you cannot tie to the task or the scope note stays uncommitted and is listed at the end.
+State the files you consider part of this task. If the worktree holds any file that is not tied to this task or the scope note, stop before any commit with a `DECISION` line that names each file and offers the user's choices: include it in this PR, or move it out themselves, then `/ship` again. Never stash, move, delete or commit such a file without that answer. If one appears later in the run, stop the same way. Checks and the review record refuse a dirty tree, so the run cannot go on around it.
 
 ## 1. Commit
 
@@ -44,7 +46,7 @@ Use `git-workflow` with the `git-commit` proposal and parent-approval protocol, 
 
 ## 3. Independent review
 
-Start a `general-purpose` agent that did not write or fix any of this code (name it `ShipReview`). Never give this job to an implementing or git agent, and never review in this session. Its brief holds only the worktree, the base, the acceptance criteria and a report path outside the repository, not your reasoning. It runs `pr-review` in local mode, saves the report to that path, and changes nothing else.
+Start a `general-purpose` agent that did not write or fix any of this code (name it `ShipReview`). Never give this job to an implementing or git agent, and never review in this session. Besides the `Model reason:` line and the `Done when:` section, its brief holds only the worktree, the base, the acceptance criteria and a report path outside the repository, never your reasoning or the author's. It runs `pr-review` in local mode, saves the report to that path, and changes nothing else.
 
 An `executor` then records it with `~/.omp/agent/dfwsc-hooks/local-hooks/record-review.sh --dir <worktree> --report <file> --reviewer ShipReview`. Nobody edits the report. A report with any finding, CONSIDER included, goes to step 5 before the first push.
 
@@ -76,7 +78,7 @@ Verdict: <Verdict line, quoted>  (head <sha7>, marker matches: yes|no)
 CI: green | none | failed: <check> | not awaited: <why>
 Local checks: passed | none in this repository
 Declined or open: <items with reasons, or none>
-Left uncommitted: <files, or none>
+Left uncommitted: <files that stopped the run, or none>
 ```
 
 If stopped, add `DECISION: <exact command or choice> | <why>`. Omit a line only when it cannot exist (no PR yet). Never merge.

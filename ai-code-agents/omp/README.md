@@ -62,7 +62,7 @@ directory selected with `PI_CODING_AGENT_DIR`.
 request: commit, checks, an independent review, push, one PR with one review comment, fixes and the
 check wait. Typing it authorizes those steps for that run only; merging stays with you. The text is
 `omp/commands/ship.md`. It lives in `~/.agents/commands` so Claude Code's own `/ship` is not affected.
-A project's `.omp/commands/ship.md` or `.claude/commands/ship.md` takes precedence over it. Setup
+A project's `.omp/commands/ship.md` or `.claude/commands/ship.md` takes precedence over it (omp's `omp://slash-command-internals.md`, "Provider precedence"). Setup
 replaces only its own link there; your own folder or link is refused and left as it is.
 
 ## config.yml and mcp.json are copies

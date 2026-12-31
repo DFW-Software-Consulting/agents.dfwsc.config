@@ -51,6 +51,25 @@ test("the review comes from an agent that wrote none of the code, and the loop i
   assert.match(text, /`pr-converge`.*with one change: fix MUST-FIX, SHOULD-FIX \*\*and CONSIDER\*\* findings\./)
 })
 
+test("files outside the task stop the run before any commit, and only the user decides about them", () => {
+  const text = read()
+  const before = between(text, "## 0. Preconditions", "## 1. Commit")
+  assert.match(before, /If the worktree holds any file that is not tied to this task or the scope note, stop before any commit with a `DECISION` line that names each file/)
+  assert.match(before, /include it in this PR, or move it out themselves, then `\/ship` again/)
+  assert.match(before, /Never stash, move, delete or commit such a file without that answer\./)
+  assert.match(before, /If one appears later in the run, stop the same way\./)
+  assert.doesNotMatch(text, /stays uncommitted/)
+  assert.match(text, /^Left uncommitted: <files that stopped the run, or none>$/m)
+})
+
+test("every task brief may carry the lines the bridge requires, and the reviewer gets none of the author's reasoning", () => {
+  const text = read()
+  const before = between(text, "# Ship:", "## 0. Preconditions")
+  assert.match(before, /Every task brief in this run carries a `Done when:` section and, on its own line, `Model reason:`/)
+  const review = between(text, "## 3. Independent review", "## 4. Publish")
+  assert.match(review, /Besides the `Model reason:` line and the `Done when:` section, its brief holds only the worktree, the base, the acceptance criteria and a report path outside the repository, never your reasoning or the author's\./)
+})
+
 test("every agent and managed script the command names exists in the repo", () => {
   const text = read()
   for (const agent of ["git-workflow", "general-purpose", "executor"]) {

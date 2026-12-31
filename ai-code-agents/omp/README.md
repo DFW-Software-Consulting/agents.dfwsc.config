@@ -45,7 +45,7 @@ directory selected with `PI_CODING_AGENT_DIR`.
 
 | Target | Source | Notes |
 |--------|--------|-------|
-| `AGENTS.md` | `omp/AGENTS.md` | Imports `~/.claude/CLAUDE.md` with an `@` import, plus a short Claude-to-omp adapter. |
+| `AGENTS.md` | `omp/AGENTS.md` | omp's own rules for the main session. Its only `@` import is `~/.claude/omp/private-main.md` (see Private rules). |
 | `RULES.md` | `omp/RULES.md` | Hard rules. omp drops every `AGENTS.md` for subagents but keeps `RULES.md`, so shared rules live here. |
 | `APPEND_SYSTEM.md` | `omp/APPEND_SYSTEM.md` | Makes the main session the orchestrator (see Orchestrator mode); omp loads it for the main session only. |
 | `mcp.json` | `omp/mcp.json` | Copied once (below). Maintained separately from OpenCode. Private URLs and credentials are not stored in the seed. |
@@ -55,6 +55,27 @@ directory selected with `PI_CODING_AGENT_DIR`.
 | `~/.agents/commands` (not under `agent/`) | `omp/commands` | Commands for omp only, such as `/ship` (below). |
 | `agents`, `extensions` | `omp/agents`, `omp/extensions` | Linked only when the source folder exists. `extensions` (the delegate gate and hook bridge) is linked first, so a refused `skills`, `commands` or `agents` folder of your own still leaves the gates installed; the refusal still fails the run. |
 | `config.yml` | `omp/config.yml` | Copied once, never replaced (below). |
+| `rules/jc-private.md` | `~/.claude/omp/private-all.md` | Linked only when that file exists; anything else already there is kept (below). |
+
+## Private rules
+
+omp does not read `~/.claude/CLAUDE.md`. `AGENTS.md` (main session) and `RULES.md` (every
+session) are omp's own text, written from it. What must not be in this repo lives in two
+files of yours, outside any repo:
+
+| File | Reaches | How |
+|------|---------|-----|
+| `~/.claude/omp/private-main.md` | main session | `@` import in `AGENTS.md`. Without the file omp leaves the path as text. |
+| `~/.claude/omp/private-all.md` | main session and subagents | Setup links it to `~/.omp/agent/rules/jc-private.md`; it needs `alwaysApply: true` frontmatter. Rerun setup after creating it. |
+
+`~/.claude/omp/source.sha256` holds the sha256 of the `CLAUDE.md` those rules were written
+from. The `rules-drift` extension shows one line at the start of an interactive main session
+when the file differs or the record is missing; it never blocks and prints no content. After
+bringing the omp rules up to date, accept the new version:
+
+```sh
+sha256sum ~/.claude/CLAUDE.md | cut -d' ' -f1 > ~/.claude/omp/source.sha256
+```
 
 ## /ship
 
@@ -121,11 +142,11 @@ Use a throwaway home so the real `~/.omp` stays untouched:
 
 ```sh
 export HOME="$(mktemp -d)"; ./setup-agent-configs.sh omp
-omp render-system        # rules imported, skills listed
+omp render-system        # omp rules present, skills listed
 omp skill list --json    # each skill name once
 ```
 
-`omp render-system` shows the imported rules after the `# omp global instructions`
+`omp render-system` shows these rules after the `# omp global instructions`
 heading. omp creates its own databases under `~/.omp/agent` the first time it runs.
 
 ## Agents
@@ -181,7 +202,7 @@ after `/login` for both providers:
 
 Tier rule (JC, 2026-12-20): every model a subagent can get is at least one tier below the setup's
 `default`, fallback chains included. The exception is `claude-opus` and `sub-deep` (Plan and orchestrator: sub-deep first, claude-opus when it is unavailable), which may
-equal the `default` tier. `sub-deep` is the non-Claude twin of `claude-opus`: gpt-6.1-sol:high in the seed, `codex-sol` and `codex-astra-claude-workers`, and the preset's own `claude-opus` value under the Claude presets. `claude-opus`: in each setup it is the strongest Claude model at or below `default`'s tier (opus where `default` is astra, opus or fable; sonnet:high under `codex-sol`). Tiers, from the fallback chains: small = luna, haiku (and the
+equal the `default` tier, and `claude-work` under `codex-sol` only, so the high-risk reviewers run on Sonnet there (JC, 2026-12-31). `sub-deep` is the non-Claude twin of `claude-opus`: gpt-6.1-sol:high in the seed, `codex-sol` and `codex-astra-claude-workers`, and the preset's own `claude-opus` value under the Claude presets. `claude-opus`: in each setup it is the strongest Claude model at or below `default`'s tier (opus where `default` is astra, opus or fable; sonnet:high under `codex-sol`). Tiers, from the fallback chains: small = luna, haiku (and the
 OpenCode Go models); middle = sol, terra, sonnet; large = astra, opus; top = fable. `test/config-presets.test.mjs`
 checks it for the seed and every preset over `sub-small`, `sub-work`, `claude-small`, `claude-work`,
 `sub-deep`, `claude-deep`, `claude-opus`, `task` and `smol` (`task` and `smol` are the roles omp's built-in `task` and `sonic` agents use).
@@ -227,7 +248,7 @@ unavailable at spawn is automatic. For a rate limit in the middle of a run, the 
 | `claude-opus` | opus-5-5 | haiku / sonnet | sonnet / sonnet |
 | `claude-fable-max` | fable-5-2 (thinking max) | haiku / sonnet | sonnet / sonnet |
 | `claude-fable-codex-workers` | fable-5-2 | subq-savant-1.4-free / gpt-5.6-luna | luna / gpt-5.6-luna |
-| `codex-sol` | gpt-6.2-sol | subq-savant-1.4-free / gpt-5.6-luna (`claude-work`, `claude-deep` = haiku; `claude-opus` = sonnet:high; `sub-deep` = gpt-6.1-sol:high) | gpt-5.6-luna / gpt-5.6-luna |
+| `codex-sol` | gpt-6.2-sol | subq-savant-1.4-free / gpt-5.6-luna (`claude-work` = sonnet for high-risk review; `claude-deep` = haiku; `claude-opus` = sonnet:high; `sub-deep` = gpt-6.1-sol:high) | gpt-5.6-luna / gpt-5.6-luna |
 | `codex-astra-claude-workers` | gpt-6.3-astra | subq-savant-1.4-free / sonnet | sonnet / sonnet |
 
 A preset is a named set of `modelRoles` plus a `defaultThinkingLevel`. Switch with
@@ -603,7 +624,7 @@ refused word or key:
   `blame`, with `--no-pager` as the only global option (no `-C`, `-c`, `--git-dir`,
   `--work-tree`, `--exec-path`, `--config-env`). `gh`: `pr view|list|status|checks|diff`, `issue view|list`,
   `run list|view`, `repo view`, `auth status` (no flags at all; `--hostname` would take any host) (no `api`, `alias`, `extension`, `--web`, `--watch`, `-t`, no `pr merge`).
-  Plain readers: `ls pwd stat which date whoami uname`. `head`, `tail` and `wc` only as a later stage of a pipe, with no
+  Plain readers: `ls pwd stat which date whoami uname`. `head`, `tail` and `wc` only as a later stage of a pipe (the one exception is the whole command `wc -m local://<name>`, which counts a reply draft), with no
   file arguments (a device path such as `//dev/zero` would never end; use the `read` tool for files); `head` and `tail`
   take a count of at most 200 (`-n5`, `-n 5`, `-5`) and no follow flags. `git diff` refuses absolute paths and `..` path
   segments (a plain file compare outside the repo); `gh --repo` and `gh repo view` take OWNER/REPO only (no host, no `.` or

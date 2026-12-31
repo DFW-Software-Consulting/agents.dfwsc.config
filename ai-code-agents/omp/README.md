@@ -830,9 +830,39 @@ off-file (for example `~/.claude/git-guard.off`) switches that gate off for both
 Claude Code and omp. The bridge's own recovery switch is the environment variable above.
 
 Not covered in omp: tools that write to omp's own stores (`manage_skill`, `memory_edit`) and the display condenser; the
-lifecycle scripts have their own section below. Follow those rules by hand. The merge gate can never find an approval in omp (it reads a Claude session
-transcript), so a `gh pr merge` from the bash tool is always blocked; the person runs it with the
-`!` prefix.
+lifecycle scripts have their own section below. Follow those rules by hand.
+
+### Approving a merge
+
+Once, set `composer.predictions` to false (`/settings`, or `composer:` / `predictions: false` in `~/.omp/agent/config.yml`).
+The default is on, and then no approval is recorded: the editor's ghost text could offer the phrase.
+
+Then, for each merge, send this as a whole message in the **main** session of the terminal UI:
+
+```text
+merge OWNER/REPO#N <first 7 or more characters of the head commit>
+```
+
+A subagent can then run `gh pr merge N --repo OWNER/REPO --squash --match-head-commit <40 hex>`
+(or `--merge`, `--rebase`). `merge-gate.sh` denies with the exact phrase to type when none fits. It counts for 24 hours,
+for that repository, pull request and head, and only in the omp process and session where it was typed: after a restart,
+`/new` or a fork, or when the head moves, type it again.
+
+Not recorded: a phrase inside a longer message, with an image, from RPC, ACP, print mode, an extension or a subagent, or
+in an omp started with `OMPCODE` or `CLAUDECODE` set (from an agent's shell). A message pulled back from the queue, never
+sent or rewound out with `/tree` does not count.
+
+How it works: a Claude session transcript proves who typed a turn, an omp session file does not. So `approvals.ts` keeps
+the phrase in memory from omp's `input` event and, on a bash call, sends it to `merge-gate.sh` alone as `host_approvals`,
+only while that message is on the main session's current branch. The gate reads the field only when there is no
+`transcript_path`, so Claude Code is unaffected.
+
+What this cannot see, so it remains a guard against mistakes and casual self-approval, not a barrier:
+
+- keystrokes injected into the terminal (`tmux send-keys`, `herdr pane send-text`, `xdotool`);
+- an omp started by an agent without the two variables (`env -u`, or a pane opened in an already running tmux or herdr server);
+- code loaded into omp: another extension can rewrite a typed message or reach the gate's input;
+- a ghost-text prediction already on screen when predictions are switched off.
 
 Who could call `eval` (read from the omp source, not run live). A subagent's `tools:` line is an
 allowlist (`tools/registry.ts`, `requestedTools`): `general-purpose` has no `tools:` line and omp's bundled `task`

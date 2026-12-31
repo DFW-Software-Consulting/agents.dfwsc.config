@@ -658,8 +658,15 @@ def walked_hits(cmd, cwd, ptc, cfg):
     return list(dict.fromkeys(hard)), soft
 
 
+def read_command():
+    """The command: stdin when the shell gate sets CMD_STDIN (the system limits the length of one environment string)."""
+    if os.environ.get("CMD_STDIN") == "1":
+        return os.fsdecode(sys.stdin.buffer.read())
+    return os.environ.get("CMD", "")
+
+
 def main():
-    cmd = os.environ.get("CMD", "")
+    cmd = read_command()
     cwd = os.environ.get("CWD", "")
     if "gh" not in cmd:
         return

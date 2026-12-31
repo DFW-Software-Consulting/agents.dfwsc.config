@@ -40,6 +40,8 @@
 # (`npm run verify`) are not seen; a parse error, a missing python3 or a missing
 # helper allows. The same off switch disables it. Subagents are unaffected.
 set -uo pipefail
+# Text goes to grep through process substitution, never a pipe: under
+# pipefail an early match can read as no match.
 payload="$(cat)"
 
 _gate_dir="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" 2>/dev/null && pwd)"
@@ -55,7 +57,7 @@ agent_id="$(jq -r '.agent_id // empty' <<<"$payload")"
 
 deny() {
   local note; note="$(gate_expired_note)"
-  jq -n --arg r "$1" --arg n "$note" '{
+  jq -n --arg r "${1:0:4000}" --arg n "$note" '{
     hookSpecificOutput: {
       hookEventName: "PreToolUse",
       permissionDecision: "deny",
@@ -74,18 +76,18 @@ if [ "$tool_name" = "Bash" ] || [ -n "$command_str" ]; then
   [ -z "$command_str" ] && exit 0
   # Cheap prefilters so ordinary read-only commands skip python startup.
   want_write=0; want_check=0
-  printf '%s' "$command_str" | grep -qE '>|\btee\b|\b(sed|perl|awk|gawk)\b' && want_write=1
-  printf '%s' "$command_str" | grep -qE '(npm|pnpm|yarn|bun) +(t|tst)\b|\bcargo\b|test|build|lint|check|e2e|vitest|jest|cypress|\btsc\b|eslint|biome|prettier|mypy|ruff|clippy|\bvet\b|\bdbt\b|run-checks|run-tests' && want_check=1
+  grep -qE '>|\btee\b|\b(sed|perl|awk|gawk)\b' < <(printf '%s' "$command_str" 2>/dev/null) && want_write=1
+  grep -qE '(npm|pnpm|yarn|bun) +(t|tst)\b|\bcargo\b|test|build|lint|check|e2e|vitest|jest|cypress|\btsc\b|eslint|biome|prettier|mypy|ruff|clippy|\bvet\b|\bdbt\b|run-checks|run-tests' < <(printf '%s' "$command_str" 2>/dev/null) && want_check=1
   [ "$want_write" = 0 ] && [ "$want_check" = 0 ] && exit 0
   command -v python3 >/dev/null 2>&1 || exit 0
   if [ "$want_write" = 1 ]; then
-    target="$(CMD="$command_str" GATE_HOME="$HOME" GATE_SCRATCH="$scratch" \
-      python3 "$_gate_dir/_bash-write-check.py")" || target=""
+    target="$(CMD_STDIN=1 GATE_HOME="$HOME" GATE_SCRATCH="$scratch" \
+      python3 "$_gate_dir/_bash-write-check.py" < <(printf '%s' "$command_str" 2>/dev/null))" || target=""
     [ -n "$target" ] && deny "Delegation gate: the main session does not write files, including through Bash. Writes go through a subagent (Agent tool, usually executor; pick the smallest model that fits). Escape hatch: touch ~/.claude/delegate-gate.off (expires after 12 hours) or launch with CLAUDE_DELEGATE_GATE=off. Blocked write target: $target"
   fi
   if [ "$want_check" = 1 ] && [ -f "$_gate_dir/_bash-checks-check.py" ]; then
-    blocked_cmd="$(CMD="$command_str" GATE_HOME="$HOME" \
-      python3 "$_gate_dir/_bash-checks-check.py" 2>/dev/null)" || blocked_cmd=""
+    blocked_cmd="$(CMD_STDIN=1 GATE_HOME="$HOME" \
+      python3 "$_gate_dir/_bash-checks-check.py" 2>/dev/null < <(printf '%s' "$command_str" 2>/dev/null))" || blocked_cmd=""
     [ -n "$blocked_cmd" ] && deny "Delegation gate: the main session does not run tests, lint, typecheck or builds; their output is long and noisy. Dispatch the check agent (Agent tool, model haiku) to run it and report the result; use executor when a build needs fixes. Escape hatch: touch ~/.claude/delegate-gate.off (expires after 12 hours) or launch with CLAUDE_DELEGATE_GATE=off. Blocked command: $blocked_cmd"
   fi
   exit 0

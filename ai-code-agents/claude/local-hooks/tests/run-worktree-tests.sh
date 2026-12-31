@@ -391,6 +391,13 @@ out="$(printf '%s' "$(bp 'git commit -m x' "$primary")" | $gate)"
 if jq -e '(.hookSpecificOutput | keys) == ["hookEventName","permissionDecision","permissionDecisionReason"] and .hookSpecificOutput.permissionDecision=="deny"' <<<"$out" >/dev/null; then
   pass=$((pass + 1)); echo "ok   - Bash denial is valid JSON in the PreToolUse deny shape"
 else fail=$((fail + 1)); echo "FAIL - Bash denial shape: $out"; fi
+# --- long commands are judged like short ones ---
+source "$here/_large-input.sh"
+large_base="$(bp '' "$primary")"
+large_gate "long input: commit in the primary checkout denied" deny "$gate" "$large_base" "git commit -m x"
+large_gate "long input: no temp files, still denied" deny "without_temp_files $hooks/worktree-gate.sh" "$large_base" "git commit -m x"
+large_gate "long input: read-only git call allowed" allow "$gate" "$large_base" "git status"
+
 
 echo
 echo "passed: $pass  failed: $fail"

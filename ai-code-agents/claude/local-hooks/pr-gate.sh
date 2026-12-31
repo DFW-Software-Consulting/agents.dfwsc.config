@@ -29,19 +29,21 @@
 # see git-gates.conf.example. Escape hatch: CLAUDE_PR_GATE=off.
 set -uo pipefail
 export PYTHONDONTWRITEBYTECODE=1
+# Text goes to grep and jq through process substitution, never a pipe or here-string: under
+# pipefail an early match can read as no match, and a here-string may need a temp file.
 payload="$(cat)"
 command -v jq >/dev/null 2>&1 || exit 0
-jq -e 'type == "object"' >/dev/null 2>&1 <<<"$payload" || exit 0
+jq -e 'type == "object"' >/dev/null 2>&1 < <(printf '%s' "$payload" 2>/dev/null) || exit 0
 
-command_str="$(jq -r '.tool_input.command // empty' <<<"$payload" 2>/dev/null)"
+command_str="$(jq -r '.tool_input.command // empty' < <(printf '%s' "$payload" 2>/dev/null) 2>/dev/null)"
 [ -n "$command_str" ] || exit 0
 # Cheap prefilter: needs a `gh` word.
-printf '%s' "$command_str" | grep -qw gh || exit 0
+grep -qw gh < <(printf '%s' "$command_str" 2>/dev/null) || exit 0
 command -v python3 >/dev/null 2>&1 || exit 0
 command -v git >/dev/null 2>&1 || exit 0
 [ "${CLAUDE_PR_GATE:-on}" = "off" ] && exit 0
 
 _gate_dir="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" 2>/dev/null && pwd)"
-cwd="$(jq -r '.cwd // empty' <<<"$payload" 2>/dev/null)"
-CMD="$command_str" CWD="$cwd" python3 "$_gate_dir/_pr-gate-check.py" 2>/dev/null || true
+cwd="$(jq -r '.cwd // empty' < <(printf '%s' "$payload" 2>/dev/null) 2>/dev/null)"
+CMD_STDIN=1 CWD="$cwd" python3 "$_gate_dir/_pr-gate-check.py" 2>/dev/null < <(printf '%s' "$command_str" 2>/dev/null) || true
 exit 0

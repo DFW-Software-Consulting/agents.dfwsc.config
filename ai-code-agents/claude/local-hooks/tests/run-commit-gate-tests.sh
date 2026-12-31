@@ -720,6 +720,14 @@ if [ -z "$(git -C "$T/r$n.git" for-each-ref refs/heads | grep -v main)" ]; then 
 else bad "origin gained refs"; fi
 if [ -z "$(find "$hooks" -name __pycache__ -o -name '*.pyc' | head -1)" ]; then ok "no bytecode written next to the hook"
 else bad "bytecode written in the hooks directory"; fi
+# --- long commands are judged like short ones ---
+source "$here/_large-input.sh"
+newrepo; echo "v=1" > "$R/.env"; git -C "$R" add -f .env
+large_base="$(bp '')"
+large_gate "long input: commit of an env file denied" deny "$gate" "$large_base" 'git commit -m "feat: add settings"'
+large_gate "long input: no temp files, still denied" deny "without_temp_files $hooks/commit-gate.sh" "$large_base" 'git commit -m "feat: add settings"'
+large_gate "long input: read-only git call allowed" allow "$gate" "$large_base" "git status"
+
 
 echo
 echo "passed: $pass  failed: $fail"

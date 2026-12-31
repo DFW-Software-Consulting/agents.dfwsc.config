@@ -36,18 +36,20 @@
 # Fails open on any problem. Escape hatch: CLAUDE_CHECKS_GATE=off.
 set -uo pipefail
 export PYTHONDONTWRITEBYTECODE=1
+# Text goes to grep and jq through process substitution, never a pipe or here-string: under
+# pipefail an early match can read as no match, and a here-string may need a temp file.
 payload="$(cat)"
 [ "${CLAUDE_CHECKS_GATE:-on}" = "off" ] && exit 0
 command -v jq >/dev/null 2>&1 || exit 0
-jq -e 'type == "object"' >/dev/null 2>&1 <<<"$payload" || exit 0
-command_str="$(jq -r '.tool_input.command // empty' <<<"$payload" 2>/dev/null)"
+jq -e 'type == "object"' >/dev/null 2>&1 < <(printf '%s' "$payload" 2>/dev/null) || exit 0
+command_str="$(jq -r '.tool_input.command // empty' < <(printf '%s' "$payload" 2>/dev/null) 2>/dev/null)"
 [ -n "$command_str" ] || exit 0
 # Cheap prefilter: neither `git` nor `gh` as a word.
-printf '%s' "$command_str" | grep -qwE 'git|gh' || exit 0
+grep -qwE 'git|gh' < <(printf '%s' "$command_str" 2>/dev/null) || exit 0
 command -v python3 >/dev/null 2>&1 || exit 0
 command -v git >/dev/null 2>&1 || exit 0
 _gate_dir="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" 2>/dev/null && pwd)"
-cwd="$(jq -r '.cwd // empty' <<<"$payload" 2>/dev/null)"
-CMD="$command_str" CWD="$cwd" GATE_HOME="$HOME" \
-  python3 -B "$_gate_dir/_checks-gate-check.py" 2>/dev/null || exit 0
+cwd="$(jq -r '.cwd // empty' < <(printf '%s' "$payload" 2>/dev/null) 2>/dev/null)"
+CMD_STDIN=1 CWD="$cwd" GATE_HOME="$HOME" \
+  python3 -B "$_gate_dir/_checks-gate-check.py" 2>/dev/null < <(printf '%s' "$command_str" 2>/dev/null) || exit 0
 exit 0

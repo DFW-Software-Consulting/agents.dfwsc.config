@@ -116,9 +116,16 @@ def judged(cmd, cwd, home):
     return out
 
 
+def read_command():
+    """The command: stdin when the shell gate sets CMD_STDIN (the system limits the length of one environment string)."""
+    if os.environ.get("CMD_STDIN") == "1":
+        return os.fsdecode(sys.stdin.buffer.read())
+    return os.environ.get("CMD", "")
+
+
 def main():
     try:
-        for state, what, sub in judged(os.environ.get("CMD", ""), os.environ.get("CWD", ""),
+        for state, what, sub in judged(read_command(), os.environ.get("CWD", ""),
                                        os.environ.get("GATE_HOME", "")):
             print(f"{state}\t{what}\t{sub}")
     except Exception:

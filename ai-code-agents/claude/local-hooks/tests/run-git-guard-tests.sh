@@ -600,6 +600,13 @@ else fail=$((fail + 1)); echo "FAIL - denial shape: $out"; fi
 
 # --- the hook never changes a repo ---
 after="$(snap)"
+# --- long commands are judged like short ones ---
+source "$here/_large-input.sh"
+large_base="$(bp '' "$T/r")"
+large_gate "long input: forced push denied" deny "$gate" "$large_base" "git push --force origin feature"
+large_gate "long input: no temp files, still denied" deny "without_temp_files $hooks/git-guard.sh" "$large_base" "git push --force origin feature"
+large_gate "long input: read-only git call allowed" allow "$gate" "$large_base" "git status"
+
 if [ "$before" = "$after" ]; then pass=$((pass + 1)); echo "ok   - HEAD, index and working tree of every test repo unchanged"
 else fail=$((fail + 1)); echo "FAIL - repo state changed"; diff <(echo "$before") <(echo "$after"); fi
 if [ -z "$(git -C "$T/r.git" for-each-ref refs/heads | grep -v main)" ]; then pass=$((pass + 1)); echo "ok   - nothing was pushed to origin"

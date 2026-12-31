@@ -664,6 +664,13 @@ else fail=$((fail + 1)); echo "FAIL - craft update check suite"; grep -E '^FAIL|
 md_out="$(bash "$here/run-message-display-cap-tests.sh" 2>&1)"; md_rc=$?
 if [ "$md_rc" -eq 0 ]; then pass=$((pass + 1)); echo "ok   - message-display-cap suite: $(tail -1 <<<"$md_out")"
 else fail=$((fail + 1)); echo "FAIL - message-display-cap suite"; grep -E '^FAIL|passed' <<<"$md_out" | sed 's/^/       /'; fi
+# --- long commands are judged like short ones ---
+source "$here/_large-input.sh"
+large_base="$(bash_payload '')"
+large_gate "long input: delegation gate denies a file write" deny "$gate" "$large_base" "echo hi > somefile"
+large_gate "long input: delegation gate denies a test run" deny "$gate" "$large_base" "npm test"
+large_gate "long input: delegation gate allows a listing" allow "$gate" "$large_base" "ls -la"
+
 
 echo
 setup_out="$(bash "$here/../../../../tests/run-setup-agent-configs-tests.sh" 2>&1)"; setup_rc=$?

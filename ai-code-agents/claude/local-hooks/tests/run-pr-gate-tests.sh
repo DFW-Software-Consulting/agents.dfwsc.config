@@ -834,6 +834,14 @@ else bad "origin gained refs"; fi
 noconf
 if [ -z "$(find "$hooks" -name __pycache__ -o -name '*.pyc' | head -1)" ]; then ok "no bytecode written next to the hook"
 else bad "bytecode written in the hooks directory"; fi
+# --- long commands are judged like short ones ---
+source "$here/_large-input.sh"
+noconf; newrepo
+large_base="$(bp '')"
+large_gate "long input: secret in a pull request body denied" deny "$gate" "$large_base" "$(prc "$GHP")"
+large_gate "long input: no temp files, still denied" deny "without_temp_files $hooks/pr-gate.sh" "$large_base" "$(prc "$GHP")"
+large_gate "long input: read-only gh call allowed" allow "$gate" "$large_base" "gh pr view 5"
+
 
 echo
 echo "passed: $pass  failed: $fail"

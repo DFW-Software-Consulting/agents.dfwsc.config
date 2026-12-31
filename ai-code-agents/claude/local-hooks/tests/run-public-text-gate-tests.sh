@@ -521,6 +521,13 @@ rm -f "$off"
 for v in CLAUDE_DELEGATE_GATE_OFF_FILE CLAUDE_WORKTREE_GATE_OFF_FILE CLAUDE_GIT_GUARD_OFF_FILE CLAUDE_SHARED_DB_GATE_OFF_FILE CLAUDE_ACCEPTANCE_GATE_OFF_FILE; do mkoff "$offd/$v" "1 hour ago"; export "$v=$offd/$v"; done
 check "other gates' fresh off-files do not switch it off" deny "$(bp "$bad_cmd")"
 unset CLAUDE_DELEGATE_GATE_OFF_FILE CLAUDE_WORKTREE_GATE_OFF_FILE CLAUDE_GIT_GUARD_OFF_FILE CLAUDE_SHARED_DB_GATE_OFF_FILE CLAUDE_ACCEPTANCE_GATE_OFF_FILE CLAUDE_PUBLIC_TEXT_GATE_OFF_FILE
+# --- long commands are judged like short ones ---
+source "$here/_large-input.sh"
+large_base="$(bp '')"
+large_gate "long input: private text in a commit message denied" deny "$gate" "$large_base" "$bad_cmd"
+large_gate "long input: no temp files, still denied" deny "without_temp_files $hooks/public-repo-text-gate.sh" "$large_base" "$bad_cmd"
+large_gate "long input: ordinary commit message allowed" allow "$gate" "$large_base" 'git commit -m "tidy wording"'
+
 
 echo; echo "passed: $pass, failed: $fail"
 [ "$fail" -eq 0 ]

@@ -615,8 +615,15 @@ def resolved_targets(cmd, cwd):
     return known, unknown
 
 
+def read_command():
+    """The command: stdin when the shell gate sets CMD_STDIN (the system limits the length of one environment string)."""
+    if os.environ.get("CMD_STDIN") == "1":
+        return os.fsdecode(sys.stdin.buffer.read())
+    return os.environ.get("CMD", "")
+
+
 def main():
-    cmd, cwd = os.environ.get("CMD", ""), os.environ.get("CWD", "")
+    cmd, cwd = read_command(), os.environ.get("CWD", "")
     scan.HOME = os.environ.get("GATE_HOME", "")
     seen, unknown = set(), []
     if len(WORDS_RE.findall(cmd)) > cd.MAX_CMDS:

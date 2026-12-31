@@ -30,10 +30,12 @@
 # (path overridable with CLAUDE_WORKTREE_GATE_OFF_FILE); the off-file expires
 # after 12 hours (see _gate-common.sh).
 set -uo pipefail
+# Text goes to grep and jq through process substitution, never a pipe or here-string: under
+# pipefail an early match can read as no match, and a here-string may need a temp file.
 payload="$(cat)"
 command -v jq >/dev/null 2>&1 || exit 0
 command -v git >/dev/null 2>&1 || exit 0
-jq -e 'type == "object"' >/dev/null 2>&1 <<<"$payload" || exit 0
+jq -e 'type == "object"' >/dev/null 2>&1 < <(printf '%s' "$payload" 2>/dev/null) || exit 0
 
 _gate_dir="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" 2>/dev/null && pwd)"
 WT_OFF_FILE="${CLAUDE_WORKTREE_GATE_OFF_FILE:-$HOME/.claude/worktree-gate.off}"
@@ -50,7 +52,7 @@ off_state="$(wt_off_state)"
 deny() {
   local note=""
   [ "$off_state" = "stale" ] && note="Note: the worktree-gate.off escape hatch expired (older than 12 hours) and is being ignored; touch it again to re-enable direct mode."
-  jq -n --arg r "$1" --arg n "$note" '{
+  jq -n --arg r "${1:0:4000}" --arg n "$note" '{
     hookSpecificOutput: {
       hookEventName: "PreToolUse",
       permissionDecision: "deny",
@@ -88,17 +90,17 @@ deny_message() {  # $1 = repo root, $2 = what was blocked
   deny "Worktree gate: $2 is in the primary checkout of $root. All work in a git repo happens in a linked worktree; do not edit, commit, switch branches or stash in the primary checkout. Create one with: git fetch origin && git worktree add -b <branch> $root/worktrees/<slug> origin/$branch (worktrees/ is git-ignored; check with git check-ignore worktrees), then work there. Escape hatch: touch ~/.claude/worktree-gate.off (expires after 12 hours) or launch with CLAUDE_WORKTREE_GATE=off."
 }
 
-tool_name="$(jq -r '.tool_name // empty' <<<"$payload")"
-command_str="$(jq -r '.tool_input.command // empty' <<<"$payload")"
-cwd="$(jq -r '.cwd // empty' <<<"$payload")"
+tool_name="$(jq -r '.tool_name // empty' < <(printf '%s' "$payload" 2>/dev/null))"
+command_str="$(jq -r '.tool_input.command // empty' < <(printf '%s' "$payload" 2>/dev/null))"
+cwd="$(jq -r '.cwd // empty' < <(printf '%s' "$payload" 2>/dev/null))"
 
 if [ "$tool_name" = "Bash" ] || [ -n "$command_str" ]; then
   [ -n "$command_str" ] || exit 0
   # Cheap prefilter: no `git` word, nothing to judge.
-  printf '%s' "$command_str" | grep -qw git || exit 0
+  grep -qw git < <(printf '%s' "$command_str" 2>/dev/null) || exit 0
   command -v python3 >/dev/null 2>&1 || exit 0
-  hits="$(CMD="$command_str" CWD="$cwd" GATE_HOME="$HOME" \
-    python3 -B "$_gate_dir/_worktree-gate-check.py" 2>/dev/null)" || exit 0
+  hits="$(CMD_STDIN=1 CWD="$cwd" GATE_HOME="$HOME" \
+    python3 -B "$_gate_dir/_worktree-gate-check.py" 2>/dev/null < <(printf '%s' "$command_str" 2>/dev/null))" || exit 0
   [ -n "$hits" ] || exit 0
   # `pull` is allowed on purpose (it is not in the scanner's list) so the
   # primary checkout's main can be fast-forwarded.
@@ -109,11 +111,11 @@ if [ "$tool_name" = "Bash" ] || [ -n "$command_str" ]; then
     elif root="$(primary_root "$dir")"; then
       deny_message "$root" "git $sub"
     fi
-  done <<<"$hits"
+  done < <(printf '%s\n' "$hits" 2>/dev/null)
   exit 0
 fi
 
-path="$(jq -r '.tool_input.file_path // .tool_input.notebook_path // empty' <<<"$payload")"
+path="$(jq -r '.tool_input.file_path // .tool_input.notebook_path // empty' < <(printf '%s' "$payload" 2>/dev/null))"
 [ -n "$path" ] || exit 0
 case "$path" in
   /*) ;;

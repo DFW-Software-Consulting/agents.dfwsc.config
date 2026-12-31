@@ -459,8 +459,15 @@ def find_write_in_bodies(cmd):
     return None
 
 
+def read_command():
+    """The command: stdin when the shell gate sets CMD_STDIN (the system limits the length of one environment string)."""
+    if os.environ.get("CMD_STDIN") == "1":
+        return os.fsdecode(sys.stdin.buffer.read())
+    return os.environ.get("CMD", "")
+
+
 def main():
-    cmd = os.environ.get("CMD", "")
+    cmd = read_command()
     try:
         hit = find_write(cmd)
     except Exception:

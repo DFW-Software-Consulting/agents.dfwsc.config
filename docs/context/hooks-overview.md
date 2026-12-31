@@ -120,5 +120,6 @@ a dry-run notice. Register only after updating the live checkout; see hooks-ship
 - Fail open: malformed input, a missing tool or an undeterminable state exits 0 with no output (a missing `_gate-common.sh` keeps the gate on).
 - Deny output is built with a JSON encoder, not string concatenation.
 - Gates never modify a repository; git is only queried.
+- Long input gets the same answer as short input. Under `pipefail`, never pipe text into a reader that can stop early (`grep -q`, `-m`, `head`, `jq -e`): use `grep -q PATTERN < <(printf '%s' "$text" 2>/dev/null)`. In merge, push, commit and public-text gates feed jq the payload the same way, not by here-string. Give a checker the command on stdin (`CMD_STDIN=1`), never in an environment variable or argument, and cut reason text before `jq --arg`.
 - Environment-specific values live in local config files outside the repo, parsed as data and never sourced; only fake-valued `*.conf.example` files are committed.
 - Exceptions: `sync-memory.sh` uses `set -euo pipefail` and exits non-zero without jq. `behavior-doc-reminder.sh` exits 1 when run without its mode argument and keeps a state file under `/tmp`. Some denial and reminder texts are written for one specific user.

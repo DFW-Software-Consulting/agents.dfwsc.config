@@ -470,9 +470,16 @@ def judge(cmd, cwd):
     return None
 
 
+def read_command():
+    """The command: stdin when the shell gate sets CMD_STDIN (the system limits the length of one environment string)."""
+    if os.environ.get("CMD_STDIN") == "1":
+        return os.fsdecode(sys.stdin.buffer.read())
+    return os.environ.get("CMD", "")
+
+
 def main():
     try:
-        hit = judge(os.environ.get("CMD", ""), os.environ.get("CWD", ""))
+        hit = judge(read_command(), os.environ.get("CWD", ""))
     except Exception:
         return
     if hit:

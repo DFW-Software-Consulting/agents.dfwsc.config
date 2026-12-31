@@ -1,6 +1,13 @@
 # Error log
 
 Newest first. Before proposing a fix, search here for the failure's signature; an entry whose Status is not fixed, or with a `Tried and failed` line, changes the theory before another attempt. Entry fields: Signature (optional, the stable searchable part of the message or symptom), Cause, Fix, Tried and failed (optional, what was attempted that did not work and why), Guard (optional, the test, check or hook that now prevents a repeat), Status (optional: open, fixed or worked around; none means fixed), Date.
+## Gates gave a different answer for a very long command than for a short one
+- Signature: a gate that denies a short command is silent, or answers only some of the time, when the same command sits among many other lines.
+- Cause: under `set -o pipefail`, `printf ... | grep -q` reports failure when grep exits at an early match while printf is still writing, so a match read as no match. Separately, a command passed to a Python checker in an environment variable stops the checker from starting once that one string passes the system limit, and a here-string can need a temp file that may not be writable.
+- Fix: feed grep and jq through process substitution (`grep -q PATTERN < <(printf '%s' "$text" 2>/dev/null)`); send the command to the checker on stdin (`CMD_STDIN=1`, `read_command()`); cut reason text before passing it to `jq --arg`.
+- Guard: the `large_gate` cases (`tests/_large-input.sh`) in the merge, git-guard, commit, checks, PR, worktree, public-text, no-google-url and delegation gate suites.
+- Date: 2026-12-31
+
 ## Prose commit snapshot recipes were ambiguous across approval calls
 - Signature: prose-only snapshot instructions could be interpreted differently for deleted, renamed, untracked, mode, or symlink paths.
 - Cause: a stateless router needs executable, byte-stable fingerprinting across calls; prose omitted enough command and metadata details to guarantee identical bytes.

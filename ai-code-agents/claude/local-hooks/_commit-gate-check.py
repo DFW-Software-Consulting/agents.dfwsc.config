@@ -517,8 +517,15 @@ def walked_commits(cmd, cwd, ptc, cfg, bodies):
     return denials, warns
 
 
+def read_command():
+    """The command: stdin when the shell gate sets CMD_STDIN (the system limits the length of one environment string)."""
+    if os.environ.get("CMD_STDIN") == "1":
+        return os.fsdecode(sys.stdin.buffer.read())
+    return os.environ.get("CMD", "")
+
+
 def main():
-    cmd = os.environ.get("CMD", "")
+    cmd = read_command()
     cwd = os.environ.get("CWD", "")
     if "commit" not in cmd:
         return

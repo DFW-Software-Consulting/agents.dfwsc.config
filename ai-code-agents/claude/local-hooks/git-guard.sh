@@ -28,14 +28,16 @@
 # hours (see _gate-common.sh). If _gate-common.sh is missing the guard stays ON.
 set -uo pipefail
 export PYTHONDONTWRITEBYTECODE=1
+# Text goes to grep and jq through process substitution, never a pipe or here-string: under
+# pipefail an early match can read as no match, and a here-string may need a temp file.
 payload="$(cat)"
 command -v jq >/dev/null 2>&1 || exit 0
-jq -e 'type == "object"' >/dev/null 2>&1 <<<"$payload" || exit 0
+jq -e 'type == "object"' >/dev/null 2>&1 < <(printf '%s' "$payload" 2>/dev/null) || exit 0
 
-command_str="$(jq -r '.tool_input.command // empty' <<<"$payload" 2>/dev/null)"
+command_str="$(jq -r '.tool_input.command // empty' < <(printf '%s' "$payload" 2>/dev/null) 2>/dev/null)"
 [ -n "$command_str" ] || exit 0
 # Cheap prefilter: no `git` word, nothing to judge.
-printf '%s' "$command_str" | grep -qw git || exit 0
+grep -qw git < <(printf '%s' "$command_str" 2>/dev/null) || exit 0
 command -v python3 >/dev/null 2>&1 || exit 0
 
 _gate_dir="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" 2>/dev/null && pwd)"
@@ -50,12 +52,13 @@ fi
 off_state="$(gg_off_state)"
 [ "$off_state" = "fresh" ] && exit 0
 
-cwd="$(jq -r '.cwd // empty' <<<"$payload" 2>/dev/null)"
-hit="$(CMD="$command_str" CWD="$cwd" GATE_HOME="$HOME" \
-  python3 "$_gate_dir/_git-guard-check.py" 2>/dev/null)" || exit 0
+cwd="$(jq -r '.cwd // empty' < <(printf '%s' "$payload" 2>/dev/null) 2>/dev/null)"
+hit="$(CMD_STDIN=1 CWD="$cwd" GATE_HOME="$HOME" \
+  python3 "$_gate_dir/_git-guard-check.py" 2>/dev/null < <(printf '%s' "$command_str" 2>/dev/null))" || exit 0
 [ -n "$hit" ] || exit 0
 rule="${hit%%$'\t'*}"
 why="${hit#*$'\t'}"
+why="${why:0:4000}"   # jq takes it as an argument, which has a size limit
 
 if [ "$rule" = "lease-ask" ]; then
   jq -n --arg r "git-guard (force-with-lease): $why" '{

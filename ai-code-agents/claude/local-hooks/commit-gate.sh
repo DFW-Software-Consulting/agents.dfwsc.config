@@ -25,15 +25,17 @@
 # after 12 hours). If _gate-common.sh is missing the gate stays ON.
 set -uo pipefail
 export PYTHONDONTWRITEBYTECODE=1
+# Text goes to grep and jq through process substitution, never a pipe or here-string: under
+# pipefail an early match can read as no match, and a here-string may need a temp file.
 payload="$(cat)"
 command -v jq >/dev/null 2>&1 || exit 0
-jq -e 'type == "object"' >/dev/null 2>&1 <<<"$payload" || exit 0
+jq -e 'type == "object"' >/dev/null 2>&1 < <(printf '%s' "$payload" 2>/dev/null) || exit 0
 
-command_str="$(jq -r '.tool_input.command // empty' <<<"$payload" 2>/dev/null)"
+command_str="$(jq -r '.tool_input.command // empty' < <(printf '%s' "$payload" 2>/dev/null) 2>/dev/null)"
 [ -n "$command_str" ] || exit 0
 # Cheap prefilter: needs both a `git` word and the word commit.
-printf '%s' "$command_str" | grep -qw git || exit 0
-printf '%s' "$command_str" | grep -qw commit || exit 0
+grep -qw git < <(printf '%s' "$command_str" 2>/dev/null) || exit 0
+grep -qw commit < <(printf '%s' "$command_str" 2>/dev/null) || exit 0
 command -v python3 >/dev/null 2>&1 || exit 0
 command -v git >/dev/null 2>&1 || exit 0
 
@@ -50,7 +52,7 @@ off_state="$(cg_off_state)"
 
 note=""
 [ "$off_state" = "stale" ] && note="Note: the git-guard.off escape hatch expired (older than 12 hours) and is being ignored; touch it again to re-enable."
-cwd="$(jq -r '.cwd // empty' <<<"$payload" 2>/dev/null)"
-CMD="$command_str" CWD="$cwd" NOTE="$note" \
-  python3 "$_gate_dir/_commit-gate-check.py" 2>/dev/null || true
+cwd="$(jq -r '.cwd // empty' < <(printf '%s' "$payload" 2>/dev/null) 2>/dev/null)"
+CMD_STDIN=1 CWD="$cwd" NOTE="$note" \
+  python3 "$_gate_dir/_commit-gate-check.py" 2>/dev/null < <(printf '%s' "$command_str" 2>/dev/null) || true
 exit 0

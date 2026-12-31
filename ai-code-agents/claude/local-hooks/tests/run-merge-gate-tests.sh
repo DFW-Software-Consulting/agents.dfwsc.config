@@ -876,6 +876,16 @@ silent "JSON array payload is ignored" "[1,2]"
 silent "other tool (Read) is ignored" "$(jq -nc '{tool_name:"Read",tool_input:{file_path:"/etc/hostname"}}')"
 silent "Bash payload with no command is ignored" "$(jq -nc '{tool_name:"Bash",tool_input:{}}')"
 check "a deny never carries allow or ask (only the three deny keys)" deny "$(bp "gh pr $m 5" "$tr_ok")"
+# --- long commands are judged like short ones ---
+source "$here/_large-input.sh"
+large_none="$(bp '' "$T/f/none/$SID.jsonl")"
+large_gate "long input: unapproved call denied" deny "$gate" "$large_none" "$MM"
+large_gate "long input: approved call allowed" allow "$gate" "$(bp '' "$tr_ok")" "$MM"
+large_gate "long input: read-only gh call allowed" allow "$gate" "$large_none" "gh pr view 5"
+large_gate "long input: no temp files, still denied" deny "without_temp_files $hooks/merge-gate.sh" "$large_none" "$MM"
+large_gate "long input: jq and python missing, still denied" deny "env PATH=$HOME/nojq $(command -v bash) $hooks/merge-gate.sh" "$large_none" "$MM"
+large_gate "very long flag: the denial is still produced" deny "$gate" "$large_none" "$MM --$(head -c 200000 /dev/zero | tr '\0' x)"
+
 
 echo
 echo "passed: $pass  failed: $fail"

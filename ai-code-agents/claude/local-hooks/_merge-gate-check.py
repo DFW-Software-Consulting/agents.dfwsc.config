@@ -265,84 +265,19 @@ def resolve(word, base):
     return os.path.realpath(word)
 
 
-MERGE_PATH = re.compile(r"(^|/)repos/[^/]+/[^/]+/(pulls/[^/]+/merge|merges)$", re.I)
-
-# A write whose endpoint holds a variable is cleared in two cases only (see resolved_ok and delete_ok).
-SEGMENT = r"[A-Za-z0-9_.-]+"
-SAFE_VALUE = re.compile(SEGMENT + "(?:/" + SEGMENT + ")*")
-# Resources where no method merges a pull request. git/refs is exact: a write below it moves a branch.
-CLEARED = re.compile("repos/{0}/{0}/(?:(?:issues|commits)(?:/{0})*|git/refs|pulls/[0-9]+/(?:update-branch|comments)(?:/{0})*)"
-                     .format(SEGMENT))
-# Names that are no shell or zsh special variable, so only the line itself sets their value.
-SUBST_NAMES = {"R", "r", "repo", "REPO", "n", "N", "pr", "PR", "id", "ID", "sha", "SHA"}
-VAR_USE = re.compile(r"\$\{(\w+)\}|\$(\w+)")
-# Words that can change a variable without an assignment the walker sees.
-REWRITES = re.compile(r"(?<![\w./-])(?:source|eval|trap|command|builtin|read|mapfile|readarray|getopts|declare|typeset"
-                      r"|unset|let|IFS)(?![\w./-])|\bprintf?\s+-v|(?:^|[;&|\n({]|\bthen\b|\bdo\b)\s*\.\s")
-# A line of plain words, single quotes, and double quotes holding only $NAME / ${NAME}: every variable on it is quoted.
-QUOTED_LINE = re.compile(r"""(?:[A-Za-z0-9_./:=@,+% \t\n;|&-]|'[^']*'|"(?:[^"\\$`]|\$\{[A-Za-z_]\w*\}|\$[A-Za-z_]\w*)*")*""")
+MERGE_ENDPOINT = ("merge-api", "this gh api call hits a merge endpoint; use gh pr merge with the approval phrase.")
+VARIABLE_ENDPOINT = ("merge-api", "the endpoint of this gh api write holds a variable or substitution, so the gate cannot "
+                     "judge it. Nothing in the text indicates a merge. Write the owner, repository and number literally, "
+                     "for example gh api -X PATCH repos/OWNER/REPO/issues/comments/123 -F body=@file, which is accepted; "
+                     'keep variables to quoted body field values, such as -f body="$TEXT".')
 
 
-def canonical(word):
-    """The path a literal endpoint reaches: query and fragment cut, percent escapes decoded, `.`, `..` and // folded."""
-    path = re.split(r"[?#]", word, maxsplit=1)[0]
-    for _ in range(5):
-        path = unquote(path)
-    return posixpath.normpath("/" + path.lstrip("/")).strip("/")
+def field_flags(flags):
+    return [(n, v) for n, v in flags if n in ("-f", "-F", "--field", "--raw-field")]
 
 
-def set_once(name, cmd):
-    """True when every appearance of name on the line is `$name`, `${name}`, a `-name` flag or its one assignment."""
-    assigned = 0
-    for m in re.finditer(r"(?<![A-Za-z0-9_])%s(?![A-Za-z0-9_])" % name, cmd):
-        before, after = cmd[:m.start()], cmd[m.end():]
-        if before.endswith("$") or (before.endswith("${") and after.startswith("}")) or re.search(r"(^|\s)-$", before):
-            continue
-        if after.startswith("=") and re.search(r"(^|[;& \t\n])$", before):
-            assigned += 1
-            continue
-        return False
-    return assigned == 1
-
-
-def resolved_ok(pos, flags, cmd, e):
-    """True when every variable in the endpoint path is certain to hold a plain value set on this same line, and
-    the path with those values in place is one of the CLEARED resources."""
-    env, path = e.get("cenv"), pos[1].split("?")[0]
-    if e.get("depth") != 0 or not env or len(pos) != 2 or any(dynamic(n) for n, _ in flags) or REWRITES.search(cmd):
-        return False
-    for m in VAR_USE.finditer(path):
-        name = m.group(1) or m.group(2)
-        if name not in SUBST_NAMES or not SAFE_VALUE.fullmatch(env.get(name) or "") or not set_once(name, cmd):
-            return False
-        if not m.group(1) and path[m.end():m.end() + 1] not in ("", "/", ".", "$"):
-            return False  # zsh reads `$R:t` and `$R[1]` as something other than the value
-    full = VAR_USE.sub(lambda m: env[m.group(1) or m.group(2)], path).strip("/")
-    return bool(CLEARED.fullmatch(full)) and not {".", ".."} & set(full.split("/"))
-
-
-def delete_ok(pos, flags, cmd, e):
-    """True for a DELETE (no DELETE call merges) that nothing on the line can turn into another call: the method is
-    literally DELETE, every variable is quoted, and none sits where gh reads a flag or a header."""
-    methods = [v for n, v in flags if n in ("-X", "--method")]
-    if e.get("depth") != 0 or not methods or any((v or "").upper() != "DELETE" for v in methods):
-        return False
-    if len(pos) != 2 or not pos[1].startswith("repos/") or not QUOTED_LINE.fullmatch(cmd):
-        return False
-    return not any(dynamic(n) or (n in ("-H", "--header") and dynamic(v)) for n, v in flags)
-
-
-def judge_api(pos, flags, cmd, e, base):
-    endpoint = pos[1].split("?")[0] if len(pos) > 1 else ""
-    norm = endpoint.strip("/")
-    if any(MERGE_PATH.search(w.split("?")[0].strip("/")) or MERGE_PATH.search(canonical(w)) for w in pos[1:]):
-        return ("merge-api", "this gh api call hits a merge endpoint; use gh pr merge with the approval phrase.")
-    if any(n in ("-H", "--header") and (v or "").split(":")[0].strip().lower() == "x-http-method-override"
-           for n, v in flags):
-        return ("merge-api", "an X-HTTP-Method-Override header changes the method the gate judged; use --method.")
-    fields = [(n, v) for n, v in flags if n in ("-f", "-F", "--field", "--raw-field")]
-    if norm == "graphql" or norm.endswith("/graphql") or (not dynamic(endpoint) and canonical(endpoint) == "graphql"):
-        for n, v in fields:
+def graphql_hit(flags, base):
+        for n, v in field_flags(flags):
             if not (v or "").startswith("query="):
                 continue
             q = v[len("query="):]
@@ -370,14 +305,130 @@ def judge_api(pos, flags, cmd, e, base):
                             "over 1 MB), so it cannot be judged.")
                 if MERGE_TEXT.search(text):
                     return ("merge-api", "the --input file holds a merge mutation; use gh pr merge with the approval phrase.")
+        return None
+
+
+def judge_api(pos, flags, base):
+    endpoint = pos[1].split("?")[0] if len(pos) > 1 else ""
+    norm = endpoint.strip("/")
+    if re.search(r"(^|/)repos/[^/]+/[^/]+/pulls/[^/]+/merge$", norm) or re.search(r"(^|/)repos/[^/]+/[^/]+/merges$", norm):
+        return MERGE_ENDPOINT
+    if norm == "graphql" or norm.endswith("/graphql"):
+        return graphql_hit(flags, base)
+    if dynamic(endpoint):
+        method = next((v for n, v in flags if n in ("-X", "--method")), None)
+        if (method and method.upper() != "GET") or (not method and field_flags(flags)):
+            return VARIABLE_ENDPOINT
+    return None
+
+
+# ---------------------------------------------------------------- gh api, read as gh reads it
+# The checks below only add denials to judge_api, so a reading that differs from parse_gh can never clear a command.
+API_SHORT_BOOL = set("ih")
+API_SHORT_VALUE = set("XFfHqtp")
+API_LONG_BOOL = {"--include", "--paginate", "--silent", "--slurp", "--verbose", "--help"}
+API_LONG_VALUE = {"--method", "--field", "--raw-field", "--header", "--input", "--jq", "--template", "--hostname",
+                  "--cache", "--preview"}
+MERGE_PATH = re.compile(r"(^|/)repos/[^/]+/[^/]+/(pulls/[^/]+/merge|merges)$", re.I)
+
+
+def parse_api(args):
+    """(positionals, flags, unknown) of a `gh api` call's words, following pflag: `-i=t` sets the boolean -i,
+    `-iXPUT` and `-X=PUT` are -X PUT. unknown is a flag gh api does not have, so the words cannot be told apart."""
+    pos, flags, i = [], [], 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if a == "--":
+            pos.extend(args[i:])
+            break
+        if a.startswith("--"):
+            name, eq, val = a.partition("=")
+            if name in API_LONG_BOOL:
+                flags.append((name, val if eq else None))
+                continue
+            if name not in API_LONG_VALUE:
+                return pos, flags, name
+            if not eq:
+                val = args[i] if i < len(args) else None
+                i += 1
+            flags.append((name, val))
+        elif a.startswith("-") and len(a) > 1:
+            rest = a[1:]
+            while rest:
+                ch, tail = rest[0], rest[1:]
+                if ch not in API_SHORT_BOOL and ch not in API_SHORT_VALUE:
+                    return pos, flags, "-" + ch
+                if len(rest) > 2 and rest[1] == "=":
+                    flags.append(("-" + ch, rest[2:]))
+                    break
+                if ch in API_SHORT_BOOL:
+                    flags.append(("-" + ch, None))
+                    rest = tail
+                    continue
+                val = tail
+                if not val:
+                    val = args[i] if i < len(args) else None
+                    i += 1
+                flags.append(("-" + ch, val))
+                break
+        else:
+            pos.append(a)
+    return pos, flags, None
+
+
+def command_word(args):
+    """The word gh takes as its command when flags come first (cobra skips a flag, and the next word after a
+    two-character or long flag written without `=`)."""
+    i = 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if a == "--":
+            break
+        if a.startswith("-"):
+            if "=" not in a and (a.startswith("--") or len(a) == 2):
+                i += 1
+        elif a:
+            return a
+    return None
+
+
+def canonical(word):
+    """The path a literal endpoint reaches: query and fragment cut, percent escapes decoded, `.`, `..` and // folded."""
+    path = re.split(r"[?#]", word, maxsplit=1)[0]
+    for _ in range(5):
+        path = unquote(path)
+    return posixpath.normpath("/" + path.lstrip("/")).strip("/")
+
+
+def judge_api_strict(args, base):
+    pos, flags, unknown = parse_api(args)
+    if unknown:
+        return ("merge-api", f"gh api has no flag {unknown} that the gate knows, so it cannot tell which word is the "
+                "endpoint; write the call with gh api's documented flags.")
+    words = list(pos)
+    if "api" in words:
+        words.remove("api")  # the command word; what is left is the endpoint
+    if any(MERGE_PATH.search(w.split("?")[0].strip("/")) or MERGE_PATH.search(canonical(w)) for w in words):
+        return MERGE_ENDPOINT
+    if any(n in ("-H", "--header") and (v or "").split(":")[0].strip().lower() == "x-http-method-override"
+           for n, v in flags):
+        return ("merge-api", "an X-HTTP-Method-Override header changes the method the gate judged; use --method.")
+    if not words:
+        return None
+    endpoint = words[0].split("?")[0]
+    norm = endpoint.strip("/")
+    if norm == "graphql" or norm.endswith("/graphql") or (not dynamic(endpoint) and canonical(endpoint) == "graphql"):
+        hit = graphql_hit(flags, base)
+        if hit:
+            return hit
     if dynamic(endpoint):
         # gh uses the last --method; any non-GET one counts. Fields or --input alone make the call a POST.
         methods = [v for n, v in flags if n in ("-X", "--method")]
-        body = fields or any(n == "--input" for n, _ in flags)
-        write = any((v or "").upper() != "GET" for v in methods) if methods else body
-        if write and not resolved_ok(pos, flags, cmd, e) and not delete_ok(pos, flags, cmd, e):
-            return ("merge-api", "the endpoint of this gh api write is a variable or substitution and cannot be "
-                    "judged; write the endpoint literally, or set R=OWNER/REPO on the same line.")
+        body = field_flags(flags) or any(n == "--input" for n, _ in flags)
+        if any((v or "").upper() != "GET" for v in methods) if methods else body:
+            return VARIABLE_ENDPOINT
     return None
 
 
@@ -454,7 +505,7 @@ def unsure(word):
     return dynamic(word) or any(c in word for c in "*?[{")
 
 
-def judge_gh(e, cmd):
+def judge_gh(e):
     """(hit or None, True when it is a `gh pr merge`)."""
     pos, flags = parse_gh(e["args"])
     base = e.get("dir") if e.get("state") == "known" else None
@@ -465,7 +516,7 @@ def judge_gh(e, cmd):
     if len(pos) >= 2 and pos[0] == "pr" and pos[1] == "merge":
         return judge_merge(pos, flags), True
     if pos[:1] == ["api"]:
-        return judge_api(pos, flags, cmd, e, base), False
+        return judge_api(pos, flags, base), False
     if pos[:1] == ["alias"]:
         if pos[1:2] and pos[1] in ("set", "import"):
             return ("merge-alias", "gh alias set/import can hide a merge inside an alias; the gate denies it."), False
@@ -1113,8 +1164,10 @@ def judge_bash(cmd, cwd, depth):
                 if k.lower().startswith("alias.") and (MERGE_TEXT.search(v or "") or unsure(v or "")):
                     return ("merge-alias", "a git -c alias holds merge text or a variable, so it cannot be judged.")
         elif e["kind"] == "gh":
-            # Inner text of a wrapper is not top level: the outer shell may expand its variables first.
-            hit, _is_merge = judge_gh(dict(e, depth=depth) if depth else e, cmd)
+            hit, is_merge = judge_gh(e)
+            if not hit and not is_merge and (parse_gh(e["args"])[0][:1] == ["api"] or command_word(e["args"]) == "api"):
+                base = e.get("dir") if e.get("state") == "known" else None
+                hit = judge_api_strict(e["args"], base or os.environ.get("CWD") or None)
             if hit:
                 return hit
     w, ran = script_hits(cmd, cwd, bodies)

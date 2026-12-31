@@ -289,77 +289,66 @@ check "api PATCH body=@file, file present" allow "$(ba "gh api -X PATCH repos/o/
 check "api PATCH body=@file, file absent" allow "$(ba "gh api -X PATCH repos/o/r/pulls/5 -F body=@missing.md")"
 check "api GET of a variable endpoint is not a write" allow "$(ba "gh api \"repos/o/r/\$X\"")"
 
-# ---------- gh api: endpoints built from a variable ----------
+# ---------- gh api: flags read the way gh reads them, encoded paths, later methods ----------
 ga() { check "$1" "$2" "$(ba "$3")"; }
-ga "same-line repo variable: PATCH an issue comment from a file" allow 'R=o/r; gh api --method PATCH repos/$R/issues/comments/7 -F body=@./review.md'
-ga "same-line repo variable after cd ;, quoted endpoint" allow 'cd /tmp; R=o/r; gh api --method PATCH "repos/$R/issues/comments/7" --input body.json'
-ga "same-line repo variable: update-branch" allow 'cd /tmp; R=o/r; gh api -X PUT repos/$R/pulls/103/update-branch -f expected_head_sha=abc'
-ga "same-line repo variable: commits with a variable field value" allow 'repo='\''o/r'\''; b=$(git branch --show-current); gh api "repos/$repo/commits" --field sha="$b"'
-ga "same-line repo variable: braces form" allow 'R=o/r; gh api --method PATCH "repos/${R}/issues/comments/7" -F body=@b.md'
-ga "same-line repo variable: create a ref" allow 'R=o/r; gh api repos/$R/git/refs -f ref=refs/heads/x -f sha=abc'
-ga "literal endpoint, variables only in field values" allow 'gh api repos/o/r/issues -f title="$t" -f body=$b'
-ga "DELETE with a quoted variable in the path" allow 'gh api -X DELETE "repos/o/r/issues/comments/$id"'
-ga "DELETE with quoted variables, --method= form" allow 'gh api --method=DELETE "repos/$R/git/refs/heads/$b"'
-
-ga "gap: -X GET -X PUT on a variable endpoint" deny 'gh api -X GET -X PUT "repos/o/r/pulls/$x"'
-ga "gap: --method=GET then -XPUT on a variable endpoint" deny 'gh api --method=GET -XPUT "repos/o/r/pulls/$x"'
-ga "gap: --input without fields to a variable endpoint" deny 'gh api "repos/o/r/pulls/$x" --input body.json'
-ga "gap: --input=file to a variable endpoint" deny 'gh api "repos/o/r/pulls/$x" --input=body.json'
-ga "gap: method override header" deny 'gh api -X POST -H "X-HTTP-Method-Override: PUT" repos/o/r/issues'
-ga "gap: method override header, --header= and lower case" deny 'gh api --header=x-http-method-override:PUT repos/o/r/issues -f a=b'
-ga "gap: dot-dot path to the merge endpoint" deny "gh api -X PUT repos/o/r/pulls/5/x/../$m"
-ga "gap: %2F in the merge path" deny "gh api -X PUT repos/o/r/pulls/5%2F$m"
-ga "gap: percent-encoded letter in the merge path" deny "gh api -X PUT repos/o/r/pulls/5/%6d${m:1}"
-ga "gap: fragment after the merge path" deny "gh api -X PUT 'repos/o/r/pulls/5/$m#x'"
-ga "gap: a variable word in front of the merge endpoint" deny "gh api \"\$F\" repos/o/r/pulls/5/$m"
-ga "merge path with a query string" deny "gh api -X PUT 'repos/o/r/pulls/5/$m?x=1'"
-
-ga "resolved variable makes a merge path" deny "R=o/r; gh api -X PUT repos/\$R/pulls/5/$m"
-ga "resolved number then literal merge" deny "n=5; gh api -X PUT repos/o/r/pulls/\$n/$m"
-ga "x set to a merge tail with ?" deny "x='1/$m?'; gh api -X PUT repos/o/r/pulls/\$x/update-branch"
-ga "x set to a merge tail with ? in an earlier call" deny 'gh api -X PUT repos/o/r/pulls/$x/update-branch'
-ga "R set to a merge path with ?" deny "R='o/r/pulls/5/$m?'; gh api -X PUT \"repos/\$R/issues/1\""
-ga "whole last segment from a variable" deny "op=$m; gh api -X PUT repos/o/r/pulls/1/\$op"
-ga "unassigned repo variable" deny 'gh api --method PATCH repos/$R/issues/comments/7 -F body=@b.md'
-ga "repo variable from a substitution" deny 'R=$(cat r); gh api --method PATCH repos/$R/issues/comments/7 -F body=@b.md'
-ga "repo variable set conditionally" deny 'true || R=o/r; gh api --method PATCH repos/$R/issues/comments/7 -F body=@b.md'
-ga "repo variable assigned twice" deny 'R=o/r; R=a/b; gh api --method PATCH repos/$R/issues/comments/7 -F body=@b.md'
-ga "repo variable set in a loop" deny 'for R in o/r; do gh api --method PATCH repos/$R/issues/comments/7 -F body=@b.md; done'
-ga "repo variable read after it was set" deny 'R=o/r; read R; gh api --method PATCH repos/$R/issues/comments/7 -F body=@b.md'
-ga "repo variable rewritten by printf -v" deny 'R=o/r; printf -vR %s "$z"; gh api --method PATCH repos/$R/issues/comments/7 -F body=@b.md'
-ga "repo variable rewritten by command dot" deny 'R=o/r; command . ./env; gh api --method PATCH repos/$R/issues/comments/7 -F body=@b.md'
-ga "repo variable with IFS changed" deny "IFS=_; R=o/r_-XPUT; gh api --method PATCH repos/\$R/issues/comments/7"
-ga "prefix assignment is not the value the shell expands" deny 'R=o/r gh api --method PATCH repos/$R/issues/comments/7 -F body=@b.md'
-ga "variable name the shell rewrites itself" deny '_=o/r; true x; gh api --method PATCH repos/$_/issues/comments/7 -F body=@b.md'
-ga "outer variable inside bash -c" deny "R=o/r; bash -c 'gh api --method PATCH repos/\$R/issues/comments/7 -F body=@b.md'"
-ga "resolved endpoint PATCH on a git ref" deny 'R=o/r; gh api -X PATCH repos/$R/git/refs/heads/main -f sha=abc'
-ga "resolved endpoint POST on an existing git ref" deny 'R=o/r; gh api repos/$R/git/refs/heads/main -f sha=abc'
-ga "resolved endpoint with dot-dot" deny 'R=o/r; gh api -X PATCH repos/$R/issues/../git/refs/heads/main -f sha=abc'
-ga "resolved endpoint outside the cleared resources" deny 'R=o/r; gh api repos/$R/merge-upstream -f branch=main'
-ga "resolved endpoint that is not under repos/" deny 'R=graphql; gh api "$R" -f query=x'
-ga "zsh modifier after the variable" deny 'R=o/r; gh api --method PATCH "repos/$R:t/issues/comments/7" -F body=@b.md'
-ga "PATCH with an unresolved variable (could be a git ref)" deny 'gh api -X PATCH "repos/o/r/issues/comments/$id" -F body=@b.md'
-ga "DELETE with an unquoted variable" deny 'gh api -X DELETE repos/o/r/issues/comments/$id'
-ga "DELETE with an unquoted variable in another word" deny 'gh api -X DELETE "repos/o/r/issues/$id" -H $h'
-ga "wrapper body: the outer shell expands before the inner assignment" deny "R=o/x; flock /tmp/l sh -c \"R=o/r; gh api --method PATCH repos/\$R/issues/comments/7 -F body=@b.md\""
-ga "resolved endpoint with a variable flag name before it" deny 'R=o/r; gh api "--$F" repos/$R/issues/1 -f a=b'
-ga "resolved endpoint with a second positional word" deny 'R=o/r; gh api repos/$R/issues/1 "$E" -f a=b'
+ga "boolean short flag with = before a merge endpoint" deny "gh api -i=t repos/o/r/pulls/5/$m -X PUT"
+ga "boolean short flag with = before the api word" deny "gh -i=t api repos/o/r/pulls/5/$m -X PUT"
+ga "bundled -iX PUT on a merge endpoint" deny "gh api -iX PUT repos/o/r/pulls/5/$m"
+ga "bundled -iXPUT on a merge endpoint" deny "gh api -iXPUT repos/o/r/pulls/5/$m"
+ga "-XPUT on a merge endpoint" deny "gh api -XPUT repos/o/r/pulls/5/$m"
+ga "-X=PUT on a variable endpoint" deny 'gh api -X=PUT "repos/o/r/pulls/$x"'
+ga "-i=t swallowing a later -XPUT" deny 'gh api -X DELETE "repos/o/r/pulls/$x" -i=t -XPUT'
+ga "-i=t before a GraphQL mutation" deny "gh api -i=t graphql -f query='$GQ_LIT'"
+ga "-F=query= holding a merge mutation" deny "gh api graphql -F=query='$GQ_LIT'"
+ga "-i=t before a variable endpoint write" deny 'gh api -i=t "repos/o/r/pulls/$x" -X PUT'
+ga "a flag gh does not have" deny "gh api --frobnicate repos/o/r/issues"
+ga "-i= with nothing after it" deny "gh api -i= repos/o/r/issues"
+ga "-X GET -X PUT on a variable endpoint" deny 'gh api -X GET -X PUT "repos/o/r/pulls/$x"'
+ga "--method=GET then -XPUT on a variable endpoint" deny 'gh api --method=GET -XPUT "repos/o/r/pulls/$x"'
+ga "--input without fields to a variable endpoint" deny 'gh api "repos/o/r/pulls/$x" --input body.json'
+ga "--input=file to a variable endpoint" deny 'gh api "repos/o/r/pulls/$x" --input=body.json'
+ga "method override header" deny 'gh api -X POST -H "X-HTTP-Method-Override: PUT" repos/o/r/issues'
+ga "method override header, --header= and lower case" deny 'gh api --header=x-http-method-override:PUT repos/o/r/issues -f a=b'
+ga "method override header, -H= form" deny 'gh api -H=X-HTTP-Method-Override:PUT repos/o/r/issues -f a=b'
+ga "dot-dot path to the merge endpoint" deny "gh api -X PUT repos/o/r/pulls/5/x/../$m"
+ga "%2F in the merge path" deny "gh api -X PUT repos/o/r/pulls/5%2F$m"
+ga "percent-encoded letter in the merge path" deny "gh api -X PUT repos/o/r/pulls/5/%6d${m:1}"
+ga "fragment after the merge path" deny "gh api -X PUT 'repos/o/r/pulls/5/$m#x'"
+ga "a variable word in front of the merge endpoint" deny "gh api \"\$F\" repos/o/r/pulls/5/$m"
 ga "variable path before a graphql suffix" deny 'gh api -X PUT "repos/o/r/pulls/$x/graphql"'
 ga "percent-encoded graphql endpoint with a merge mutation" deny "gh api %67raphql -f query='$GQ_LIT'"
-ga "DELETE then a later PUT" deny 'gh api -X DELETE -X PUT "repos/o/r/pulls/$x"'
-ga "DELETE with a variable in flag position" deny 'gh api -X DELETE "repos/o/r/pulls/$x" "$F"'
-ga "DELETE with a variable flag name" deny 'gh api -X DELETE "repos/o/r/pulls/$x" "--$F"'
-ga "DELETE with a variable header" deny 'gh api -X DELETE "repos/o/r/pulls/$x" -H "$h"'
-ga "DELETE with all arguments expanding" deny 'gh api -X DELETE "repos/o/r/pulls/$x" "$@"'
-ga "DELETE on an endpoint that is wholly a variable" deny 'gh api -X DELETE "$E" -f query=x'
-ga "variable method" deny 'gh api -X "$M" "repos/o/r/pulls/$x"'
-ga "variable endpoint through eval" deny "eval 'gh api -X PUT repos/o/r/pulls/\$x'"
-ga "variable endpoint through xargs" deny 'R=o/r; echo 1 | xargs -I{} gh api -X PUT repos/$R/pulls/{}/update-branch'
-ga "variable endpoint fed by a pipe" deny 'cat b | gh api -X PATCH "repos/$R/issues/1" --input -'
-ga "merge mutation from a here-document query file" deny "cat > q <<'EOF'
-mutation { $m$P(input:{}) { x } }
-EOF
-gh api graphql -F query=@q"
+ga "literal comment edit" allow 'gh api -X PATCH repos/o/r/issues/comments/123 -F body=@file'
+ga "literal comment edit with a quoted variable field" allow 'gh api -X PATCH repos/o/r/issues/comments/123 -f body="$TEXT"'
+ga "literal read with boolean flags" allow 'gh api -i --paginate --silent repos/o/r/pulls'
+ga "literal read with attached values" allow "gh api -XGET -q.sha --method=GET -H 'Accept: application/json' repos/o/r/pulls/5"
+ga "gh words other than api keep their own flags" allow 'gh -R o/r pr view 5 --json state'
+
+# ---------- gh api: forms that text-based variable resolution got wrong (all stay denied) ----------
+PM="o/r/pulls/5/$m"
+ga "same-line variable is not resolved" deny 'R=o/r; gh api --method PATCH repos/$R/issues/comments/7 -F body=@b.md'
+ga "quoted DELETE with a variable is not excepted" deny 'gh api -X DELETE "repos/o/r/issues/comments/$id"'
+ga "unquoted empty flag values move the endpoint" deny "R=o/r; gh api -q \$e -t repos/$PM -X PUT -q \$e repos/\$R/issues/1"
+ga "a field value that splits into an endpoint" deny "x='a=b repos/$PM -X PUT -q'; R=o/r; gh api -f \$x repos/\$R/issues/1"
+for w in 'export "$x=V"' 'readonly "$x=V"' "'printf' -v \$x 'V'" 'decl""are "$x=V"' "! e\"\"val \"\$x='V'\"" "r\"\"ead \$x <<< 'V'" \
+         ": \${(P)x::='V'}" "set -A \$x 'V'" 'v=export; $v "$x=V"'; do
+  ga "R rewritten by: $w" deny "R=o/r; x=\$'\\x52'; ${w//V/$PM?}; gh api -X PUT repos/\$R/issues/1"
+done
+for d in '! . ./env' 'time . ./env' 'noglob . ./env'; do
+  ga "R sourced by: $d" deny "R=o/r; $d; gh api -X PUT repos/\$R/issues/1"
+done
+ga "IFS set through a quoted name" deny 'I""FS=/; R=o/r; gh api -X PUT repos/$R/issues/1'
+ga "plain same-line resolution form" deny 'R=o/r; gh api -X PUT repos/$R/issues/1'
+ga "zsh array subscript in a DELETE" deny "set -- $PM -X PUT; gh api -X DELETE \"repos/\$argv[@]\""
+ga "split merge word with -i=t in a DELETE" deny "x=5/${m:0:3}\"\"${m:3}; gh api -X DELETE \"repos/o/r/pulls/\$x\" -i=t -XPUT"
+ga "gh redefined before a DELETE" deny "alias gh=\"gh api -X PUT repos/$PM -q\""$'\n''gh api -X DELETE "repos/o/r/pulls/$x"'
+
+# ---------- gh api: the denial for a variable endpoint says what to write instead ----------
+VM="$(ba 'gh api -X PATCH "repos/$R/issues/comments/123" -F body=@file')"
+reason_has "variable endpoint: nothing indicates a merge" "$VM" "Nothing in the text indicates a merge"
+reason_has "variable endpoint: the accepted form is given" "$VM" "gh api -X PATCH repos/OWNER/REPO/issues/comments/123 -F body=@file"
+reason_has "variable endpoint: where a variable may stay" "$VM" "quoted body field values, such as -f body="
+ga "the form the message suggests is accepted" allow 'gh api -X PATCH repos/OWNER/REPO/issues/comments/123 -F body=@file'
+ga "the field form the message suggests is accepted" allow 'gh api -X PATCH repos/OWNER/REPO/issues/comments/123 -f body="$TEXT"'
 
 # ---------- aliases ----------
 check "alias set" deny "$(ba "gh alias $s mm 'pr $m'")"

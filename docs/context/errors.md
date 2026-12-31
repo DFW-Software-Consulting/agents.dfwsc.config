@@ -364,10 +364,10 @@ Newest first. Before proposing a fix, search here for the failure's signature; a
 - Guard: `node --test ai-code-agents/opencode/test/safety-guard.test.mjs ai-code-agents/opencode/test/safety-guard-cleanup.test.mjs`.
 - Date: 2026-12-13
 
-## `merge-gate (merge-api)` denied a `gh api` write that could not merge (variable in the endpoint)
-- Signature: `the endpoint of this gh api write is a variable or substitution`, on calls such as `R=o/r; gh api --method PATCH repos/$R/issues/comments/1 -F body=@f`.
-- Cause: any `$` in the endpoint of a write was denied, even when the value was assigned on the same line.
-- Fix: assign the variable once on the same line (`R=OWNER/REPO; ...`) and keep it out of loops and `if` blocks; the gate then judges the real path (see the merge-gate row in hooks-overview.md). A value from an earlier call, a substitution or a loop stays denied, as do GraphQL queries holding `$`.
-- Tried and failed: allowing any variable inside a path such as `pulls/$x/update-branch`; `x` set to `1/merge?` earlier turns it into a merge. Allowing PATCH with an unknown value fails the same way through `git/refs`.
-- Guard: `tests/run-merge-gate-tests.sh` ("endpoints built from a variable").
+## `merge-gate (merge-api)` denies a `gh api` write that could not merge (variable in the endpoint)
+- Signature: `the endpoint of this gh api write holds a variable or substitution`, on calls such as `R=o/r; gh api -X PATCH repos/$R/issues/comments/1 -F body=@f`.
+- Cause: the gate judges the text and cannot know what the shell will put in place of a variable.
+- Fix: write the owner, repository and number literally (`repos/OWNER/REPO/issues/comments/123`); keep variables to quoted body field values.
+- Tried and failed: clearing variables assigned once on the same line (a word denylist and a text search for the name) and excepting a quoted-variable `DELETE`. Both were reviewed before push and allowed commands that expand to a PR merge: a computed name (`export "$x=..."`), a sourcing command after `!`, `time` or `noglob`, zsh `"$name[@]"`, unquoted flag values that move the endpoint, and `-i=t` hiding a later `-X`. Do not resolve shell variables by text.
+- Guard: `tests/run-merge-gate-tests.sh` ("forms that text-based variable resolution got wrong").
 - Date: 2026-12-31

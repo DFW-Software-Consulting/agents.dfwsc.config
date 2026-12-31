@@ -34,7 +34,7 @@ Have one worker report: whether `~/.omp/agent/dfwsc-hooks` exists (without it th
 - If the repository has its own publication workflow (a `dfwsc-ship` skill with `.dfwsc/config.json`), also run its `dfwsc-stack verify` and publication review-record steps after step 3 and before every push. This command still does the commits.
 - Resume: from that report, continue at the first step that is not done. Never redo a review whose marker equals the current head, open a second PR, or post a second review comment.
 
-State the files you consider part of this task. If the worktree holds any file that is not tied to this task or the scope note, stop before any commit with a `DECISION` line that names each file and offers the user's choices: include it in this PR, or move it out themselves, then `/ship` again. Never stash, move, delete or commit such a file without that answer. If one appears later in the run, stop the same way. Checks and the review record refuse a dirty tree, so the run cannot go on around it.
+State the files you consider part of this task. If the worktree holds any changed or untracked file that is not tied to this task or the scope note, stop before any commit with a `DECISION` line that names each file and offers the user's choices: include it in this PR, or move it out themselves, then `/ship` again. Never stash, move, delete or commit such a file without that answer. If one appears later in the run, stop the same way. Checks and the review record refuse a dirty tree, so the run cannot go on around it.
 
 ## 1. Commit
 

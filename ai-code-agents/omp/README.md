@@ -65,6 +65,25 @@ check wait. Typing it authorizes those steps for that run only; merging stays wi
 A project's `.omp/commands/ship.md` or `.claude/commands/ship.md` takes precedence over it (omp's `omp://slash-command-internals.md`, "Provider precedence"). Setup
 replaces only its own link there; your own folder or link is refused and left as it is.
 
+## /land
+
+`/land [PR number or URL]` is for after you have merged a pull request. It removes that PR's
+worktree and local branch, fast-forwards the base branch in the primary checkout and reports what
+is left. The text is `omp/commands/land.md`; every decision is made by `claude/bin/wt-reap --pr`,
+run through the `dfwsc-hooks` link.
+
+- The branch and its worktrees go together or not at all. They stay if the local tip is not the
+  PR's head commit, the merge was reverted, another open PR uses or targets the branch, the name is
+  long-lived, or anything there is uncommitted, untracked, stashed, locked, in the middle of a git
+  operation, ignored and not an identical copy of a file in the primary, linked to or named by live
+  settings, used by a process or container, or changed in the last 10 minutes.
+- The tip is kept as `refs/landed/<branch>` and the restore command is printed. The remote branch is
+  never deleted.
+- The primary checkout is left alone when it is not on the base branch, has diverged, or an incoming
+  file would touch a modified, untracked or ignored file there (a fast-forward overwrites ignored
+  files without saying so). The command to run yourself is printed.
+- Processes of other users cannot be inspected; the report says how many.
+
 ## config.yml and mcp.json are copies
 
 omp rewrites `~/.omp/agent/config.yml` whenever a setting changes (the settings UI,

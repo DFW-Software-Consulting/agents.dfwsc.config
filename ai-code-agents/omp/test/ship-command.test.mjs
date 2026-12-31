@@ -22,7 +22,7 @@ const between = (text, from, to) => {
 
 test("/ship is an omp-only command: Claude Code's command folder gets no ship or land", () => {
   assert.match(read(), /^---\ndescription: .*Never merges\.\nargument-hint: .*\n---\n/)
-  assert.deepEqual(readdirSync(join(root, "commands")), ["ship.md"])
+  assert.deepEqual(readdirSync(join(root, "commands")).sort(), ["land.md", "ship.md"])
   for (const name of ["ship.md", "land.md"]) assert.ok(!existsSync(join(repo, "ai-code-agents/claude/commands", name)), name)
 })
 
@@ -54,7 +54,7 @@ test("the review comes from an agent that wrote none of the code, and the loop i
 test("files outside the task stop the run before any commit, and only the user decides about them", () => {
   const text = read()
   const before = between(text, "## 0. Preconditions", "## 1. Commit")
-  assert.match(before, /If the worktree holds any file that is not tied to this task or the scope note, stop before any commit with a `DECISION` line that names each file/)
+  assert.match(before, /If the worktree holds any changed or untracked file that is not tied to this task or the scope note, stop before any commit with a `DECISION` line that names each file/)
   assert.match(before, /include it in this PR, or move it out themselves, then `\/ship` again/)
   assert.match(before, /Never stash, move, delete or commit such a file without that answer\./)
   assert.match(before, /If one appears later in the run, stop the same way\./)
@@ -111,7 +111,7 @@ test("after setup, the command and every script the git and PR skills call are r
 let hasOmp = true
 try { execFileSync("omp", ["--version"], { stdio: "ignore" }) } catch { hasOmp = false }
 
-test("a real omp lists ship as a command from that folder", { skip: !hasOmp && "omp is not installed", timeout: 120000 }, async () => {
+test("a real omp lists ship and land as commands from that folder", { skip: !hasOmp && "omp is not installed", timeout: 120000 }, async () => {
   const { dir, home } = install()
   const work = join(dir, "work")
   mkdirSync(work)
@@ -129,9 +129,11 @@ test("a real omp lists ship as a command from that folder", { skip: !hasOmp && "
     const resp = await waitFor((e) => e.type === "response" && e.id === "c", "the command list")
     assert.equal(resp.success, true, JSON.stringify(resp))
     const commands = resp.data.commands
-    const ship = commands.filter((c) => c.name === "ship")
-    assert.equal(ship.length, 1, JSON.stringify(commands.map((c) => c.name)))
-    assert.equal(ship[0].source, "file", JSON.stringify(ship[0]))
+    for (const name of ["ship", "land"]) {
+      const found = commands.filter((c) => c.name === name)
+      assert.equal(found.length, 1, JSON.stringify(commands.map((c) => c.name)))
+      assert.equal(found[0].source, "file", JSON.stringify(found[0]))
+    }
   } finally {
     omp.kill()
     rmSync(dir, { recursive: true, force: true })

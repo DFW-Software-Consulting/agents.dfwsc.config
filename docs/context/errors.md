@@ -371,3 +371,11 @@ Newest first. Before proposing a fix, search here for the failure's signature; a
 - Tried and failed: clearing variables assigned once on the same line (a word denylist and a text search for the name) and excepting a quoted-variable `DELETE`. Both were reviewed before push and allowed commands that expand to a PR merge: a computed name (`export "$x=..."`), a sourcing command after `!`, `time` or `noglob`, zsh `"$name[@]"`, unquoted flag values that move the endpoint, and `-i=t` hiding a later `-X`. Do not resolve shell variables by text.
 - Guard: `tests/run-merge-gate-tests.sh` ("forms that text-based variable resolution got wrong").
 - Date: 2026-12-31
+
+## A half-removed nested worktree looks clean
+- Signature: `git -C <primary>/worktrees/<slug> status` is clean although the folder has lost its `.git` file and other files.
+- Cause: without the `.git` file git walks up and answers for the primary checkout, which ignores `worktrees/`.
+- Fix: before trusting anything git says about a worktree, check that `rev-parse --show-toplevel` is that folder.
+- Guard: `run-wt-reap-tests.sh`, "half-removed nested worktree (.git gone)".
+- Status: fixed
+- Date: 2026-12-31

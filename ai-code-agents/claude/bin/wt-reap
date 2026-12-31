@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # wt-reap: report which git worktrees of one repository are safe to remove; optionally remove them.
 # Usage:  wt-reap [--repo <path>] [--apply] [--include-ignored] [--json]
+#         wt-reap [--repo <path>] --pr <n> [--apply] [--json]
 #   --repo             the repository to inspect (default: the repository containing the current directory)
 #   --apply            remove the worktrees reported REMOVABLE, one at a time, after re-checking each
 #   --include-ignored  accept ignored files outside the dependency-cache list (they are deleted with the worktree); never accepts secret-looking files
@@ -38,21 +39,30 @@
 # branch is then left in place and said so, and that is success. A failed removal is printed, left as it is, and the
 # next worktree is tried. If gh or `git worktree list` fails during a re-check, that worktree and all later ones are
 # SKIPPED, the results so far are printed, and the exit code is 10.
+# --pr <n>: land one merged pull request (the omp /land command). Judges only that PR's head branch, with or without a
+# worktree, and fast-forwards the base branch in the primary checkout. Report mode only refreshes remote-tracking refs.
+# The branch and its worktrees go only if the PR is MERGED, the local tip is exactly its head commit, the merge is on
+# origin/<base> and not reverted, no open PR uses the branch or targets it, it is not a long-lived name, and nothing is
+# uncommitted, untracked, stashed, locked, being rebased or bisected, ignored and unique (an identical separate copy of
+# a file in the primary is not unique), linked to or named by live settings, open in a process or container, or
+# modified in the last 10 minutes. The tip is saved as refs/landed/<branch> and the ref is deleted with
+# compare-and-delete. --include-ignored is refused with --pr. See the functions below for the primary update rules.
 # Env:    WT_REAP_GH_PATH  a PATH used to resolve gh; honoured ONLY when WT_REAP_TEST=1 (otherwise ignored).
 # gh runs under `env -i` with a fixed PATH and a short pass-list of variables, under a timeout.
 # exit:   0 report produced / apply finished without a failed removal, 1 a removal failed in --apply,
-#         2 usage error or not a repository, 10 gh unavailable (message `wt-reap: gh unavailable`; nothing is
-#         removed when it happens while judging).
+#         2 usage error or not a repository, 3 (--pr) the pull request is not merged, 10 gh unavailable (message
+#         `wt-reap: gh unavailable`; nothing is removed when it happens while judging). A primary checkout that
+#         could not be updated is reported and does not change the exit code.
 set -uo pipefail
 LC_ALL=C; export LC_ALL
 for _v in GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_NAMESPACE GIT_PREFIX GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES; do unset "$_v"; done
 unset _v
 export GIT_OPTIONAL_LOCKS=0   # a report must not even refresh an index
 
-USAGE="usage: wt-reap [--repo <path>] [--apply] [--include-ignored] [--json]"
+USAGE="usage: wt-reap [--repo <path>] [--apply] [--include-ignored] [--json] | wt-reap [--repo <path>] --pr <n> [--apply] [--json]"
 usage() { echo "$USAGE" >&2; exit 2; }
 
-REPO=""; APPLY=0; JSON=0; INCL=0
+REPO=""; APPLY=0; JSON=0; INCL=0; PR=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --repo) [ $# -ge 2 ] || usage; REPO="$2"; shift 2 ;;
@@ -60,10 +70,12 @@ while [ $# -gt 0 ]; do
     --apply) APPLY=1; shift ;;
     --include-ignored) INCL=1; shift ;;
     --json) JSON=1; shift ;;
+    --pr) [ $# -ge 2 ] && [[ "$2" =~ ^[1-9][0-9]*$ ]] || usage; PR="$2"; shift 2 ;;
     -h|--help) echo "$USAGE"; exit 0 ;;
     *) usage ;;
   esac
 done
+[ -z "$PR" ] || [ "$INCL" -eq 0 ] || { echo "wt-reap: --include-ignored cannot be used with --pr" >&2; exit 2; }
 
 command -v git >/dev/null 2>&1 || { echo "wt-reap: git not found" >&2; exit 2; }
 command -v timeout >/dev/null 2>&1 || { echo "wt-reap: timeout not found" >&2; exit 2; }
@@ -239,12 +251,13 @@ ignored_check() {
   # secret_scan DIR: a name-only search inside a cache (no file is read)
   secret_scan() {
     find "$1" \( -false "${sargs[@]}" \) -print0 >"$TMPD/sec" 2>"$TMPD/ferr" || { IC_REASON="cannot read an ignored directory: $(err_path "$1")"; return 1; }
-    while IFS= read -r -d '' f; do secs+=("${f#"$p"/}"); done <"$TMPD/sec"
+    while IFS= read -r -d '' f; do copy_of_primary "$f" "${f#"$p"/}" || secs+=("${f#"$p"/}"); done <"$TMPD/sec"
     return 0
   }
   for ig in "${IGNL[@]}"; do
     pfx="${ig%/}"
     if [[ "$ig" != */ ]]; then
+      copy_of_primary "$p/$pfx" "$pfx" && continue
       if is_secret_path "$pfx"; then secs+=("$pfx"); elif ! file_safe "${pfx##*/}"; then files+=("$pfx"); fi
       continue
     fi
@@ -260,6 +273,7 @@ ignored_check() {
     find "$d" "${pargs[@]}" ! -type d -print0 >"$TMPD/ign" 2>"$TMPD/ferr" || { IC_REASON="cannot read an ignored directory: $(err_path "$d")"; return; }
     while IFS= read -r -d '' f; do
       rel="${f#"$p"/}"
+      copy_of_primary "$f" "$rel" && continue
       if is_secret_path "$rel"; then secs+=("$rel"); elif ! file_safe "${rel##*/}"; then files+=("$rel"); fi
     done <"$TMPD/ign"
   done
@@ -275,12 +289,40 @@ ignored_check() {
   fi
 }
 
+# stash_names BRANCH: 0 when a stash entry names the branch, or the stash list cannot be read; SR says which.
+SR=""
+stash_names() {
+  local line
+  git -C "$MAIN" stash list --format=%gs >"$TMPD/stash" 2>/dev/null || { SR="git error: stash list failed"; return 0; }
+  while IFS= read -r line; do
+    case "$line" in "WIP on $1: "*|"On $1: "*) SR="stash entry references the branch"; return 0 ;; esac
+  done <"$TMPD/stash"
+  return 1
+}
+# state_reason INDEX PATH: SR is empty unless the worktree is locked, mid-operation or hides edits from status.
+state_reason() {
+  local p="$2" gd pre e ents
+  SR=""
+  [ "${WL[$1]}" -eq 0 ] || { SR="locked"; return; }
+  gd="$(git -C "$p" rev-parse --absolute-git-dir 2>/dev/null)" || { SR="git error: cannot find the git directory"; return; }
+  for pre in rebase-merge:"rebase in progress" rebase-apply:"rebase in progress" MERGE_HEAD:"merge in progress" \
+             CHERRY_PICK_HEAD:"cherry-pick in progress" REVERT_HEAD:"revert in progress" BISECT_LOG:"bisect in progress"; do
+    [ -e "$gd/${pre%%:*}" ] && { SR="${pre#*:}"; return; }
+  done
+  # edits hidden from status by assume-unchanged or skip-worktree: any lowercase tag, or S, in `ls-files -v`
+  git -C "$p" ls-files -v -z >"$TMPD/lsv" 2>"$TMPD/err" || { SR="git error: index listing failed"; return; }
+  mapfile -d '' -t ents <"$TMPD/lsv"
+  for e in "${ents[@]}"; do
+    case "${e:0:1}" in [a-zS]) SR="index flags hide changes (assume-unchanged or skip-worktree)"; return ;; esac
+  done
+}
+
 # evaluate INDEX: sets V (REMOVABLE|KEEP), REASON, PRN, IGN (ignored entries), OUT (of which not dependency caches),
 # META, UPGONE, TIP. When gh fails: exit 10 while judging; in the re-check sets STOPPED and returns.
 V=KEEP; REASON=""; PRN=""; IGN=0; OUT=0; META=0; UPGONE=0; TIP=""; OUTP=(); ESIG=""
 keep() { V=KEEP; REASON="$1"; }
 evaluate() {
-  local i="$1" p b tip up cwdp wtp ents e gd line n s pb pre nondef nobase cfg gp pre
+  local i="$1" p b tip up cwdp wtp n s pb nondef nobase cfg gp
   p="${WP[$i]}"; b="${WB[$i]}"; V=KEEP; REASON=""; PRN=""; IGN=0; OUT=0; META=0; UPGONE=0; TIP=""; OUTP=()
   # 1
   [ "$i" -eq 0 ] && { keep "main working tree"; return; }
@@ -337,23 +379,10 @@ evaluate() {
     [ "$nobase" -eq 0 ] || { keep "${gp}merged pull request has no base branch"; return; }
     keep "${gp}merged pull request head differs from branch tip"; return
   fi
-  # 7
-  git -C "$MAIN" stash list --format=%gs >"$TMPD/stash" 2>/dev/null || { keep "git error: stash list failed"; return; }
-  while IFS= read -r line; do
-    case "$line" in "WIP on $b: "*|"On $b: "*) keep "stash entry references the branch"; return ;; esac
-  done <"$TMPD/stash"
-  [ "${WL[$i]}" -eq 0 ] || { keep "locked"; return; }
-  gd="$(git -C "$p" rev-parse --absolute-git-dir 2>/dev/null)" || { keep "git error: cannot find the git directory"; return; }
-  for pre in rebase-merge:"rebase in progress" rebase-apply:"rebase in progress" MERGE_HEAD:"merge in progress" \
-             CHERRY_PICK_HEAD:"cherry-pick in progress" REVERT_HEAD:"revert in progress" BISECT_LOG:"bisect in progress"; do
-    [ -e "$gd/${pre%%:*}" ] && { keep "${pre#*:}"; return; }
-  done
-  # edits hidden from status by assume-unchanged or skip-worktree: any lowercase tag, or S, in `ls-files -v`
-  git -C "$p" ls-files -v -z >"$TMPD/lsv" 2>"$TMPD/err" || { keep "git error: index listing failed"; return; }
-  mapfile -d '' -t ents <"$TMPD/lsv"
-  for e in "${ents[@]}"; do
-    case "${e:0:1}" in [a-zS]) keep "index flags hide changes (assume-unchanged or skip-worktree)"; return ;; esac
-  done
+  # 7 and 8
+  ! stash_names "$b" || { keep "$SR"; return; }
+  state_reason "$i" "$p"
+  [ -z "$SR" ] || { keep "$SR"; return; }
   V=REMOVABLE
 }
 
@@ -368,6 +397,607 @@ jstr() {
 remove_cmd() {
   { printf '%q ' git -C "$MAIN" worktree remove -- "$1"; printf '&& '; printf '%q ' git -C "$MAIN" branch -d -- "$2"; } | sed 's/ $//'
 }
+
+# ---- --pr: land one merged pull request ----------------------------------------------------------
+# One verdict for the pull request's head branch, with or without a worktree. Every worktree on the branch and
+# the branch itself are removed together or not at all. All checks run for the report and again right before
+# each removal. Nothing is forced, and the tip is saved as refs/landed/<branch> before the branch ref goes.
+
+# show TEXT: TEXT on one line; quoted with %q when it holds a control character.
+show() { if [[ "$1" == *[[:cntrl:]]* ]]; then printf '%q' "$1"; else printf '%s' "$1"; fi; }
+pr_gh() { (cd "$MAIN" && timeout -k 5 30 "${PIN[@]}" "$GH_BIN" "$@" 2>/dev/null); }
+
+# pr_lookup: reads the pull request into P_STATE P_HEAD P_SHA P_BASE P_MERGE P_CROSS P_TITLE P_HEADLINES P_OIDS.
+pr_lookup() {
+  local out kind a b
+  out="$(pr_gh pr view "$PR" --json state,headRefName,headRefOid,baseRefName,mergeCommit,isCrossRepository,title,commits \
+    --jq '([.state, .headRefName, .headRefOid, .baseRefName, (.mergeCommit.oid // "-"), (.isCrossRepository | tostring)] | @tsv), ("title\t" + .title), (.commits[]? | "commit\t" + .oid + "\t" + .messageHeadline)')" || return 1
+  { IFS=$'\t' read -r P_STATE P_HEAD P_SHA P_BASE P_MERGE P_CROSS || return 1
+    P_TITLE=""; P_HEADLINES=(); P_OIDS=()
+    while IFS=$'\t' read -r kind a b; do
+      case "$kind" in title) P_TITLE="$a" ;; commit) P_OIDS+=("$a"); P_HEADLINES+=("$b") ;; esac
+    done
+  } <<<"$out"
+  [ -n "$P_STATE" ] && [ -n "$P_HEAD" ] && [ -n "$P_BASE" ] && [[ "$P_SHA" =~ ^[0-9a-f]{40,64}$ ]] || return 1
+  git check-ref-format "refs/heads/$P_HEAD" && git check-ref-format "refs/heads/$P_BASE"
+}
+
+# open_pr FLAG BRANCH: prints the number of the first open pull request with BRANCH as --head or --base.
+open_pr() { pr_gh pr list "$1" "$2" --state open --limit 100 --json number --jq '.[].number' | head -n 1; }
+
+# reverted: 0 when a commit on the base, after the merge, says it reverts this pull request.
+reverted() {
+  local h body x s q known
+  git -C "$MAIN" log --format='%H%x00%B%x00' "$P_MERGE..refs/remotes/origin/$P_BASE" >"$TMPD/revlog" 2>/dev/null || return 0
+  known=("$P_TITLE" "$P_TITLE (#$PR)" "${P_HEADLINES[@]}")
+  while IFS= read -r -d '' h && IFS= read -r -d '' body; do
+    if [[ "$body" =~ Reverts\ [A-Za-z0-9_./-]*#$PR([^0-9]|$) ]]; then return 0; fi
+    s="${body%%$'\n'*}"
+    if [[ "$s" == 'Revert "'* ]]; then
+      q="${s#Revert \"}"; q="${q%\"*}"
+      for x in "${known[@]}"; do [ "$q" = "$x" ] && return 0; done
+    fi
+    while [[ "$body" =~ This\ reverts\ commit\ ([0-9a-f]{7,64}) ]]; do
+      q="${BASH_REMATCH[1]}"; body="${body#*"This reverts commit $q"}"
+      for x in "$P_MERGE" "${P_OIDS[@]}"; do [[ "$x" == "$q"* ]] && return 0; done
+      s="$(git -C "$MAIN" log -1 --format=%s "$q" -- 2>/dev/null)" || continue
+      for x in "${known[@]}"; do [ "$s" = "$x" ] && return 0; done
+    done
+  done <"$TMPD/revlog"
+  return 1
+}
+
+# branch_held: 0 when any worktree is rebasing or bisecting the head branch; HELD_AT is that worktree.
+HELD_AT=""
+branch_held() {
+  local k gd f line
+  for ((k = 0; k < ${#WP[@]}; k++)); do
+    gd="$(git -C "${WP[k]}" rev-parse --absolute-git-dir 2>/dev/null)" || continue
+    for f in rebase-merge/head-name rebase-apply/head-name rebase-merge/update-refs BISECT_START; do
+      [ -f "$gd/$f" ] || continue
+      while IFS= read -r line || [ -n "$line" ]; do
+        if [ "${line#refs/heads/}" = "$P_HEAD" ]; then HELD_AT="${WP[k]}"; return 0; fi
+      done <"$gd/$f"
+    done
+  done
+  return 1
+}
+
+# probe P: links, settings, processes, containers and recent writes that depend on the worktree P. Prints
+# `KEEP<tab>reason` for the first thing found and `NOTE<tab>text` for anything that could not be inspected.
+probe() {
+  local recent=600 hp=() v
+  [ "$TESTMODE" -eq 1 ] && [ -n "${WT_REAP_RECENT_SECONDS:-}" ] && recent="$WT_REAP_RECENT_SECONDS"
+  while IFS= read -r -d '' v; do hp+=("$v"); done < <({ git -C "$MAIN" config -z --path --get-all core.hooksPath; git -C "$1" config -z --path --get-all core.hooksPath; } 2>/dev/null)
+  : >"$TMPD/cron"; command -v crontab >/dev/null 2>&1 && timeout 15 crontab -l >"$TMPD/cron" 2>/dev/null
+  timeout -k 5 300 python3 -I - "$1" "${HOME:-}" "$recent" "$TMPD/cron" "${hp[@]}" <<'PY'
+import glob, json, os, re, shutil, stat, subprocess, sys, time
+
+wt_arg, home, recent, cron = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
+hooks_paths = sys.argv[5:]
+wt = os.path.realpath(wt_arg)
+CACHES = {"node_modules", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".gradle", "venv", ".venv"}
+# Folders that hold transcripts, history and editor or browser state: they name every directory ever opened.
+STATE = {"projects", "sessions", "logs", "log", "cache", "Cache", "caches", "history", "History", "file-history", "todos",
+         "shell-snapshots", "paste-cache", "transcripts", "tmp", "backups", "debug", "telemetry", "statsig", "plans", "tasks",
+         "jobs", "node_modules", "workspaceStorage", "globalStorage", "Local Storage", "IndexedDB", "Session Storage"}
+SETTINGS = (".json", ".jsonc", ".yaml", ".yml", ".toml", ".ini", ".conf", ".cfg", ".env", ".service", ".timer", ".socket",
+            ".path", ".mount", ".desktop", ".sh", ".zsh")
+
+
+def one_line(s):
+    return "".join(c if c.isprintable() else repr(c)[1:-1] for c in s)
+
+
+def keep(reason):
+    print("KEEP\t" + one_line(reason))
+    sys.exit(0)
+
+
+def note(text):
+    print("NOTE\t" + one_line(text))
+
+
+def inside(path, top=wt):
+    return path == top or path.startswith(top + os.sep)
+
+
+spellings = {wt, os.path.abspath(wt_arg)}
+for p in list(spellings):
+    if home and inside(p, home):
+        rel = p[len(home):]
+        spellings.update(prefix + rel for prefix in ("~", "$HOME", "${HOME}", "%h"))
+needle = re.compile(b"(?:" + b"|".join(re.escape(os.fsencode(s)) for s in spellings) + rb")(?![A-Za-z0-9._-])")
+
+
+def names_it(path):
+    try:
+        st = os.stat(path)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > 1 << 20:
+            return False
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError:
+        return False
+    if os.path.basename(path) == ".claude.json":
+        # The per-project history in this file names every directory ever opened; only server settings count.
+        try:
+            doc = json.loads(data)
+            data = json.dumps([doc.get("mcpServers")] + [v.get("mcpServers") for v in doc.get("projects", {}).values()]).encode()
+        except (ValueError, AttributeError):
+            pass
+    return needle.search(data) is not None
+
+
+def link_into(path):
+    """True when any hop of the link chain at path lies inside the worktree."""
+    cur = path
+    for _ in range(40):
+        try:
+            target = os.readlink(cur)
+        except OSError:
+            return False
+        nxt = os.path.join(os.path.dirname(cur), target)
+        nxt = os.path.join(os.path.realpath(os.path.dirname(nxt)), os.path.basename(nxt))
+        nxt = os.path.normpath(nxt)
+        if inside(nxt) or inside(os.path.realpath(nxt)):
+            return True
+        if not os.path.islink(nxt):
+            return False
+        cur = nxt
+    return False
+
+
+if shutil.which("git"):
+    for hp in hooks_paths:
+        if os.path.isabs(hp) and inside(os.path.realpath(hp)):
+            keep("live link: core.hooksPath points at " + hp)
+if os.path.getsize(cron) and names_it(cron):
+    keep("named in the crontab")
+
+real_home = os.path.realpath(home) if home else ""
+deadline = time.monotonic() + 120
+queue, seen = [], set()
+
+
+def add(path, in_bin, state, linked=False):
+    real = os.path.realpath(path)
+    # Never walk the worktree itself. A link to a folder that holds it, or the whole home directory, is not followed.
+    if inside(real) or (linked and (inside(wt, real) or (real_home and inside(real_home, real)))):
+        return
+    queue.append((real, in_bin, state))
+
+
+def check_file(path, name, in_bin):
+    if (name.endswith(SETTINGS) or in_bin) and names_it(path):
+        keep("named in " + path)
+
+
+if home:
+    roots = [os.path.join(home, r) for r in (".omp", ".agents", ".config", ".local/bin", ".local/share/dfwsc-stack")]
+    roots += sorted(glob.glob(os.path.join(glob.escape(home), ".claude*")))
+    check_file(os.path.join(home, ".gitconfig"), ".gitconfig.conf", False)
+    for root in roots:
+        in_bin = root.endswith(".local/bin")
+        if os.path.islink(root) and link_into(root):
+            keep("live link: " + root + " points into it")
+        if os.path.isdir(root):
+            add(root, in_bin, False)
+        elif os.path.isfile(root):
+            check_file(root, os.path.basename(root), in_bin)
+while queue:
+    if time.monotonic() > deadline:
+        keep("the link scan did not finish in 120s")
+    top, in_bin, state = queue.pop()
+    try:
+        ident = os.stat(top)
+        if (ident.st_dev, ident.st_ino) in seen:
+            continue
+        seen.add((ident.st_dev, ident.st_ino))
+        entries = list(os.scandir(top))
+    except PermissionError:
+        note("not scanned for links (unreadable): " + top)
+        continue
+    except OSError:
+        continue
+    for e in entries:
+        try:
+            if e.is_symlink():
+                if link_into(e.path):
+                    keep("live link: " + e.path + " points into it")
+                if e.is_dir():
+                    add(e.path, in_bin, state or e.name in STATE, True)
+                elif not state:
+                    check_file(e.path, e.name, in_bin)
+            elif e.is_dir(follow_symlinks=False):
+                add(e.path, in_bin, state or e.name in STATE)
+            elif not state and e.is_file(follow_symlinks=False):
+                check_file(e.path, e.name, in_bin)
+        except OSError:
+            continue
+
+# processes: working directory, program, open files, mapped files, and arguments that name a path inside
+unknown = 0
+# This check's own parents carry the path in their arguments; their directory and open files still count.
+parents, cur = set(), os.getppid()
+while cur > 1 and cur not in parents:
+    parents.add(cur)
+    try:
+        with open("/proc/%d/stat" % cur, "rb") as f:
+            cur = int(f.read().rsplit(b")", 1)[1].split()[1])
+    except (OSError, ValueError, IndexError):
+        break
+for pid in os.listdir("/proc"):
+    if not pid.isdigit() or int(pid) == os.getpid():
+        continue
+    base = "/proc/" + pid
+    used = []
+    try:
+        used.append(os.readlink(base + "/cwd"))
+        used.append(os.readlink(base + "/exe"))
+    except PermissionError:
+        unknown += 1
+        continue
+    except OSError:
+        pass
+    try:
+        for fd in os.listdir(base + "/fd"):
+            try:
+                used.append(os.readlink(base + "/fd/" + fd))
+            except OSError:
+                pass
+        with open(base + "/maps", "rb") as f:
+            for line in f:
+                part = line.rstrip(b"\n").split(None, 5)
+                if len(part) == 6:
+                    used.append(os.fsdecode(part[5]).replace("\\012", "\n"))
+        if int(pid) not in parents:
+            with open(base + "/cmdline", "rb") as f:
+                used += [os.fsdecode(a) for a in f.read().split(b"\0")]
+    except PermissionError:
+        unknown += 1
+    except OSError:
+        pass
+    if any(inside(u) for u in used):
+        keep("in use by process " + pid)
+if unknown:
+    note("%d processes could not be inspected (unknown)" % unknown)
+
+if shutil.which("docker"):
+    def docker(*args):
+        return subprocess.run(("docker",) + args, capture_output=True, text=True, timeout=30, check=True).stdout
+    try:
+        ids = docker("ps", "-aq").split()
+        for c in json.loads(docker("inspect", *ids) or "[]") if ids else []:
+            for m in c.get("Mounts") or []:
+                src = m.get("Source") or ""
+                if src and inside(os.path.realpath(src)):
+                    keep("bind-mounted by docker container " + c.get("Name", "?").lstrip("/"))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        note("docker mounts could not be inspected (unknown)")
+
+if recent > 0:
+    limit = time.time() - recent
+    for top, dirs, files in os.walk(wt):
+        dirs[:] = [d for d in dirs if d != ".git" and d not in CACHES]
+        for name in files:
+            if name == ".git":
+                continue
+            try:
+                if os.lstat(os.path.join(top, name)).st_mtime > limit:
+                    keep("modified in the last %d minutes: %s (rerun later)" % (max(1, recent // 60), os.path.relpath(os.path.join(top, name), wt)))
+            except OSError:
+                continue
+PY
+}
+
+# copy_of_primary ABSFILE REL: 0 when the ignored file is a second, identical regular file of the primary's.
+# A symlink or the same file under another name does not count.
+copy_of_primary() {
+  [ -n "$PR" ] || return 1
+  local mine="$1" theirs="$MAIN/$2"
+  [ -f "$mine" ] && [ ! -L "$mine" ] && [ -f "$theirs" ] && [ ! -L "$theirs" ] && [ ! "$mine" -ef "$theirs" ] && cmp -s -- "$mine" "$theirs"
+}
+
+# worktree_reason INDEX: WR is empty when that worktree is safe to remove, else why not.
+WR=""; NOTES=()
+worktree_reason() {
+  local i="$1" p wtp cwdp gd top cdir e ents kind text probe_out
+  p="${WP[i]}"; WR=""
+  case "$p" in *-main) WR="path ends in -main"; return ;; esac
+  wtp="$(cd -P -- "$p" 2>/dev/null && pwd -P)"
+  [ -n "$wtp" ] || { WR="worktree directory is missing (run: git worktree prune)"; return; }
+  cwdp="$(pwd -P)"
+  if [ "$cwdp" = "$wtp" ] || [[ "$cwdp" == "$wtp"/* ]]; then WR="current directory is inside it"; return; fi
+  # without its .git file a nested worktree answers as the primary checkout, which would look clean
+  top="$(git -C "$p" rev-parse --show-toplevel 2>/dev/null)"
+  cdir="$(git -C "$p" rev-parse --git-common-dir 2>/dev/null)"
+  { [ -f "$p/.git" ] && [ "$top" -ef "$p" ] && (cd "$p" && [ "$cdir" -ef "$(git -C "$MAIN" rev-parse --absolute-git-dir)" ]); } \
+    || { WR="the .git link is missing or points elsewhere (half-removed?)"; return; }
+  read_status "$p" || { WR="git error: status failed"; return; }
+  if [ "$ST_DIRTY" -ne 0 ]; then
+    if git -C "$p" status --porcelain=v1 --untracked-files=no | grep -qv '^ D'; then WR="uncommitted changes"
+    else WR="tracked files are missing (a removal may have been interrupted)"; fi
+    return
+  fi
+  [ "$ST_UNTR" -eq 0 ] || { WR="untracked files"; return; }
+  ignored_check "$p"
+  [ -z "$IC_REASON" ] || { WR="$IC_REASON"; return; }
+  state_reason "$i" "$p"
+  [ -z "$SR" ] || { WR="$SR"; return; }
+  gd="$(git -C "$p" rev-parse --absolute-git-dir)"
+  [ ! -e "$gd/index.lock" ] || { WR="git lock file present (index.lock)"; return; }
+  command -v python3 >/dev/null 2>&1 || { WR="python3 not found: cannot check links and processes"; return; }
+  probe_out="$(probe "$p")" || { WR="the link and process check failed"; return; }
+  while IFS=$'\t' read -r kind text; do
+    case "$kind" in KEEP) WR="$text" ;; NOTE) NOTES+=("$text") ;; esac
+  done <<<"$probe_out"
+}
+
+# branch_reason: BR is empty when the branch itself may go. TIP is its tip, empty when there is no local branch.
+BR=""; TIP=""
+branch_reason() {
+  local mine n count subjects
+  BR=""
+  TIP="$(git -C "$MAIN" rev-parse --verify -q "refs/heads/$P_HEAD^{commit}" 2>/dev/null)"
+  [ -n "$TIP" ] || return 0
+  case "$P_HEAD" in
+    "$DEFBR") BR="default branch"; return ;;
+    "$P_BASE"|main|master|trunk|dev|develop|staging|production|release/*) BR="long-lived branch"; return ;;
+  esac
+  if [ "$TIP" != "$P_SHA" ]; then
+    if count="$(git -C "$MAIN" rev-list --count "$P_SHA..$TIP" 2>/dev/null)" && [ "$count" -gt 0 ]; then
+      subjects="$(git -C "$MAIN" log -3 --format=%s "$P_SHA..$TIP" | tr '\n' ';')"
+      BR="branch tip ${TIP:0:7} is not the PR head ${P_SHA:0:7}: $count commit(s) not in the PR (${subjects%;})"
+    else BR="branch tip ${TIP:0:7} is not the PR head ${P_SHA:0:7}"; fi
+    return
+  fi
+  n="$(open_pr --head "$P_HEAD")" || { BR="gh unavailable"; STOPPED="gh unavailable"; return; }
+  [ -z "$n" ] || { BR="open pull request #$n uses the branch"; return; }
+  n="$(open_pr --base "$P_HEAD")" || { BR="gh unavailable"; STOPPED="gh unavailable"; return; }
+  [ -z "$n" ] || { BR="the branch is the base of open pull request #$n"; return; }
+  [ "$FETCHED" -eq 1 ] || { BR="git fetch failed: cannot check the merge on origin/$P_BASE"; return; }
+  git -C "$MAIN" merge-base --is-ancestor "$P_MERGE" "refs/remotes/origin/$P_BASE" 2>/dev/null \
+    || { BR="the merge commit ${P_MERGE:0:7} is not on origin/$P_BASE"; return; }
+  ! reverted || { BR="the merge was reverted on origin/$P_BASE"; return; }
+  ! stash_names "$P_HEAD" || { BR="$SR"; return; }
+  [ "${WB[0]}" != "$P_HEAD" ] || { BR="checked out in the primary checkout"; return; }
+  ! branch_held || { BR="being rebased or bisected in $HELD_AT"; return; }
+}
+
+# pr_judge: fills E_PATH/E_REASON for the branch's linked worktrees, BR, and OK (1 when all of it may be removed).
+E_PATH=(); E_REASON=(); OK=0
+pr_judge() {
+  local k
+  E_PATH=(); E_REASON=(); OK=0; NOTES=()
+  branch_reason
+  [ -z "$STOPPED" ] || return 0
+  OK=1; [ -z "$BR" ] || OK=0
+  for ((k = 1; k < ${#WP[@]}; k++)); do
+    [ "${WB[k]}" = "$P_HEAD" ] || continue
+    if [ -n "$BR" ]; then WR=""; worktree_reason "$k"; [ -n "$WR" ] || WR="$BR"; else worktree_reason "$k"; fi
+    E_PATH+=("${WP[k]}"); E_REASON+=("$WR"); [ -z "$WR" ] || OK=0
+  done
+  if [ "$OK" -eq 0 ] && [ -z "$BR" ]; then BR="kept with its worktree"; fi
+}
+
+# prim_decide: PA (update|current|blocked), PWHY, PFILES (overlapping paths), OLD and NEW.
+PA=""; PWHY=""; PFILES=(); OLD=""; NEW=""; PCMD=0
+prim_block() { PA=blocked; PWHY="$1"; PCMD="${2:-1}"; }
+prim_decide() {
+  local cur gd f path q rec meta type parts i mod_list ents
+  local -A head=() mod=() hit=()
+  PA=""; PWHY=""; PFILES=(); PCMD=0
+  [ "$(git -C "$MAIN" rev-parse --is-bare-repository)" = false ] || { prim_block "the primary repository is bare" 0; return; }
+  cur="$(git -C "$MAIN" symbolic-ref -q --short HEAD)" || cur="(detached)"
+  [ "$cur" = "$P_BASE" ] || { prim_block "the primary checkout is on $cur, not $P_BASE" 0; return; }
+  [ "$FETCHED" -eq 1 ] || { prim_block "git fetch failed"; return; }
+  OLD="$(git -C "$MAIN" rev-parse --verify -q HEAD)"; NEW="$(git -C "$MAIN" rev-parse --verify -q "refs/remotes/origin/$P_BASE")"
+  [ -n "$OLD" ] && [ -n "$NEW" ] || { prim_block "cannot read HEAD or origin/$P_BASE"; return; }
+  [ "$OLD" != "$NEW" ] || { PA=current; return; }
+  ! git -C "$MAIN" merge-base --is-ancestor "$NEW" "$OLD" || { prim_block "$P_BASE has commits that are not on origin/$P_BASE" 0; return; }
+  git -C "$MAIN" merge-base --is-ancestor "$OLD" "$NEW" || { prim_block "$P_BASE has diverged from origin/$P_BASE; cannot fast-forward"; return; }
+  gd="$(git -C "$MAIN" rev-parse --absolute-git-dir)"
+  for f in rebase-merge rebase-apply MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD BISECT_LOG index.lock; do
+    [ ! -e "$gd/$f" ] || { prim_block "a git operation is in progress ($f)"; return; }
+  done
+  # A fast-forward silently overwrites ignored files, so every incoming path is compared with what is on disk.
+  while IFS= read -r -d '' rec; do
+    meta="${rec%%$'\t'*}"; path="${rec#*$'\t'}"; read -r _ type _ <<<"$meta"; head["$path"]="$type"
+  done < <(git -C "$MAIN" ls-tree -r -t -z --full-tree HEAD)
+  git -C "$MAIN" status --porcelain=v1 -z --no-renames --untracked-files=no >"$TMPD/pmod" || { prim_block "git status failed"; return; }
+  mapfile -d '' -t mod_list <"$TMPD/pmod"
+  for rec in "${mod_list[@]}"; do mod["${rec:3}"]=1; done
+  git -C "$MAIN" ls-files -v -z >"$TMPD/plsv" || { prim_block "git ls-files failed"; return; }
+  mapfile -d '' -t ents <"$TMPD/plsv"
+  for rec in "${ents[@]}"; do case "${rec:0:1}" in [a-zS]) mod["${rec:2}"]=1 ;; esac; done
+  git -C "$MAIN" diff --name-only -z --no-renames "$OLD" "$NEW" >"$TMPD/incoming" || { prim_block "git diff failed"; return; }
+  while IFS= read -r -d '' path; do
+    IFS=/ read -r -d '' -a parts < <(printf '%s\0' "$path")
+    q=""
+    for ((i = 0; i < ${#parts[@]}; i++)); do
+      q="${q:+$q/}${parts[i]}"
+      [ -e "$MAIN/$q" ] || [ -L "$MAIN/$q" ] || break
+      [ "${head[$q]:-}" != commit ] || break
+      if [ -n "${mod[$q]:-}" ]; then hit["$q"]=1; break; fi
+      if [ -d "$MAIN/$q" ] && [ ! -L "$MAIN/$q" ]; then
+        [ "$i" -eq $(( ${#parts[@]} - 1 )) ] || continue
+        # a directory where a file arrives: safe only when every file in it is tracked and clean
+        while IFS= read -r -d '' f; do
+          f="${f#"$MAIN"/}"; { [ -n "${head[$f]:-}" ] && [ -z "${mod[$f]:-}" ]; } || hit["$f"]=1
+        done < <(find "$MAIN/$q" ! -type d -print0)
+      elif [ -z "${head[$q]:-}" ] || [ "${head[$q]}" = tree ]; then hit["$q"]=1; break
+      fi
+    done
+  done <"$TMPD/incoming"
+  if [ "${#hit[@]}" -gt 0 ]; then
+    PFILES=("${!hit[@]}"); prim_block "incoming changes would touch local files"; return
+  fi
+  PA=update
+}
+prim_cmd() { printf '%q ' git -C "$MAIN" pull --ff-only origin "$P_BASE" | sed 's/ $//'; }
+prim_files() { local f out=""; for f in "${PFILES[@]}"; do out="$out${out:+, }$(show "$f")"; done; printf '%s' "$out"; }
+prim_lines() {
+  case "$PA" in
+    update) echo "primary: would update ${OLD:0:7}..${NEW:0:7}" ;;
+    updated) echo "primary: $P_BASE updated ${OLD:0:7}..${NEW:0:7}" ;;
+    current) echo "primary: $P_BASE is up to date" ;;
+    blocked)
+      echo "primary: NOT UPDATED: $(show "$PWHY")"
+      [ "${#PFILES[@]}" -eq 0 ] || echo "  overlapping files: $(prim_files)"
+      [ "$PCMD" -eq 0 ] || echo "run yourself: $(prim_cmd)" ;;
+  esac
+}
+
+# save_tip: keeps TIP reachable as refs/landed/<branch> without ever moving an existing saved ref.
+SAVED=""
+save_tip() {
+  local ref have
+  for ref in "refs/landed/$P_HEAD" "refs/landed/$P_HEAD-${TIP:0:12}" "refs/landed/_/$TIP"; do
+    have="$(git -C "$MAIN" rev-parse --verify -q "$ref")" || have=""
+    if [ "$have" = "$TIP" ] || { [ -z "$have" ] && git -C "$MAIN" update-ref "$ref" "$TIP" "" 2>/dev/null; }; then SAVED="$ref"; return 0; fi
+  done
+  return 1
+}
+restore_cmd() {
+  if [[ "$P_HEAD" == -* ]]; then printf '%q ' git -C "$MAIN" update-ref "refs/heads/$P_HEAD" "$1"
+  else printf '%q ' git -C "$MAIN" branch "$P_HEAD" "$1"; fi | sed 's/ $//'
+}
+
+pr_main() {
+  local k idx i p j=0 nfail=0 nskip=0 rc=0 verdict why restore="" bres="" berr="" hadbranch=1 n seen text
+  local paths=() reasons=() res=() errs=() notes=()
+  if ! pr_lookup; then gh_unavailable; fi
+  if [ "$P_STATE" != MERGED ] || [ "$P_MERGE" = - ]; then
+    why="pull request #$PR is not merged (state $P_STATE); nothing changed"
+    if [ "$JSON" -eq 1 ]; then printf '[{"pr":%s,"verdict":"KEEP","reason":%s}]\n' "$PR" "$(jstr "$why")"; else echo "wt-reap: $why"; fi
+    exit 3
+  fi
+  FETCHED=1; git -C "$MAIN" fetch --prune --quiet origin >/dev/null 2>"$TMPD/fetch" || FETCHED=0
+  pr_judge
+  [ -z "$STOPPED" ] || gh_unavailable
+  paths=("${E_PATH[@]}"); reasons=("${E_REASON[@]}"); notes=("${NOTES[@]}")
+  [ -n "$TIP" ] || hadbranch=0
+  local tip0="$TIP" ok0="$OK" br0="$BR"
+  prim_decide
+  if [ "$JSON" -eq 0 ]; then
+    echo "PR #$PR $P_HEAD -> $P_BASE merged ${P_MERGE:0:7}"
+    for ((k = 0; k < ${#paths[@]}; k++)); do
+      if [ -z "${reasons[k]}" ] && [ "$ok0" -eq 1 ]; then echo "REMOVABLE $(show "${paths[k]}") $P_HEAD pr=$PR"
+      else echo "KEEP $(show "${paths[k]}") $P_HEAD $(show "${reasons[k]}")"; fi
+    done
+    if [ "${#paths[@]}" -eq 0 ]; then
+      if [ "$hadbranch" -eq 0 ]; then echo "none - $P_HEAD: no local branch or worktree"
+      elif [ "$ok0" -eq 1 ]; then echo "REMOVABLE - $P_HEAD pr=$PR"
+      else echo "KEEP - $P_HEAD $(show "$br0")"; fi
+    fi
+    if [ "$APPLY" -eq 0 ]; then
+      if [ "$ok0" -eq 1 ] && [ "$hadbranch" -eq 1 ]; then
+        for p in "${paths[@]}"; do echo "would run: $(printf '%q ' git -C "$MAIN" worktree remove -- "$p" | sed 's/ $//')"; done
+        echo "would save the tip as refs/landed/$P_HEAD and delete branch $P_HEAD"
+      fi
+      prim_lines
+    fi
+  fi
+
+  if [ "$APPLY" -eq 1 ] && [ "$ok0" -eq 1 ] && [ "$hadbranch" -eq 1 ]; then
+    PHASE2=1
+    # recheck: the whole judgement again, against the same pull request, head and tip
+    recheck() {
+      local head="$P_HEAD" sha="$P_SHA" base="$P_BASE" merge="$P_MERGE" cross="$P_CROSS"
+      load_list || { STOPPED="git worktree list failed during the re-check"; return 1; }
+      pr_lookup || { STOPPED="gh unavailable during the re-check"; P_HEAD="$head"; P_SHA="$sha"; P_BASE="$base"; P_MERGE="$merge"; P_CROSS="$cross"; return 1; }
+      [ "$P_STATE" = MERGED ] && [ "$P_HEAD" = "$head" ] && [ "$P_SHA" = "$sha" ] && [ "$P_BASE" = "$base" ] \
+        || { why="the pull request changed"; P_HEAD="$head"; P_SHA="$sha"; P_BASE="$base"; return 1; }
+      pr_judge
+      [ -z "$STOPPED" ] || return 1
+      [ "$TIP" = "$tip0" ] || { why="the branch tip moved"; return 1; }
+      [ "$OK" -eq 1 ] && return 0
+      why="$BR"; for n in "${E_REASON[@]}"; do [ -z "$n" ] || why="$n"; done
+      return 1
+    }
+    local stop=""
+    for ((k = 0; k < ${#paths[@]}; k++)); do
+      p="${paths[k]}"; why=""
+      if [ -n "$stop" ]; then res[k]=skipped; errs[k]="$stop"; nskip=$((nskip + 1)); continue; fi
+      if ! recheck; then
+        stop="changed since the report: ${why:-$STOPPED}"; res[k]=skipped; errs[k]="$stop"; nskip=$((nskip + 1))
+        [ "$JSON" -eq 1 ] || echo "SKIPPED $(show "$p") $P_HEAD: $(show "$stop")"
+        continue
+      fi
+      idx=-1; for ((i = 1; i < ${#WP[@]}; i++)); do [ "${WP[i]}" = "$p" ] && [ "${WB[i]}" = "$P_HEAD" ] && idx="$i"; done
+      if [ "$idx" -lt 0 ]; then res[k]=skipped; errs[k]="no longer listed with that branch"; nskip=$((nskip + 1)); continue; fi
+      read_status "$p"
+      rm_ex=(); [ "$META" -eq 1 ] && rm_ex=(-c "core.excludesFile=$IGNFILE")
+      if git -C "$MAIN" "${rm_ex[@]}" worktree remove -- "$p" >"$TMPD/out" 2>&1; then
+        res[k]=removed; [ "$JSON" -eq 1 ] || echo "removed $(show "$p")"
+      else
+        res[k]=failed; errs[k]="git worktree remove failed: $(head -c 400 "$TMPD/out" | tr '\n' ' ')"; nfail=$((nfail + 1)); stop="another worktree of the branch was not removed"
+        [ "$JSON" -eq 1 ] || echo "FAILED $(show "$p") $P_HEAD: ${errs[k]}"
+      fi
+    done
+    why=""
+    if [ -n "$stop" ]; then bres=kept; berr="$stop"
+    elif ! recheck; then bres=skipped; berr="changed since the report: ${why:-$STOPPED}"; nskip=$((nskip + 1))
+    else
+      for n in "${WB[@]}"; do [ "$n" != "$P_HEAD" ] || { bres=kept; berr="still checked out in a worktree"; }; done
+      if [ -z "$bres" ]; then
+        if ! save_tip; then bres=failed; berr="could not save the tip under refs/landed"; nfail=$((nfail + 1))
+        elif ! git -C "$MAIN" update-ref -d "refs/heads/$P_HEAD" "$tip0" >"$TMPD/out" 2>&1; then
+          bres=failed; berr="git would not delete the branch: $(head -c 400 "$TMPD/out" | tr '\n' ' ')"; nfail=$((nfail + 1))
+        else bres=deleted; restore="$(restore_cmd "$tip0")"; fi
+      fi
+    fi
+    if [ "$JSON" -eq 0 ]; then
+      if [ "$bres" = deleted ]; then echo "deleted branch $P_HEAD (tip saved as $SAVED)"; echo "restore: $restore"
+      else echo "branch $P_HEAD ${bres}: $(show "$berr")"; fi
+    fi
+    PHASE2=0
+  fi
+
+  if [ "$APPLY" -eq 1 ]; then
+    # the pull uses the ref that was just compared (from ".", no second download), so nothing unchecked arrives
+    prim_decide
+    if [ "$PA" = update ]; then
+      if git -C "$MAIN" -c merge.autoStash=false -c pull.rebase=false pull --quiet --ff-only --no-autostash . "refs/remotes/origin/$P_BASE" >"$TMPD/out" 2>&1; then PA=updated
+      else prim_block "git pull refused: $(head -n 1 "$TMPD/out")"; fi
+    fi
+    [ "$JSON" -eq 1 ] || prim_lines
+  fi
+  [ "$nfail" -eq 0 ] || rc=1
+  [[ "$STOPPED" != gh* ]] || { rc=10; echo "wt-reap: gh unavailable" >&2; }
+
+  seen=""; for text in "${notes[@]}"; do [[ "$seen" == *"|$text|"* ]] && continue; seen="$seen|$text|"; [ "$JSON" -eq 1 ] || echo "unknown: $text"; done
+  if [ "$JSON" -eq 1 ]; then
+    printf '['
+    if [ "${#paths[@]}" -eq 0 ]; then paths=(""); reasons=("$br0"); res=("$bres"); errs=("$berr"); [ "$hadbranch" -eq 1 ] || reasons=("no local branch or worktree"); fi
+    for ((k = 0; k < ${#paths[@]}; k++)); do
+      verdict=KEEP; [ "$ok0" -eq 1 ] && [ "$hadbranch" -eq 1 ] && verdict=REMOVABLE
+      printf '\n{"path":%s,"branch":%s,"verdict":"%s","reason":%s,"pr":%s' \
+        "$( [ -n "${paths[k]}" ] && jstr "${paths[k]}" || printf null )" "$(jstr "$P_HEAD")" "$verdict" \
+        "$( [ "$verdict" = KEEP ] && jstr "${reasons[k]}" || printf null )" "$PR"
+      if [ "$APPLY" -eq 1 ]; then
+        printf ',"result":%s,"error":%s,"branch_result":%s,"restore":%s' \
+          "$( [ -n "${res[k]:-}" ] && jstr "${res[k]}" || printf null )" "$( [ -n "${errs[k]:-}" ] && jstr "${errs[k]}" || printf null )" \
+          "$( [ -n "$bres" ] && jstr "$bres" || printf null )" "$( [ -n "$restore" ] && jstr "$restore" || printf null )"
+      fi
+      printf '},'
+    done
+    verdict="$PA"; [ "$PA" = update ] && verdict="would update"; [ "$PA" = blocked ] && verdict="not updated"
+    printf '\n{"path":%s,"primary":"%s","reason":%s,"files":[' "$(jstr "$MAIN")" "$verdict" "$( [ -n "$PWHY" ] && jstr "$PWHY" || printf null )"
+    for ((k = 0; k < ${#PFILES[@]}; k++)); do [ "$k" -eq 0 ] || printf ','; jstr "${PFILES[k]}"; done
+    printf '],"command":%s}\n]\n' "$( [ "$PCMD" -eq 1 ] && jstr "$(prim_cmd)" || printf null )"
+  else
+    for ((k = 0; k < ${#paths[@]}; k++)); do
+      [ -d "${paths[k]}" ] && echo "left: worktree $(show "${paths[k]}")"
+    done
+    git -C "$MAIN" show-ref --verify -q "refs/heads/$P_HEAD" && echo "left: local branch $P_HEAD"
+    [ "$P_CROSS" = false ] && git -C "$MAIN" show-ref --verify -q "refs/remotes/origin/$P_HEAD" && echo "left: remote branch origin/$P_HEAD"
+    if [ "$APPLY" -eq 1 ]; then echo "wt-reap: PR #$PR done (failed $nfail, skipped $nskip)"; else echo "wt-reap: PR #$PR (report only; only remote-tracking refs were refreshed)"; fi
+  fi
+  exit "$rc"
+}
+[ -z "$PR" ] || pr_main
 
 # ---- phase 1: judge every linked worktree (nothing is printed until gh has answered for all) -----
 N="${#WP[@]}"

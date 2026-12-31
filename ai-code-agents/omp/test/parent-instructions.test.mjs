@@ -183,3 +183,17 @@ test("a single problem is refused with its exact text, not the several-problems 
   const r = await task({ i: "x", context: "shared", tasks: [{ agent: "executor", task: body }] })
   assert.equal(r.reason, "[claude-hook-bridge] Task call: item 1 for agent `executor` needs a `Model reason:` line explaining why a small agent is insufficient. Add it on its own line, not at the end of another sentence, in that item's `task` or the shared `context`: `Model reason: <why a small agent cannot do this>` (replace the placeholder with a real reason of at least four words; no placeholders or fenced examples).")
 })
+
+test("ordinary replies are answered directly; reply-drafter and /expand are opt-in", () => {
+  const rule = append.split("\n").find((l) => l.startsWith("**Ordinary replies:**"))
+  assert.match(rule, /answer directly/)
+  assert.match(rule, /at most 1000 characters/)
+  assert.match(rule, /never send a bare marker/)
+  assert.match(rule, /`reply-drafter` and `\/expand` are opt-in/)
+  assert.doesNotMatch(append, /delegate\s+to\s+blocking\s+`reply-drafter`/i)
+  assert.match(readFileSync(join(root, "agents/reply-drafter.md"), "utf8"), /^description: 'Opt-in: .*only when JC asks/m)
+})
+
+test("general-purpose loads no MCP servers", () => {
+  assert.match(readFileSync(join(root, "agents/general-purpose.md"), "utf8").split("\n---\n")[0], /^mcp: none$/m)
+})

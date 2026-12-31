@@ -1,6 +1,6 @@
 ---
 name: reply-drafter
-description: 'Drafts every ordinary user-facing reply for the main session, saves the full text privately through the host, and hands back only a bounded preview. Use for each ordinary final answer, including short replies; native "expand" requests are handled by the host.'
+description: 'Opt-in: drafts a reply and saves it privately for /expand. Use only when JC asks for it.'
 tools: hidden_reply_save
 mcp: none
 model: "@sub-work, @claude-work"

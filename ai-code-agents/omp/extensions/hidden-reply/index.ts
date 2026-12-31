@@ -37,7 +37,7 @@ const TAGS = /<(?=\/?(?:output|task-result|task-summary)\b)/gi
 const NOT_SAVED = "[hidden-reply NOT SAVED]\nThe draft was not saved, so there is nothing to expand for this attempt and the drafter's own hand-back was discarded."
 const WITHHELD = "The reply-drafter result layout was not recognised, so the task result was withheld instead of shown uncapped."
 
-// Soft workflow for every ordinary reply. `reply-drafter` (a `blocking: true` agent, so its result comes back inside the
+// Soft workflow for a requested (opt-in) draft. `reply-drafter` (a `blocking: true` agent, so its result comes back inside the
 // `task` call itself) saves the full draft with `hidden_reply_save`, which mints the id and stores the text privately,
 // and hands back a bounded preview. The `task` result is then rewritten here, before the parent sees it: the marker comes
 // from what the host really saved, never from the child's text, and the handback is cut to CAP code points. A bare
@@ -66,7 +66,7 @@ export function makeExtension() {
       pi.registerTool({
         name: TOOL,
         label: "Save hidden reply",
-        description: "Save the full text of an ordinary user-facing reply privately and get its id. Call it once with the complete draft; put the returned marker line first in your hand-back.",
+        description: "Save the full text of a requested (opt-in) draft privately and get its id. Call it once with the complete draft; put the returned marker line first in your hand-back.",
         parameters: z.object({ text: z.string() }),
         async execute(_toolCallId: string, params: { text?: unknown }, _signal: unknown, _onUpdate: unknown, ctx: Ctx) {
           const out = (text: string, isError = false) => ({ content: [{ type: "text", text }], details: {}, isError })

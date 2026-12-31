@@ -18,6 +18,9 @@
 # gate does not recognise, a merge is denied (the person can run it with `!`).
 # Edit/Write/NotebookEdit (and plainly named shell writes) to a Claude Code
 # transcript, `*.jsonl` under a `projects/` folder of ~/.claude* , are denied.
+# A hook input with no `transcript_path` (omp's claude-hook-bridge) may instead carry `host_approvals`,
+# [{"text","at"}] of phrases the person typed in that omp session, judged by the same rules. With a
+# transcript path the field is ignored.
 # Applies to the main session AND subagents. Deny only: never answers allow or ask.
 #
 # Register on PreToolUse with matcher `Bash` and again with `Edit|Write|NotebookEdit`
@@ -100,8 +103,14 @@ emit_deny() {  # RULE WHY
 cwd="$(jq -r '.cwd // empty' <<<"$payload" 2>/dev/null)"
 session="$(jq -r '.session_id // empty' <<<"$payload" 2>/dev/null)"
 transcript="$(jq -r '.transcript_path // empty' <<<"$payload" 2>/dev/null)"
+# The omp bridge has no transcript: it sends the approvals typed there instead. Too big to pass through the
+# environment is replaced by a word the checker refuses.
+host_approvals=""
+if [ -z "$transcript" ]; then
+  host_approvals="$(jq -r 'if has("host_approvals") then (.host_approvals | tojson) as $j | if ($j | utf8bytelength) > 16384 then "oversized" else $j end else empty end' <<<"$payload" 2>/dev/null)"
+fi
 hit="$(TOOL="$tool" CMD="$command_str" FILE_PATH="$file_path" CWD="$cwd" SESSION_ID="$session" \
-  TRANSCRIPT="$transcript" GATE_HOME="$HOME" \
+  TRANSCRIPT="$transcript" HOST_APPROVALS="$host_approvals" GATE_HOME="$HOME" \
   python3 "$_gate_dir/_merge-gate-check.py" 2>/dev/null)"
 rc=$?
 if [ "$rc" -ne 0 ]; then

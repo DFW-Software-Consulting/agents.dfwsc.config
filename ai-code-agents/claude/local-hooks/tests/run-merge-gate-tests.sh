@@ -816,6 +816,54 @@ silent "other tool (Read) is ignored" "$(jq -nc '{tool_name:"Read",tool_input:{f
 silent "Bash payload with no command is ignored" "$(jq -nc '{tool_name:"Bash",tool_input:{}}')"
 check "a deny never carries allow or ask (only the three deny keys)" deny "$(bp "gh pr $m 5" "$tr_ok")"
 
+# ---------------------------------------------------------------- host_approvals (omp: no transcript path)
+now_ms=$((MERGE_GATE_NOW * 1000))
+item() { jq -nc --arg t "$1" --argjson at "${2:-$((now_ms - 3600000))}" '{text:$t, at:$at}'; }
+hp() {  # HOST_APPROVALS_JSON [COMMAND] [TRANSCRIPT]: a bridge payload; transcript_path only when given
+  jq -nc --argjson h "$1" --arg c "${2:-$MM}" --arg t "${3:-}" --arg cwd "$T" --arg sid "$SID" \
+    '{hook_event_name:"PreToolUse", tool_name:"Bash", tool_input:{command:$c}, cwd:$cwd, session_id:$sid, host_approvals:$h}
+     + (if $t != "" then {transcript_path:$t} else {} end)'
+}
+NA='no-approval'
+check "host: typed approval allows the merge" allow "$(hp "[$(item "$PHRASE")]")"
+check "host: 23 hours old still counts" allow "$(hp "[$(item "$PHRASE" $((now_ms - 82800000)))]")"
+check "host: empty list denied, with the phrase to type" deny "$(hp '[]')" "type exactly"
+check "host: older than 24 hours denied" deny "$(hp "[$(item "$PHRASE" $((now_ms - 90000000)))]")" "$NA"
+check "host: more than 5 minutes ahead denied" deny "$(hp "[$(item "$PHRASE" $((now_ms + 600000)))]")" "$NA"
+check "host: other head denied" deny "$(hp "[$(item "$m o/r#5 fedcba9")]")" "names head"
+check "host: other pull request denied" deny "$(hp "[$(item "$m o/r#6 0123456")]")" "$NA"
+check "host: other repository denied" deny "$(hp "[$(item "$m o/x#5 0123456")]")" "$NA"
+check "host: phrase inside a longer message denied" deny "$(hp "[$(item "please $PHRASE now")]")" "$NA"
+check "host: a newer phrase voids an older one" deny \
+  "$(hp "[$(item "$PHRASE" $((now_ms - 7200000))),$(item "$m o/r#5 fedcba9")]")" "names head"
+check "host: not a list denied" deny "$(hp "\"$PHRASE\"")" "malformed"
+check "host: null denied" deny "$(hp null)" "malformed"
+check "host: item not an object denied" deny "$(hp "[\"$PHRASE\"]")" "malformed"
+check "host: item without a time denied" deny "$(hp "[{\"text\":\"$PHRASE\"}]")" "malformed"
+check "host: time as a string denied" deny "$(hp "[{\"text\":\"$PHRASE\",\"at\":\"$now_ms\"}]")" "malformed"
+check "host: extra key denied" deny "$(hp "[{\"text\":\"$PHRASE\",\"at\":$now_ms,\"x\":1}]")" "malformed"
+check "host: one bad item voids the list" deny "$(hp "[$(item "$PHRASE"),1]")" "malformed"
+check "host: too many items denied" deny "$(hp "$(jq -nc --argjson i "$(item "$PHRASE")" '[range(51)|$i]')")" "malformed"
+big="$(jq -nc --arg t "$PHRASE" --argjson at "$now_ms" '{host_approvals:[{text:$t,at:$at},{text:("x"*400000),at:$at}]}')"
+check "host: oversized field denies the merge (and does not break the checker)" deny \
+  "$(jq -c --slurpfile b <(printf '%s' "$big") '. + $b[0]' <<<"$(bp "$MM" "")")" "malformed or too big"
+check "host: oversized field leaves other gh api denials in place" deny \
+  "$(jq -c --slurpfile b <(printf '%s' "$big") '. + $b[0]' <<<"$(bp "gh api -X PUT repos/o/r/pulls/5/$m" "")")" "merge-api"
+check "host: inside tool_input it is not read" deny \
+  "$(jq -c --argjson h "[$(item "$PHRASE")]" '.tool_input.host_approvals=$h' <<<"$(bp "$MM" "")")" "$NA"
+out="$(printf '%s' "$(bp "$MM" "")" | HOST_APPROVALS="[$(item "$PHRASE")]" $gate 2>&1)"
+if grep -q "$NA" <<<"$out"; then pass=$((pass + 1)); echo "ok   - host: an inherited HOST_APPROVALS variable is ignored"
+else fail=$((fail + 1)); echo "FAIL - host: an inherited HOST_APPROVALS variable is ignored (output: $out)"; fi
+check "host: ignored when a transcript path is present (no phrase there)" deny "$(hp "[$(item "$PHRASE")]" "$MM" "$T/f/none/$SID.jsonl")" "$NA"
+check "host: transcript wins when both approve or disagree" allow "$(hp "[$(item "$m o/r#5 fedcba9")]" "$MM" "$tr_ok")"
+check "host: a malformed field does not disturb a transcript approval" allow "$(hp '"junk"' "$MM" "$tr_ok")"
+for f in none stale otherpr; do
+  a="$(printf '%s' "$(bp "$MM" "$T/f/$f/$SID.jsonl")" | $gate 2>&1)"
+  b="$(printf '%s' "$(hp "[$(item "$PHRASE")]" "$MM" "$T/f/$f/$SID.jsonl")" | $gate 2>&1)"
+  if [ -n "$a" ] && [ "$a" = "$b" ]; then pass=$((pass + 1)); echo "ok   - host: transcript decision unchanged byte for byte ($f)"
+  else fail=$((fail + 1)); echo "FAIL - host: transcript decision unchanged byte for byte ($f): $a / $b"; fi
+done
+
 echo
 echo "passed: $pass  failed: $fail"
 [ "$fail" -eq 0 ]

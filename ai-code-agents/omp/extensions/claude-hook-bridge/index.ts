@@ -1,4 +1,4 @@
 import { makeExtension } from "./bridge.ts"
-import { readTaskRouting } from "./task-runtime.ts"
+import { readPredictions, readTaskRouting } from "./task-runtime.ts"
 
-export default makeExtension({ taskRouting: readTaskRouting })
+export default makeExtension({ taskRouting: readTaskRouting, predictions: readPredictions })

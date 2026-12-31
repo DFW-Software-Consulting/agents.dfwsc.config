@@ -15,17 +15,22 @@ Commands come from the shared walker _cmd_dirs.py (the same one git-guard and
 pr-gate use); there is no second command parser. Deny only; malformed input
 prints nothing. Standard library only. Reads files, runs nothing.
 
+A hook input with no transcript path (the omp bridge) may carry the approvals
+in `host_approvals` instead (see load_host_approvals); with a transcript path
+they are ignored.
+
 A transcript line counts as an approval only when every structural field
 says the person typed it (see load_approvals). These fields are undocumented
 Claude Code internals: when they change, every merge is denied until this file
 is updated.
 
-Env: TOOL, CMD, FILE_PATH, CWD, SESSION_ID, TRANSCRIPT, GATE_HOME (the home
+Env: TOOL, CMD, FILE_PATH, CWD, SESSION_ID, TRANSCRIPT, HOST_APPROVALS, GATE_HOME (the home
 directory; ~ and the gh config), plus the gh config variables GH_CONFIG_DIR and
 XDG_CONFIG_HOME. Test seams, honoured only when MERGE_GATE_TEST=1:
 MERGE_GATE_NOW (epoch seconds) and MERGE_GATE_TEST_FAULT=1 (raise).
 """
 import json
+import math
 import os
 import re
 import shlex
@@ -48,6 +53,8 @@ APPROVAL_SECONDS = 24 * 3600
 FUTURE_SLACK = 5 * 60
 READ_LIMIT = 64 * 1024 * 1024
 FILE_LIMIT = 1024 * 1024
+HOST_MAX_ITEMS = 50
+HOST_MAX_TEXT = 200
 HOW = ("The person can run the merge themselves with ! at the prompt, "
        "or type the approval phrase (a whole message) and let the agent retry.")
 
@@ -174,24 +181,55 @@ def load_approvals(path, sid):
             continue
         if not isinstance(r, dict) or not typed_by_person(r, sid):
             continue
-        m = PHRASE.fullmatch(r["message"]["content"].strip())
-        ts = parse_ts(r.get("timestamp"))
-        if not m or ts is None or not (t_now - APPROVAL_SECONDS <= ts <= t_now + FUTURE_SLACK):
-            continue
-        key = (f"{m.group(1)}/{m.group(2)}".lower(), int(m.group(3)))
-        if key not in best or (ts, order) >= best[key][:2]:
-            best[key] = (ts, order, m.group(4).lower())
+        add_approval(best, r["message"]["content"], parse_ts(r.get("timestamp")), order, t_now)
     return ("ok" if seen_origin else "format"), best
+
+
+def add_approval(best, text, ts, order, t_now):
+    """Keep text in best when it is a whole approval phrase inside the time window and the newest for its pull request."""
+    m = PHRASE.fullmatch(text.strip())
+    if not m or ts is None or not (t_now - APPROVAL_SECONDS <= ts <= t_now + FUTURE_SLACK):
+        return
+    key = (f"{m.group(1)}/{m.group(2)}".lower(), int(m.group(3)))
+    if key not in best or (ts, order) >= best[key][:2]:
+        best[key] = (ts, order, m.group(4).lower())
+
+
+def load_host_approvals(raw):
+    """best (as load_approvals) from the host's `host_approvals` JSON, a list of {"text": str, "at": epoch ms};
+    None when anything about it is malformed or too big."""
+    try:
+        items = json.loads(raw)
+        if not isinstance(items, list) or len(items) > HOST_MAX_ITEMS:
+            return None
+        t_now, best = now(), {}
+        for order, item in enumerate(items):
+            if not (isinstance(item, dict) and set(item) == {"text", "at"} and isinstance(item["text"], str)
+                    and len(item["text"]) <= HOST_MAX_TEXT and type(item["at"]) in (int, float)
+                    and math.isfinite(item["at"])):
+                return None
+            add_approval(best, item["text"], item["at"] / 1000, order, t_now)
+    except (ValueError, OverflowError, RecursionError):
+        return None
+    return best
 
 
 def approval_hit(repo, pr, head):
     phrase = f"merge {repo}#{pr} {head[:7].lower()}"
     sid = os.environ.get("SESSION_ID", "")
-    path = find_transcript(os.environ.get("TRANSCRIPT", ""), sid)
-    if path is None:
-        return ("no-approval", "the hook input has no session id or transcript path, so the approval cannot be "
-                f"checked. {HOW}")
-    state, best = load_approvals(path, sid)
+    transcript = os.environ.get("TRANSCRIPT", "")
+    host = os.environ.get("HOST_APPROVALS", "")
+    if not transcript and host:
+        best = load_host_approvals(host)
+        if best is None:
+            return ("no-approval", f"the approval list in the hook input is malformed or too big, so the approval cannot be checked. {HOW}")
+        state = "ok"
+    else:
+        path = find_transcript(transcript, sid)
+        if path is None:
+            return ("no-approval", "the hook input has no session id or transcript path, so the approval cannot be "
+                    f"checked. {HOW}")
+        state, best = load_approvals(path, sid)
     if state == "missing":
         return ("no-approval", f"the session transcript is missing or unreadable, so the approval cannot be checked. {HOW}")
     if state == "format":

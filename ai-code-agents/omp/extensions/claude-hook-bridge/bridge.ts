@@ -15,6 +15,7 @@
 import type { SessionEntry } from "@oh-my-pi/pi-coding-agent/session/session-entries"
 import { gateState } from "../delegate-gate/decide.ts"
 import { OFF_FILE, offFilePath, readOffFile } from "../delegate-gate/off-switch.ts"
+import { agentShellMarker, approvalPhrase, makeApprovalStore } from "./approvals.ts"
 import { HANDBACK_TYPE, makeLifecycle, tell } from "./events.ts"
 import { explicitTaskAgentProblem, gatedKinds, planShellPatch, planToolCall } from "./plan.ts"
 import type { TaskRouting } from "./task-routing.ts"
@@ -40,6 +41,8 @@ export type BridgeDeps = {
   claudeDir?: string
   // Injected by the OMP entrypoint; Node tests supply a routing snapshot.
   taskRouting?: (cwd: string, modelMentionEntries?: () => readonly SessionEntry[]) => TaskRouting | Promise<TaskRouting>
+  // Is omp's composer.predictions setting on? Injected like taskRouting; unknown means on.
+  predictions?: (cwd: string) => boolean | Promise<boolean>
 }
 
 export function makeExtension(deps: BridgeDeps = {}) {
@@ -54,6 +57,18 @@ export function makeExtension(deps: BridgeDeps = {}) {
     const restricted = gateState({ env, offFile: readOffFile(offFilePath(OFF_FILE, env)), now: Date.now() }).restricted
     return scriptsFor("bash").filter((s) => s.file !== "delegate-gate.sh" || (kind !== "sub" && restricted))
   }
+  // Outside the factory on purpose: omp calls it again for every subagent, and they must see the main session's approvals.
+  const approvals = makeApprovalStore()
+  // Why a typed approval cannot be recorded here, or undefined.
+  const approvalRefusal = async (cwd: string): Promise<string | undefined> => {
+    const marker = agentShellMarker(deps.env ?? process.env)
+    if (marker) return `merge approvals are not recorded: this omp was started with ${marker} set, as from an agent's shell. Start omp from your own terminal.`
+    let on = true
+    try {
+      on = (await deps.predictions?.(cwd)) !== false
+    } catch {}
+    return on ? "merge approvals are not recorded while composer predictions are on (ghost text could offer the phrase). Set composer.predictions to false in /settings, then type the phrase again." : undefined
+  }
   const lifecycle = makeLifecycle({ off, runEvent: deps.runEvent ?? runChain, scriptEnv: deps.scriptEnv, claudeDir: deps.claudeDir })
   return (pi: Pi) => {
     let noticeGiven = false
@@ -67,6 +82,21 @@ export function makeExtension(deps: BridgeDeps = {}) {
         if (block.type !== "toolCall" || block.name !== "task") continue
         const problem = explicitTaskAgentProblem(block.arguments)
         if (problem) rawTaskProblems.set(block.id, problem)
+      }
+    })
+    // A merge approval: the whole message, typed by the person in the main session's editor. Never alters the input.
+    if (!off) pi.on("input", async (event: any, ctx: any) => {
+      try {
+        const at = Date.now()
+        const text = approvalPhrase(event?.text)
+        if (!text || ctx?.agent?.kind !== "main") return
+        approvals.drop(text)
+        if (event.source !== "interactive" || ctx.mode !== "tui" || !ctx.hasUI || event.images?.length) return
+        const refusal = await approvalRefusal(ctx.cwd)
+        if (refusal) return tell(ctx, `claude-hook-bridge: ${refusal}`, "warning")
+        approvals.add(text, at, ctx.sessionManager)
+      } catch (error) {
+        tell(ctx, `claude-hook-bridge warning: the merge approval was not recorded (${error instanceof Error ? error.message : String(error)})`, "warning")
       }
     })
     // The tool_call handler is registered last on purpose: tests (and any host that keeps only one handler) look it up as the last one.
@@ -103,7 +133,11 @@ export function makeExtension(deps: BridgeDeps = {}) {
           if (typeof command !== "string" || !command.trim()) {
             return { block: true, reason: "[claude-hook-bridge] this bash call has no string `command` argument, so the git-safety hooks cannot check it. Retry with the command as a non-empty string." }
           }
-          result = await run({ command, cwd, sessionId, agent: ctx?.agent, scripts: bashScripts(ctx?.agent?.kind), ...(deps.scriptEnv ? { env: deps.scriptEnv } : {}), ...(deps.claudeDir ? { claudeDir: deps.claudeDir } : {}) })
+          let hostApprovals: { text: string; at: number }[] = []
+          try {
+            hostApprovals = approvals.forCaller(ctx?.sessionManager, ctx?.agent?.kind)
+          } catch {} // unreadable session: no approval, the gate denies the merge
+          result = await run({ command, cwd, sessionId, agent: ctx?.agent, hostApprovals, scripts: bashScripts(ctx?.agent?.kind), ...(deps.scriptEnv ? { env: deps.scriptEnv } : {}), ...(deps.claudeDir ? { claudeDir: deps.claudeDir } : {}) })
           // `apply_patch` as a shell command edits files with no tool_call of its own: judge the patched paths too.
           const shellPatch = result.block ? undefined : planShellPatch(command, { cwd, home: (deps.scriptEnv ?? process.env).HOME, sessionId, agent: ctx?.agent })
           if (shellPatch?.kind === "block") return { block: true, reason: shellPatch.reason }
@@ -131,7 +165,11 @@ export function makeExtension(deps: BridgeDeps = {}) {
         }
         for (const w of result.warnings) tell(ctx, `claude-hook-bridge warning: ${w}`, "warning")
         for (const n of result.notices) tell(ctx, n, "info")
-        if (result.block) return { block: true, reason: result.reason }
+        if (result.block) {
+          // Say why typing the phrase would not help here.
+          const why = isBash && result.reason?.includes("merge-gate (no-approval)") ? await approvalRefusal(ctx.cwd) : undefined
+          return { block: true, reason: why ? `${result.reason} In omp ${why}` : result.reason }
+        }
         const lines = [...(result.additionalContext ? [result.additionalContext] : []), ...result.warnings.map((w) => `[claude-hook-bridge] warning: ${w}`)]
         return lines.length ? { additionalContext: lines.join("\n") } : undefined
       } catch (error) {

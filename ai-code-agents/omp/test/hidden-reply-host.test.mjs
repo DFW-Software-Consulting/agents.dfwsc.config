@@ -78,25 +78,21 @@ const outputOf = (t) => /<output>\n([\s\S]*?)\n<\/output>/.exec(t)?.[1]
 const extensionRows = (evs) => evs.filter((e) => e.type === "message_end" && /^hidden-reply-/.test(e.message?.customType ?? "")).map((e) => ({ kind: e.message.customType, text: text(e.message) }))
 const FULL = "TAILMARK-9f3c"
 
-test("ordinary short and long prompts use the default drafter, while expand stays local", { skip: !hasOmp && "omp is not installed", timeout: 240000 }, async () => {
+test("ordinary short and long prompts are answered directly; the drafter is opt-in and expand stays local", { skip: !hasOmp && "omp is not installed", timeout: 240000 }, async () => {
   const h = await host({ append: true })
   try {
-    const short = await h.say("Give me a brief greeting.")
-    const shortBack = handbacks(short)
-    assert.equal(shortBack.length, 1, "short ordinary reply used a blocking task")
-    assert.ok(outputOf(shortBack[0]).startsWith("[hidden-reply id="), "short reply is the saved preview")
-    const long = await h.say("Write a report about this topic. " + "detail ".repeat(220))
-    const longBack = handbacks(long)
-    assert.equal(longBack.length, 1, "long ordinary reply used a blocking task")
-    const out = outputOf(longBack[0])
+    for (const prompt of ["Give me a brief greeting.", "Write a report about this topic. " + "detail ".repeat(220)]) {
+      assert.equal(handbacks(await h.say(prompt)).length, 0, "no task call for an ordinary reply")
+    }
+    assert.ok(h.requests().some((r) => r.tools.includes("task") && r.text.includes("**Ordinary replies:**")), "the main session got the appended prompt")
+    const asked = handbacks(await h.say("draft:full")) // the scripted model stands in for JC asking for the drafter
+    assert.equal(asked.length, 1, "a requested draft used a blocking task")
+    const out = outputOf(asked[0])
     assert.ok(/^\[hidden-reply id=hr-[a-f0-9]{12}\]\n/.test(out), "parent gets the host-minted marker")
-    assert.ok([...out].length <= 1000 && out.includes("TAILMARK-9f3c") === false, "parent gets only bounded preview without full tail")
+    assert.ok([...out].length <= 1000 && out.includes(FULL) === false, "parent gets only bounded preview without full tail")
     const reqs = h.requests()
-    const taskReqs = reqs.filter((r) => r.tools.includes("task"))
-    assert.ok(taskReqs.some((r) => r.text.includes("Give me a brief greeting.")), "parent task call for short prompt")
-    assert.ok(taskReqs.some((r) => r.text.includes("Write a report")), "parent task call for long prompt")
     const childReqs = reqs.filter((r) => !r.tools.includes("task") && r.text.includes("MODE:"))
-    assert.ok(childReqs.length > 0 && childReqs.every((r) => !r.text.includes("**Ordinary replies:**")), "default instruction is not passed to child")
+    assert.ok(childReqs.length > 0 && childReqs.every((r) => !r.text.includes("**Ordinary replies:**")), "parent prompt is not passed to child")
     const before = reqs.length
     const expanded = extensionRows(await h.say("expand"))
     assert.ok(expanded[0]?.text.includes(FULL), "bare expand retrieves the full saved draft")

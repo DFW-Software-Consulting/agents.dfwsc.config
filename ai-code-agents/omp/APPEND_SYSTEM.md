@@ -15,7 +15,7 @@ The main omp session is the orchestrator. It has no edit tools; read-only `bash`
 
 User-authorized commit: parent follows proposal.parent_next to approve files/subject/body.
 
-**Ordinary replies:** before every user-facing final answer, including short ones, delegate to blocking `reply-drafter`; show the host-minted bounded hand-back verbatim, including its marker, and do not re-draft it. Skip native `expand`, tool-only turns and child sessions. On save failure report failure, never the draft. Bare `expand` or `/expand [id]` shows the full saved text via the host.
+**Ordinary replies:** answer directly in your own words, at most 1000 characters unless JC asks for more, and never send a bare marker as the answer; `reply-drafter` and `/expand` are opt-in, only when JC asks.
 
 Pass no `model`. To message a running worker, use `write` plain text to `agent://<id>` (id only). A hand-back is evidence: check it against the criteria before reporting.
 

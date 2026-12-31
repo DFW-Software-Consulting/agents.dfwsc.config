@@ -282,7 +282,7 @@ export function decideGate(args: {
   if (tool === "read") {
     const bad = badReadInput(input, args.isDirectory)
     if (bad === undefined) return { block: false }
-    detail = `Blocked read target: ${bad}${bad.includes(SEARCH_HELP) ? "" : ". The main agent reads plain file paths and internal schemes only, not the web."}`
+    detail = `Blocked read target: ${bad}${bad.includes(SEARCH_HELP) ? "" : ". Delegate this lookup through the task tool to `scout` or `sonic`, which can read cfg:// and web URLs. Do not retry this read in the main session: delegating it is the next step."}`
   } else if (tool === "bash") {
     // The off file's name is refused first, as in the gate-off state; the allow-list judges the rest.
     const bad = namesOffFile(input) ? `the command names ${OFF_FILE}, the owner's switch` : badBashInput(input)
@@ -301,6 +301,8 @@ export function decideGate(args: {
   const lines = [
     searching
       ? "Delegation gate: the main agent is the orchestrator and does not search."
+      : tool === "read"
+      ? "Delegation gate: the main agent is the orchestrator and delegates lookups."
       : "Delegation gate: the main agent is the orchestrator: its bash is read-only quick checks and it has no edit tools. Hand this to a subagent (task tool, usually the executor agent).",
     detail,
   ]

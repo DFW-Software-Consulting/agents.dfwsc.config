@@ -21,7 +21,7 @@ The imported rules were written for Claude Code. In omp:
   `cfg://tools.approvalMode`, `cfg://modelRoles`, `cfg://task.perCallModel`, web URLs,
   plain-file reads, searches and quick read-only checks; batch related keys. Use
   `scout` or `sonic` for generic lookup and `cfg://` inspection, `codebase-locator` or `Explore` for
-  locating/searching, and `check` only for project verification checks. If a role is unavailable, try another lookup agent; if a LOOKUP is denied by a gate, report that blocker without retrying or using a fallback.
+  locating/searching, and `check` only for project verification checks. If a role is unavailable, try another lookup agent; if a delegated LOOKUP is denied by a gate, report that blocker without retrying or using a fallback; a refusal of your own call means delegate it.
   It never searches directly (no `grep`/`glob` tool, no grep, find, rg or `git grep`
   in the shell, no directory reads). Its read-only `bash` allowance is a ceiling, not permission to perform lookups, and it never directly reads or uses `bash` for a lookup; it reads only worker-named result files or
   hand-backs to verify evidence; everything

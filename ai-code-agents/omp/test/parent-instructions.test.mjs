@@ -243,3 +243,25 @@ test("ordinary replies are answered directly; reply-drafter and /expand are opt-
 test("general-purpose loads no MCP servers", () => {
   assert.match(readFileSync(join(root, "agents/general-purpose.md"), "utf8").split("\n---\n")[0], /^mcp: none$/m)
 })
+
+test("the refusals and the rules agree: delegate the lookup, never reread source", () => {
+  const gate = (tool, input) => decideGate({ tool, input, agentKind: "main", offFile: { exists: false }, env: {}, now: Date.now() })
+  for (const path of ["cfg://modelRoles", "https://example.com/x"]) {
+    const r = gate("read", { path })
+    assert.equal(r.block, true, path)
+    assert.match(r.reason, /`scout` or `sonic`/, path)
+    assert.match(r.reason, /Do not retry this read in the main session/, path)
+    assert.match(r.reason, /delegating it is the next step/, path)
+    assert.doesNotMatch(r.reason, /executor|reads plain file paths/, path)
+  }
+  assert.match(gate("edit", { path: "a" }).reason, /usually the executor agent/)
+  assert.match(SEARCH_HELP, /Do not retry this search in the main session/)
+  assert.match(SEARCH_HELP, /delegating it is the next step/)
+  for (const text of [SEARCH_HELP, append]) {
+    assert.match(text, /worker-named skill text\/result evidence files and hand-backs/)
+    assert.match(text, /never reread source/)
+    assert.doesNotMatch(text, /a path a worker named/)
+  }
+  for (const file of ["AGENTS.md", join("agents", "orchestrator.md")]) assert.match(readFileSync(join(root, file), "utf8"), /delegated LOOKUP is denied by a gate/, file)
+  assert.match(append, /delegated LOOKUP is denied by a gate/)
+})

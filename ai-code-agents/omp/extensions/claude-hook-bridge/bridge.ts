@@ -63,15 +63,20 @@ export function makeExtension(deps: BridgeDeps = {}) {
   // Outside the factory on purpose: omp calls it again for every subagent, and they must see the main session's approvals.
   // Only on the same thread: from 9 subagents at once omp starts more on worker threads, which load their own copy.
   const approvals = makeApprovalStore()
-  // Why a typed approval cannot be recorded here, or undefined.
-  const approvalRefusal = async (cwd: string): Promise<string | undefined> => {
+  // Why a typed approval cannot be recorded here, or undefined. `person` goes into the notice only they see;
+  // `agent` into a denial the model reads, so it never says how to get past the agent-shell check.
+  const approvalRefusal = async (cwd: string): Promise<{ person: string; agent: string } | undefined> => {
     const marker = agentShellMarker(deps.env ?? process.env)
-    if (marker) return `merge approvals are not recorded: this omp was started with ${marker} set, as from an agent's shell; it may be inherited from the terminal or a tmux or herdr server. Start omp from a fresh terminal, or run \`env -u CLAUDECODE -u OMPCODE omp\`.`
+    if (marker) return {
+      person: `merge approvals are not recorded: this omp was started with ${marker} set, as from an agent's shell; it may be inherited from the terminal or a tmux or herdr server. Start omp from a fresh terminal, or run \`env -u CLAUDECODE -u OMPCODE omp\`.`,
+      agent: "this session cannot record merge approvals; the user has to act.",
+    }
     let on = true
     try {
       on = (await deps.predictions?.(cwd)) !== false
     } catch {}
-    return on ? "merge approvals are not recorded while composer predictions are on (ghost text could offer the phrase). Set composer.predictions to false in /settings, then type the phrase again." : undefined
+    const predictions = "merge approvals are not recorded while composer predictions are on (ghost text could offer the phrase). Set composer.predictions to false in /settings, then type the phrase again."
+    return on ? { person: predictions, agent: predictions } : undefined
   }
   const lifecycle = makeLifecycle({ off, runEvent: deps.runEvent ?? runChain, scriptEnv: deps.scriptEnv, claudeDir: deps.claudeDir })
   return (pi: Pi) => {
@@ -97,7 +102,7 @@ export function makeExtension(deps: BridgeDeps = {}) {
         approvals.drop(text)
         if (event.source !== "interactive" || ctx.mode !== "tui" || !ctx.hasUI || event.images?.length) return
         const refusal = await approvalRefusal(ctx.cwd)
-        if (refusal) return tell(ctx, `claude-hook-bridge: ${refusal}`, "warning")
+        if (refusal) return tell(ctx, `claude-hook-bridge: ${refusal.person}`, "warning")
         approvals.add(text, at, ctx.sessionManager)
       } catch (error) {
         tell(ctx, `claude-hook-bridge warning: the merge approval was not recorded (${error instanceof Error ? error.message : String(error)})`, "warning")
@@ -175,7 +180,7 @@ export function makeExtension(deps: BridgeDeps = {}) {
           // A worker's store is always empty, so "type the phrase" would be the wrong advice: say that first.
           if (ctx?.agent?.kind === "sub" && !(deps.mainThread ?? isMainThread)) return { block: true, reason: `[claude-hook-bridge] This subagent runs on a worker thread, which cannot see approvals typed in the main session. An approval already typed is still valid and typing it again will not help: run the merge from a subagent while fewer than 9 subagents are running. If none was typed yet, the person types it in the main session.\n${result.reason}` }
           const why = await approvalRefusal(ctx.cwd)
-          return { block: true, reason: why ? `${result.reason} In omp ${why}` : result.reason }
+          return { block: true, reason: why ? `${result.reason} In omp ${why.agent}` : result.reason }
         }
         const lines = [...(result.additionalContext ? [result.additionalContext] : []), ...result.warnings.map((w) => `[claude-hook-bridge] warning: ${w}`)]
         return lines.length ? { additionalContext: lines.join("\n") } : undefined

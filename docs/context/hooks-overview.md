@@ -57,7 +57,7 @@ The 12h off-file: a file under `~/.claude/` (path overridable by an environment 
 
 - omp's hook input has no `transcript_path`, so the bridge sends `host_approvals` (`[{"text","at"}]`, `at` in epoch ms) built from the `input` event. `merge-gate.sh` passes the whole hook input to `_merge-gate-check.py` on stdin, which reads the field only when the `transcript_path` key is absent (blank or null ignores it) and applies the same phrase, age, repo, PR and head rules. See "Approving a merge" in ai-code-agents/omp/README.md.
 - A merge is denied when the input repeats `host_approvals`, `transcript_path` or a key inside an approval, or when `host_approvals` is malformed, too deep or over 16 KB.
-- A hook input that is not one parseable JSON document is denied (`bad-payload`) when its text, path fields aside, could concern a merge; otherwise it is ignored. jq also refuses a lone high surrogate escape, so such a payload with merge-related text is denied.
+- jq refuses a lone high surrogate escape that python takes: such input has each one replaced by U+FFFD and is judged as usual. Input that is not one JSON document to either is denied (`bad-payload`) when its text, path fields aside, could concern a merge; otherwise it is ignored. That text check reads through here-strings, since under `pipefail` a pipe into `grep -q` reads an early match in large text as none.
 - A pull request number is ASCII digits only.
 
 ## Checks-gate context docs rule

@@ -197,18 +197,20 @@ test("a phrase typed to a subagent is not an approval", async () => {
   denied(await h.merge(s))
 })
 
-test("an omp started from an agent's shell records nothing and says why", async () => {
+test("an omp started from an agent's shell records nothing: the person is told how to recover, the agent is not", async () => {
   for (const marker of ["OMPCODE", "CLAUDECODE"]) {
     const h = host({ env: { [marker]: "1" } })
     const s = session()
     s.notices = []
     await h.type(s, PHRASE)
-    assert.match(s.notices.join("\n"), new RegExp(marker))
-    const r = await h.merge(s)
-    denied(r, new RegExp(`started with ${marker} set`))
-    for (const text of [r.reason, s.notices.join("\n")]) {
-      assert.match(text, /inherited from the terminal or a tmux or herdr server/)
-      assert.match(text, /env -u CLAUDECODE -u OMPCODE omp/)
+    const notice = s.notices.join("\n")
+    assert.match(notice, new RegExp(`started with ${marker} set`))
+    assert.match(notice, /inherited from the terminal or a tmux or herdr server/)
+    assert.match(notice, /env -u CLAUDECODE -u OMPCODE omp/)
+    for (const r of [await h.merge(s), await h.subMerge(subOf(s))]) {
+      denied(r, /In omp this session cannot record merge approvals; the user has to act\.$/)
+      assert.doesNotMatch(r.reason.split("In omp ")[1], /env -u|OMPCODE|CLAUDECODE|fresh terminal|tmux/)
+      assert.doesNotMatch(r.reason, /env -u/)
     }
   }
 })

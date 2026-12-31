@@ -26,7 +26,7 @@
 #
 # Register on PreToolUse with matcher `Bash` and again with `Edit|Write|NotebookEdit`
 # (one script, so the approval and the gate cannot be registered apart).
-# A payload that is not one parseable JSON document is denied when its text could concern a merge,
+# A payload that is not one JSON document to jq or python is denied when its text could concern a merge,
 # and otherwise fails open. When jq or python3 is missing, or the checker
 # cannot run or faults, it denies any command holding merge-related text (and any
 # `gh pr` line holding a $ or a backtick) and allows the rest. A shell-side early
@@ -75,7 +75,8 @@ emit_deny() {  # RULE WHY
 # Raw payload text that could concern a merge, for when the payload cannot be parsed (path fields are not the command).
 raw_merge_text() {
   local raw; raw="$(printf '%s' "$payload" | sed -E 's/"(transcript_path|cwd|session_id)" *: *"[^"]*"//g')"
-  printf '%s' "$raw" | grep -qiE 'merge|enqueue|alias|graphql|jsonl|\.omp' || printf '%s' "$raw" | grep -qiE 'gh.{0,60}pr.*[$`]'
+  # Here-strings, not pipes: under pipefail a pipe into grep -q reads an early match in large text as none.
+  grep -qiE 'merge|enqueue|alias|graphql|jsonl|\.omp' <<<"$raw" || grep -qiE 'gh.{0,60}pr.*[$`]' <<<"$raw"
 }
 
 # Without jq or python3 nothing can be parsed: deny merge-related text in the raw payload, allow the rest.
@@ -85,10 +86,23 @@ if ! command -v jq >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1; then
   fi
   exit 0
 fi
-# Not exactly one JSON document (cut off, nested too deep for jq, or followed by more): deny what could be a merge.
-if ! jq -es 'length == 1' >/dev/null 2>&1 <<<"$payload" && raw_merge_text; then
-  emit_deny "bad-payload" "the hook input cannot be parsed as one JSON document and holds merge-related text, so it cannot be judged."
-  exit 0
+one_document() { jq -es 'length == 1' >/dev/null 2>&1 <<<"$payload"; }
+if ! one_document; then
+  # jq refuses a lone high surrogate escape (half an emoji) that python takes. When python reads the input as one
+  # document, swap each for U+FFFD, leaving every other byte, and judge as usual.
+  repaired="$(python3 -I -c '
+import json, re, sys
+s = sys.stdin.buffer.read().decode("utf-8", "surrogateescape")
+json.loads(s)
+keep = r"(\\\\|\\u[dD][89abAB][0-9a-fA-F]{2}\\u[dD][c-fC-F][0-9a-fA-F]{2})"
+s = re.sub(keep + r"|\\u[dD][89abAB][0-9a-fA-F]{2}", lambda m: m.group(1) or "\\ufffd", s)
+sys.stdout.buffer.write(s.encode("utf-8", "surrogateescape"))
+' 2>/dev/null <<<"$payload")" && payload="$repaired"
+  # Neither can read it (cut off, too deep, or followed by more): deny what could be a merge.
+  if ! one_document && raw_merge_text; then
+    emit_deny "bad-payload" "the hook input cannot be parsed as one JSON document and holds merge-related text, so it cannot be judged."
+    exit 0
+  fi
 fi
 jq -e 'type == "object"' >/dev/null 2>&1 <<<"$payload" || exit 0
 

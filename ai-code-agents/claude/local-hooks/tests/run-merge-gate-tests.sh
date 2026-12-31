@@ -898,6 +898,31 @@ for pr in $'\xd9\xa5' $'\xef\xbc\x95' $'\xc2\xb2'; do
   check "number: non-ASCII $pr denied with host approvals" deny "$(hp "[$(item "$PHRASE")]" "$c")" "literal numeric pull request"
   check "number: non-ASCII $pr in a phrase is no approval" deny "$(hp "[$(item "$m o/r#$pr 0123456")]")" "$NA"
 done
+# half an emoji: jq refuses a lone high surrogate escape, python takes it, and the call is judged as usual
+lone='\ud83d'
+sur() { printf '%s' "${1//HALF/$lone}"; }
+silent "surrogate: a Write holding one and a merge word is allowed" \
+  "$(sur "$(jq -nc --arg t "$tr_ok" --arg c "$m HALF" '{hook_event_name:"PreToolUse",session_id:"s",transcript_path:$t,cwd:"/tmp",tool_name:"Write",tool_input:{file_path:"/tmp/a.md",content:$c}}')")"
+silent "surrogate: an Edit holding one and a merge word is allowed" \
+  "$(sur "$(jq -nc --arg t "$tr_ok" '{hook_event_name:"PreToolUse",session_id:"s",transcript_path:$t,cwd:"/tmp",tool_name:"Edit",tool_input:{file_path:"/tmp/a.md",old_string:"alias",new_string:"alias HALF"}}')")"
+silent "surrogate: an ordinary Bash call naming alias is allowed" "$(sur "$(bp "echo alias HALF" "$tr_ok")")"
+silent "surrogate: an approved merge is allowed" "$(sur "$(bp "$MM --body HALF" "$tr_ok")")"
+silent "surrogate: a merge approved by the host is allowed" "$(sur "$(hp "[$(item "$PHRASE")]" "$MM --body HALF")")"
+check "surrogate: an unapproved merge is judged and denied" deny "$(sur "$(bp "$MM --body HALF" "$T/f/none/$SID.jsonl")")" "$NA"
+check "surrogate: an escaped backslash before it changes nothing" deny "$(sur "$(bp "$MM --body 'a\\HALF HALF'" "$T/f/none/$SID.jsonl")")" "$NA"
+cut="$(sur "$(bp "$MM --body HALF" "$tr_ok")")"
+check "surrogate: a cut-off merge payload is still unparseable" deny "${cut%???}" "cannot be parsed"
+# large input after an early match: a pipe into grep -q would read the match as a miss
+lines="$(yes '# padding padding padding padding padding padding padding padding' | head -n 2000)"   # about 125 KB
+for i in 1 2 3; do
+  check "unparseable: a large merge payload with further lines is denied ($i)" deny "$good
+$lines" "cannot be parsed"
+done
+fallback_large="$(bp "$MM" "$tr_ok")
+$lines"
+out="$(printf '%s' "$fallback_large" | PATH="$HOME/nojq" "$bash_bin" "$hooks/merge-gate.sh" 2>&1)"
+if grep -q 'tools-missing' <<<"$out"; then pass=$((pass + 1)); echo "ok   - unparseable: large merge payload denied without jq"
+else fail=$((fail + 1)); echo "FAIL - unparseable: large merge payload denied without jq (output: ${out:0:200})"; fi
 
 echo
 echo "passed: $pass  failed: $fail"

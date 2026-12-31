@@ -90,6 +90,8 @@ test("with composer predictions on the typed phrase is not recorded, and the den
 
 test("an omp started with an agent shell marker records nothing", { skip, timeout: 180000 }, async (t) => {
   const h = await host(t, { predictions: false, marker: { OMPCODE: "1" } })
-  assert.match(await h.say(PHRASE), /started with OMPCODE set/)
+  const denial = await h.say(PHRASE)
+  assert.match(denial, /this session cannot record merge approvals; the user has to act/)
+  assert.doesNotMatch(denial, /env -u/)
   assert.equal(h.gh(), "")
 })

@@ -251,6 +251,27 @@ link_omp() {
   link_path "$repo_root/ai-code-agents/claude" "$agent_dir/dfwsc-hooks"
   link_omp_dir "$omp_src/agents" "$agent_dir/agents"
   link_omp_dir "$omp_src/scripts" "$agent_dir/scripts"
+  # Last, so a refusal here leaves everything above linked.
+  link_omp_commands "$omp_src/commands" "$HOME/.agents/commands"
+}
+
+# Commands only omp should see (Claude Code has its own /ship) go in ~/.agents/commands, which omp
+# reads besides its own commands folder. ~/.agents is shared with other tools, so only a link to
+# this folder, of this checkout or another, is ever replaced.
+link_omp_commands() {
+  local source="$1" target_path="$2"
+  if [ -d "$source" ] && [ -L "$target_path" ] && ! [ "$source" -ef "$target_path" ]; then
+    case "$(readlink "$target_path")" in
+      */ai-code-agents/omp/commands) ;;
+      *)
+        printf 'Refusing to replace existing link: %s\n' "$target_path" >&2
+        printf 'Move it aside manually, then rerun setup if you want this repo linked there.\n' >&2
+        return 1
+        ;;
+    esac
+  fi
+  [ ! -d "$source" ] || mkdir -p "${target_path%/*}"
+  link_omp_dir "$source" "$target_path"
 }
 
 # Filled in by a separate change; skip rather than leave a dangling link.

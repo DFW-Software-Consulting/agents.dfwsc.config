@@ -52,8 +52,18 @@ directory selected with `PI_CODING_AGENT_DIR`.
 | `skills` | `omp/skills` | Sanitized copies of shared skills; Claude retains the full skill set. |
 | `commands` | `claude/commands` | Same markdown format. Commands in a subfolder (`ce/`) are not loaded; omp's native scan is not recursive. |
 | `dfwsc-hooks` | `claude` | Managed bridge assets, kept outside OMP's native `hooks` discovery path. |
+| `~/.agents/commands` (not under `agent/`) | `omp/commands` | Commands for omp only, such as `/ship` (below). |
 | `agents`, `extensions` | `omp/agents`, `omp/extensions` | Linked only when the source folder exists. `extensions` (the delegate gate and hook bridge) is linked first, so a refused `skills`, `commands` or `agents` folder of your own still leaves the gates installed; the refusal still fails the run. |
 | `config.yml` | `omp/config.yml` | Copied once, never replaced (below). |
+
+## /ship
+
+`/ship [--base <branch>] [scope note]` takes the current worktree branch to a reviewed, checked pull
+request: commit, checks, an independent review, push, one PR with one review comment, fixes and the
+check wait. Typing it authorizes those steps for that run only; merging stays with you. The text is
+`omp/commands/ship.md`. It lives in `~/.agents/commands` so Claude Code's own `/ship` is not affected.
+A project's `.omp/commands/ship.md` or `.claude/commands/ship.md` takes precedence over it. Setup
+replaces only its own link there; your own folder or link is refused and left as it is.
 
 ## config.yml and mcp.json are copies
 

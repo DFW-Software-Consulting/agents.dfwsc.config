@@ -407,3 +407,18 @@ Newest first. Before proposing a fix, search here for the failure's signature; a
 - Guard: `run-wt-reap-tests.sh`, "half-removed nested worktree (.git gone)".
 - Status: fixed
 - Date: 2026-12-31
+
+## Local run-checks passed and CI failed on a suite it never ran
+- Signature: `run-checks.sh` reports `passed`, then a CI job such as `repo-hygiene` or `opencode_wiring-py` fails on the same commit.
+- Cause: `.claude/git-checks` ran `run-tests.sh`, which calls only some of the suites `tests/ci/list-suites.sh` finds for CI.
+- Fix: `.claude/git-checks` runs `tests/ci/run-all.py`, which takes its list from `list-suites.sh`.
+- Guard: `tests/run-all-suites-tests.sh`.
+- Status: fixed
+- Date: 2027-01-01
+
+## A suite with a short time limit fails in the full local run and passes alone
+- Signature: `FAIL - header shape: l4` with `rc=0 out= err=` in `handoff-pointer` under `tests/ci/run-all.py`; the suite alone passes.
+- Cause: the hook stays silent when its own 2 s or 1 s `timeout` trips, which can happen on a loaded machine. CI runs each suite on its own machine.
+- Fix: none in the suite. The runner's default was lowered from 5 to 4 suites at a time; that reduces load and does not remove the limit. `CHECK_SUITES_JOBS=1` runs them one by one.
+- Status: open
+- Date: 2027-01-01

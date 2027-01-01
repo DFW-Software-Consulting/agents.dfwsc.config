@@ -613,7 +613,7 @@ eq "worktree of a submodule uses the submodule checkout's file" "$(detect "$T/su
 
 # --- this repository's own declaration ---
 repo_root="$(cd "$hooks/../../.." && pwd)"
-eq "this repo declares run-tests.sh as its check" "$(detect "$repo_root" False)" '["bash ai-code-agents/claude/local-hooks/tests/run-tests.sh"]'
+eq "this repo declares every CI suite as its check" "$(detect "$repo_root" False)" '["python3 tests/ci/run-all.py"]'
 
 # --- usage ---
 out="$(run --bogus)"; rc=$?; eq "unknown argument exits 2" "$rc" 2

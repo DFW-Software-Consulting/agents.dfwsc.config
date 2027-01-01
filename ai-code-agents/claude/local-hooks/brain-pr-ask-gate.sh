@@ -11,6 +11,9 @@
 # Main session only: payloads with agent_id, stop_hook_active=true, or an event other than Stop
 # are ignored. Markers older than 7 days are deleted. Fails open: any error, corrupt marker or
 # missing dependency exits 0 silently.
+# When Craft Stack asks about the Brain task in this conversation (_craft_brain_ask.py: state file
+# brainAsk.push >= 1; searched from the payload cwd and each pending marker's repo), nothing is
+# printed and pending markers stay as they are. Where Craft sees no Brain tools, nobody asks.
 # Off switch: CLAUDE_BRAIN_PR_ASK=off, or a fresh (under 12 hours old) regular file
 # ~/.claude/brain-pr-ask.off (CLAUDE_BRAIN_PR_ASK_OFF_FILE overrides the path).
 # Register on Stop.

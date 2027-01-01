@@ -34,6 +34,9 @@
 # Error signals that do silence it: any event but PostToolUse, tool_response
 # is_error/isError/error/interrupted. Never queries the database or the network;
 # runs git config reads only; writes nothing (no bytecode either).
+# Silent too, with no ask marker and no once-claim, when Craft Stack asks about the Brain task in
+# this conversation (_craft_brain_ask.py: state file brainAsk.push >= 1). Where Craft sees no Brain
+# tools it does not ask either, so then nobody asks.
 # Off: CLAUDE_BRAIN_TASK_REMINDER=off, or touch ~/.claude/brain-task-reminder.off
 # (path overridable with CLAUDE_BRAIN_TASK_REMINDER_OFF_FILE); the off-file
 # expires after 12 hours (see _gate-common.sh). If the off switch cannot be
@@ -196,6 +199,12 @@ else
   else
     msg="$what. No Brain task is saved for this branch. If it went through and brain-task-sync has not already run for it, run it in find mode to look for one, then the $event event. It never blocks."
   fi
+fi
+
+# Craft Stack asks about this conversation's pushes and PRs itself: no line, claim or marker.
+# Only reached when there is something to say; any failure means "not Craft".
+if [ -r "$_dir/_craft_brain_ask.py" ]; then
+  printf '%s' "$payload" | python3 -I -B "$_dir/_craft_brain_ask.py" --payload "$repo" >/dev/null 2>&1 && exit 0
 fi
 
 # A migrated settings file can briefly invoke both the old entry and the router.

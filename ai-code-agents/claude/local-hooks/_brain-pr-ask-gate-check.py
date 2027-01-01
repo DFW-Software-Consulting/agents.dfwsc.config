@@ -4,7 +4,9 @@ the marker directory. Python 3 standard library only.
 
 Acts for the main session only (no agent_id, stop_hook_active not true, event Stop or absent).
 Pending markers of the payload's session are flipped to state=asked with an atomic rewrite, then
-one block is printed. Old markers (over 7 days) of any session are removed. Any error prints nothing.
+one block is printed, unless Craft Stack asks in this conversation (_craft_brain_ask.py): then
+nothing is printed and they stay pending. Old markers (over 7 days) of any session are removed.
+Any error prints nothing.
 """
 import sys
 
@@ -57,6 +59,16 @@ def flip(path, kv):
         return False
 
 
+def craft_asks(sid, dirs):
+    """True when Craft Stack asks instead. A missing or broken reader means False."""
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import _craft_brain_ask
+        return _craft_brain_ask.handles(sid, dirs)
+    except Exception:
+        return False
+
+
 def main():
     d = json.load(sys.stdin)
     if not isinstance(d, dict) or d.get("agent_id") or d.get("stop_hook_active") is True:
@@ -89,7 +101,7 @@ def main():
         if kv is None or kv.get("session") != key or kv.get("state") != "pending":
             continue
         pending.append((path, kv))
-    if not pending:
+    if not pending or craft_asks(sid, [d.get("cwd")] + [kv.get("repo") for _, kv in pending]):
         return
     flipped = [kv for path, kv in pending if flip(path, kv)]   # before printing: never a loop
     if not flipped:

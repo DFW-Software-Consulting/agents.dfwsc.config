@@ -25,8 +25,16 @@ function harness(extra = {}) {
 }
 harness.clock = T0
 
+// A repository whose default branch is main, whatever the branches of the checkout under test.
+function mainRepo() {
+  const repo = mkdtempSync(join(tmpdir(), "git-guard-repo-"))
+  for (const args of [["init", "-q"], ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]])
+    assert.equal(spawnSync("git", ["-C", repo, ...args]).status, 0)
+  return repo
+}
+
 function hook(path, command = "git push origin main") {
-  const payload = JSON.stringify({ cwd: root, tool_input: { command } })
+  const payload = JSON.stringify({ cwd: mainRepo(), tool_input: { command } })
   return spawnSync("bash", [join(root, "..", "claude", "local-hooks", "git-guard.sh")], {
     input: payload,
     encoding: "utf8",

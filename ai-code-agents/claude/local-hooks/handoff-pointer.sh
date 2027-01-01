@@ -33,7 +33,7 @@
 # A note naming a path with "/.." never matches. git and header reads run under
 # `timeout` when it exists (2 s and 1 s); a timeout means silence.
 #
-# Requires: bash 4+, jq, find. Fails open on any error.
+# Requires: bash 4.4+, jq, find. Fails open on any error.
 set -uo pipefail
 exec 2>/dev/null
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
@@ -125,10 +125,17 @@ for name in "${sorted[@]}"; do
   [ "$checked" -lt 5 ] || exit 0
   checked=$((checked + 1))
   f="$dir/$name"
-  raw="$(to 1 head -c 4096 -- "$f" | head -n 5; printf x)" || continue
-  raw="${raw%x}"
-  size="$(to 1 head -c 4096 -- "$f" | head -n 5 | wc -c)" || continue
-  [ "${#raw}" -eq "$size" ] || continue   # a NUL byte was dropped: binary, skip
+  # One read, drained to the end: a pipe into a reader that stops early would fail
+  # under pipefail. `read -d ''` returns 0 only when it stopped at a NUL byte.
+  { IFS= read -r -d '' all; no_nul=$?; cat >/dev/null; } < <(to 1 head -c 4096 -- "$f")
+  wait "$!" || continue
+  raw=""; full=0
+  while [ "$full" -lt 5 ] && [[ "$all" == *$'\n'* ]]; do
+    raw+="${all%%$'\n'*}"$'\n'; all="${all#*$'\n'}"; full=$((full + 1))
+  done
+  [ "$full" -eq 5 ] || raw+="$all"
+  [ "$no_nul" -ne 0 ] || [ "$full" -eq 5 ] || continue   # a NUL byte in the header: binary, skip
+  size="${#raw}"   # bytes, as LC_ALL=C
   mapfile -t lines <<<"$raw"
   # cut by the byte limit: a token touching the end of the buffer may be a prefix
   cut=0; [ "$size" -ge 4096 ] && [ "${raw: -1}" != $'\n' ] && cut=1

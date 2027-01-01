@@ -244,6 +244,19 @@ run "$(payload "$R")"; silent "token cut by the 4096-byte limit does not match i
 { printf '%*s' $((4096 - ${#R} - 1)) ''; printf '%s\n' "$R"; } > "$HD/$NAME1"; touch -d '2 hours ago' "$HD/$NAME1"
 run "$(payload "$R")"; pointer "token ending before the 4096-byte limit still matches" "$(expect_ctx x 2 "$NAME1")"
 
+# a header read that is still writing after its 5th line: an early-closing reader would fail it
+setup; mkrepo "$R"
+{ printf '# t\n\nx\nWorking in %s\nbody\nline six\n' "$R"; } > "$HD/$NAME1"; touch -d '2 hours ago' "$HD/$NAME1"
+slow="$root/slowhead"; mkdir -p "$slow"; realhead="$(command -v head)"; realtail="$(command -v tail)"
+printf '#!/usr/bin/env bash\nif [ "$1" = -c ] && [ "${3:-}" = -- ]; then %q -n 5 -- "$4"; sleep 0.3; exec %q -n +6 -- "$4"; fi\nexec %q "$@"\n' "$realhead" "$realtail" "$realhead" > "$slow/head"; chmod +x "$slow/head"
+out="$(printf '%s' "$(payload "$R")" | PATH="$slow:$PATH" bash "$hook" 2>"$errf")"; rc=$?
+pointer "header written in two parts still matches" "$(expect_ctx x 2 "$NAME1")"
+# a NUL byte disqualifies a note only inside the 5 header lines
+setup; mkrepo "$R"; printf '# t\nIn %s\n3\n4\n5\n\0\n' "$R" > "$HD/$NAME1"; touch -d '2 hours ago' "$HD/$NAME1"
+run "$(payload "$R")"; pointer "NUL after the 5th line: still matches" "$(expect_ctx x 2 "$NAME1")"
+setup; mkrepo "$R"; printf '# t\nIn %s\n3\n4\n5\0\n' "$R" > "$HD/$NAME1"; touch -d '2 hours ago' "$HD/$NAME1"
+run "$(payload "$R")"; silent "NUL on the 5th line: skipped"
+
 # ---- speed
 setup; mkrepo "$root/work/big"
 for i in $(seq 1 300); do printf '2026-11-%02d_%02d-00-00_n%03d.md' $((i % 28 + 1)) $((i % 24)) "$i" > "$root/nm"; note "$(cat "$root/nm")" 3 "$root/work/other"; done

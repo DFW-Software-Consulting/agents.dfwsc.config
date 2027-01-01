@@ -424,10 +424,18 @@ Newest first. Before proposing a fix, search here for the failure's signature; a
 - Status: fixed
 - Date: 2027-01-01
 
-## handoff-pointer goes silent under load for a note of 5 or more lines
-- Signature: `FAIL - header shape: l4` with `rc=0 out= err=` in `run-handoff-pointer-tests.sh`, in the full local run or with many copies of the suite at once; the suite alone passes.
-- Cause: a trace shows `size=...` followed by `continue` in `handoff-pointer.sh`: under `set -o pipefail` the `head -c | head -n 5 | wc -c` pipeline returns non-zero and the note is skipped. No 124 timeout is involved. Likely, not proven: the first `head` gets a broken pipe when `head -n 5` exits (seen with uutils coreutils 0.10.0). `l4` is the only header shape with 5 lines.
-- Fix: none yet; the hook needs it. Present on origin/main at 76d4bbd: 18 of 60 runs failed, 30 at a time.
-- Tried and failed: running 4 suites at a time instead of 5 (the theory was the hook's 2 s and 1 s time limits; the trace disproved it).
-- Status: open
+## handoff-pointer goes silent for a note of 5 or more header lines
+- Signature: `FAIL - header shape: l4` with `rc=0 out= err=` in `run-handoff-pointer-tests.sh`, when many suites run at once; the suite alone passes.
+- Cause: `handoff-pointer.sh` read the header with `head -c | head -n 5` under `set -o pipefail`. When the second `head` exits after its 5th line while the first is still writing, the pipeline fails and a valid note is skipped without a word. The hook's 2 s and 1 s time limits were not involved.
+- Fix: one read of the bounded bytes, drained to the end; the 5 lines are cut inside bash.
+- Tried and failed: running fewer suites at a time, on the theory that the time limits had tripped.
+- Guard: "header written in two parts still matches" in `run-handoff-pointer-tests.sh` forces the early close.
+- Status: fixed
+- Date: 2027-01-01
+
+## omp git-guard test fails in a checkout whose default branch is not main
+- Signature: `not ok ... existing git-guard hook sees the bypass for one hour and ignores it afterward`, `actual: ''`, in a clone made from a feature branch.
+- Cause: the test ran the hook in the checkout under test and expected a push to `main` to be denied. The hook reads the default branch from `origin/HEAD`, which in such a clone names the feature branch.
+- Fix: the test builds its own repository whose `origin/HEAD` is `main`.
+- Status: fixed
 - Date: 2027-01-01

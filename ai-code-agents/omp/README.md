@@ -935,6 +935,20 @@ Details that matter:
   continuation and returns the corrected message to the parent (session r11). The script's cap of two and a
   bridge cap of two per subagent end it; an aborted or errored turn, a turn with tool calls, a main session and
   any failure are skipped or let through with a warning.
+- A long report (`report-overflow.ts`, omp only; Claude Code still sends it back). When `handback-gate.sh` faults
+  a report for length and nothing else (it is asked a second time with no limit, so every other check ran on the full
+  original), the full text is saved to `${XDG_STATE_HOME:-~/.local/state}/dfwsc-handback/s-<session>/report-*.md`
+  (folders 0700, files 0600, outside any repository) and a copy within the limit goes on. It starts with a line
+  saying a hook shortened it, with the size and path, and keeps verbatim the `Acceptance check` section, the
+  `Context docs:` line, not met, not verified, blocked, denied, failed and open-question lines, and as much of the
+  start as fits. The report is sent back as before when those do not fit, when the text matches the commit gate's
+  secret patterns, when saving fails, or when a `yield`'s `data` holds more than one string. A report that is long
+  and also fails another check is told about that check only.
+  - A `yield`'s `data` is replaced in `tool_call`; a plain final message in `assistant_message`, before omp keeps it.
+  - The original: after a `yield`, omp's session file still holds it in the tool call. After a plain final message
+    omp keeps only the short copy, so the saved file is the only full one.
+  - Files older than 14 days are removed the next time one is saved.
+  - Limits: a file with very long lines may be cut by the read tool; not run with a real model.
 - A Stop continuation is not a prompt. omp feeds the continuation text back to `before_agent_start` as the
   prompt; the Stop handler remembers the exact text it returned and the next prompt of that session equal to it
   (once) skips the prompt scripts, so the reminders are not repeated and the completion-gate baseline the Stop

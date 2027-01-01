@@ -58,7 +58,7 @@ export function makeExtension(deps: BridgeDeps = {}) {
   return (pi: Pi) => {
     let noticeGiven = false
     const rawTaskProblems = new Map<string, string>()
-    if (!off) pi.on("assistant_message", (event) => {
+    if (!off) pi.on("assistant_message", (event: any, ctx: any) => {
       // A finalized model message still has the caller's arguments. The corresponding
       // tool_call may have an agent injected by OMP's schema. Store only failures,
       // up to one message's worth, so an unexecuted call doesn't retain its brief.
@@ -68,6 +68,7 @@ export function makeExtension(deps: BridgeDeps = {}) {
         const problem = explicitTaskAgentProblem(block.arguments)
         if (problem) rawTaskProblems.set(block.id, problem)
       }
+      if (ctx?.agent?.kind === "sub") return lifecycle.onAssistantMessage(event, ctx)
     })
     // The tool_call handler is registered last on purpose: tests (and any host that keeps only one handler) look it up as the last one.
     pi.on("session_stop", lifecycle.onStop)

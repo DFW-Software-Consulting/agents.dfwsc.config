@@ -12,9 +12,13 @@
 //   SubagentStop / SubagentHandback       tool_call of the subagent's `yield`   the yield is refused, the subagent can fix its report
 //                                         turn_end of a subagent with a plain   a hidden follow-up turn carries the reason
 //                                         final message (no `yield`)
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join, resolve } from "node:path"
 import { scriptsFor, type GateKind } from "./manifest.ts"
 import { buildEventPayload, type BridgeAgent } from "./payload.ts"
-import type { BridgeResult, ChainOptions, ChainStep } from "./run.ts"
+import { LENGTH_COMPLAINT, NO_LIMIT, ompLimitText, saveAndShorten, singleString } from "./report-overflow.ts"
+import { defaultClaudeDir, type BridgeResult, type ChainOptions, type ChainStep } from "./run.ts"
 
 // Below omp's 30 s limit on an extension handler, one deadline per event.
 export const EVENT_DEADLINE_MS = 25_000
@@ -171,7 +175,7 @@ export function makeLifecycle(deps: LifecycleDeps) {
           startFailures.set(sid, failures)
           if (failures >= START_ATTEMPTS) started.add(sid)
         }
-        const text = sub && r.additionalContext ? stripToolCard(r.additionalContext) : r.additionalContext
+        const text = sub && r.additionalContext ? ompLimitText(stripToolCard(r.additionalContext)) : r.additionalContext
         if (text) parts.push(text)
       }
       // UserPromptSubmit is the person's prompt; a subagent's task text is not one.
@@ -198,21 +202,66 @@ export function makeLifecycle(deps: LifecycleDeps) {
   }
 
 
-  // Ask the hand-back script about a subagent's report. Returns the refusal reason, or undefined when it passes (or
-  // anything fails: advisory, so the warning is shown and the report goes through).
-  async function judgeReport(ctx: any, text: string): Promise<string | undefined> {
+  const handbackPayload = (ctx: any, text: string, extra: Record<string, unknown> = {}) => {
     const agent = agentOf(ctx)
     const sid = sessionId(ctx)
-    const payload = buildEventPayload({ event: "PreToolUse", sessionId: sid, agent: { ...agent, id: `${sid}-${agent?.id ?? "agent"}` }, extra: { tool_name: "SubagentHandback", tool_input: { message: text } } })
-    const r = await run(ctx, stepsOf("handback", payload))
+    return buildEventPayload({ event: "PreToolUse", sessionId: sid, agent: { ...agent, id: `${sid}-${agent?.id ?? "agent"}` }, extra: { tool_name: "SubagentHandback", tool_input: { message: text }, ...extra } })
+  }
+
+  // Ask the script without touching its send-back count: its state goes to a folder that is thrown away.
+  async function probeReport(ctx: any, text: string, env?: Record<string, string>): Promise<BridgeResult> {
+    const state = mkdtempSync(join(tmpdir(), "handback-probe-"))
+    try {
+      return await run(ctx, stepsOf("handback", handbackPayload(ctx, text, { scratchpad_dir: state })), env ? { env: { ...(deps.scriptEnv ?? process.env), ...env } } : {})
+    } finally {
+      rmSync(state, { recursive: true, force: true })
+    }
+  }
+
+  // The short copy of a report whose only fault is its length, with the full text saved; otherwise undefined.
+  // A failure here must not skip the real check, so it only means "no short copy".
+  async function shortCopy(ctx: any, text: string): Promise<string | undefined> {
+    try {
+      return await makeShortCopy(ctx, text)
+    } catch (error) {
+      failed(ctx, "shortening the report", error)
+      return undefined
+    }
+  }
+
+  async function makeShortCopy(ctx: any, text: string): Promise<string | undefined> {
+    const first = await probeReport(ctx, text)
+    const limit = LENGTH_COMPLAINT.exec(first.reason ?? "")?.[1]
+    if (!first.block || !limit) return undefined
+    const evidence = await probeReport(ctx, text, { CLAUDE_HANDBACK_MAX_CHARS: NO_LIMIT })
+    if (evidence.block || evidence.warnings.length > 0) return undefined
+    const env = deps.scriptEnv ?? process.env
+    const hooksDir = join(resolve(deps.claudeDir ?? defaultClaudeDir(env)), "local-hooks")
+    return saveAndShorten({ text, limit: Number(limit), hooksDir, env, sessionId: sessionId(ctx), agentId: String(agentOf(ctx)?.id ?? "agent") })
+  }
+
+  // Ask the hand-back script about a subagent's report. Returns the refusal reason, or undefined when it passes (or
+  // anything fails: advisory, so the warning is shown and the report goes through). A report that is long and also
+  // fails another check is told about that check only: once it passes, its length no longer sends it back.
+  async function judgeReport(ctx: any, text: string, canShorten: boolean): Promise<string | undefined> {
+    const r = await run(ctx, stepsOf("handback", handbackPayload(ctx, text)))
     report(ctx, r)
-    return r.block ? (r.reason ?? "[claude-hook-bridge] the hand-back check refused this report") : undefined
+    if (!r.block) return undefined
+    const reason = r.reason ?? "[claude-hook-bridge] the hand-back check refused this report"
+    if (!canShorten || !LENGTH_COMPLAINT.test(reason)) return reason
+    try {
+      const evidence = await probeReport(ctx, text, { CLAUDE_HANDBACK_MAX_CHARS: NO_LIMIT })
+      return evidence.block ? reason.replace(LENGTH_COMPLAINT, "") : reason
+    } catch (error) {
+      failed(ctx, "shortening the report", error)
+      return reason
+    }
   }
 
   // A subagent's final report is its `yield` when the task has an output schema: refusing the call sends the
   // subagent back to fix the report, which is what Claude's SubagentHandback check does. Only a terminal yield with
   // report text is judged. (Without a schema omp gives the subagent no `yield`; onTurnEnd covers that case.)
-  async function onYield(event: any, ctx: any): Promise<{ block: true; reason: string } | undefined> {
+  async function onYield(event: any, ctx: any): Promise<{ block: true; reason: string } | { input: Record<string, unknown> } | undefined> {
     if (deps.off || agentOf(ctx)?.kind !== "sub") return undefined
     try {
       const input = event?.input
@@ -221,8 +270,12 @@ export function makeLifecycle(deps: LifecycleDeps) {
       if (input.type !== undefined && input.type !== null && typeof input.type !== "string") return undefined
       const text = reportText(input.data)
       if (!text.trim()) return undefined
-      const reason = await judgeReport(ctx, text)
-      return reason ? { block: true, reason } : undefined
+      const only = singleString(input.data)
+      const short = only ? await shortCopy(ctx, text) : undefined
+      // The short copy is judged for real, which records the pass as it would for any accepted report.
+      const reason = await judgeReport(ctx, short ?? text, !!only)
+      if (reason) return { block: true, reason }
+      return short !== undefined && only ? { input: { ...input, data: only.replace(short) } } : undefined
     } catch (error) {
       failed(ctx, "the hand-back check", error)
       return undefined
@@ -237,16 +290,13 @@ export function makeLifecycle(deps: LifecycleDeps) {
   async function onTurnEnd(event: any, ctx: any, send?: (content: string) => void) {
     if (deps.off || agentOf(ctx)?.kind !== "sub" || !send) return undefined
     try {
-      const message = event?.message
-      if (!isRecord(message) || message.role !== "assistant" || message.stopReason !== "stop") return undefined
-      if (Array.isArray(message.content) && message.content.some((p) => isRecord(p) && p.type === "toolCall")) return undefined
       if (Array.isArray(event?.toolResults) && event.toolResults.length > 0) return undefined
-      const text = messageText(message.content)
-      if (!text || !text.trim()) return undefined
+      const text = finalText(event?.message)
+      if (!text) return undefined
       const key = `${sessionId(ctx)}-${agentOf(ctx)?.id ?? "agent"}`
       const used = finalSendBacks.get(key) ?? 0
       if (used >= FINAL_MESSAGE_SEND_BACKS) return undefined
-      const reason = await judgeReport(ctx, text)
+      const reason = await judgeReport(ctx, text, true)
       if (!reason) return undefined
       finalSendBacks.set(key, used + 1)
       send(reason)
@@ -256,5 +306,38 @@ export function makeLifecycle(deps: LifecycleDeps) {
     return undefined
   }
 
-  return { onStop, onBeforeAgentStart, onClear, onYield, onTurnEnd }
+  // The text of a message that ends a subagent's turn: finished, with text and no tool call.
+  function finalText(message: unknown): string | undefined {
+    if (!isRecord(message) || message.role !== "assistant" || message.stopReason !== "stop") return undefined
+    if (Array.isArray(message.content) && message.content.some((p) => isRecord(p) && p.type === "toolCall")) return undefined
+    const text = messageText(message.content)
+    return text?.trim() ? text : undefined
+  }
+
+  // omp lets `assistant_message` replace the text of a finished message before it is kept; `turn_end`, which sends a
+  // report back, runs after it and judges what is left. Only the text blocks change.
+  async function onAssistantMessage(event: any, ctx: any) {
+    if (deps.off || agentOf(ctx)?.kind !== "sub") return undefined
+    try {
+      const message = event?.message
+      const text = finalText(message)
+      if (!text || !Array.isArray(message.content)) return undefined
+      const short = await shortCopy(ctx, text)
+      if (short === undefined) return undefined
+      let placed = false
+      return {
+        content: message.content.map((p: any) => {
+          if (p?.type !== "text") return p
+          const next = { ...p, text: placed ? "" : short }
+          placed = true
+          return next
+        }),
+      }
+    } catch (error) {
+      failed(ctx, "the hand-back check", error)
+      return undefined
+    }
+  }
+
+  return { onStop, onBeforeAgentStart, onClear, onYield, onTurnEnd, onAssistantMessage }
 }

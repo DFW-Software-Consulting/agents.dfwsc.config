@@ -488,7 +488,7 @@ for c in 'git commit --file /nonexistent/m.txt' \
   'git add a; sudo sometool --file /nonexistent/m.txt; git commit -m ok' \
   'sh -s -- --file /nonexistent/m.txt; git commit -m ok' \
   'f() { git commit "$@"; }; f --file /nonexistent/m.txt' \
-  'alias g=git; g ci --file /nonexistent/m.txt; echo commit' \
+  'alias nosuchalias-g=git; nosuchalias-g ci --file /nonexistent/m.txt; echo commit' \
   'echo git; G=gi; ${G}t commit -m ok; ${G}t ci --file /nonexistent/m.txt' \
   'git commit -m ok; tool $SUB --file /nonexistent/m.txt' \
   'git commit >>| log --file /nonexistent/m.txt' \
@@ -496,8 +496,8 @@ for c in 'git commit --file /nonexistent/m.txt' \
   'git commit -m x *(N) log --file /nonexistent/m.txt' \
   'git commit -m x $[ 1 | 2 ] --file /nonexistent/m.txt' \
   'gh api x --file /nonexistent/m.txt; git commit -m ok' \
-  'echo hi > m.txt; g ci --file m.txt; git log --grep commit' \
-  'echo hi > ./m.txt; g ci --file m.txt; git log --grep commit' \
+  'echo hi > m.txt; nosuchalias-g ci --file m.txt; git log --grep commit' \
+  'echo hi > ./m.txt; nosuchalias-g ci --file m.txt; git log --grep commit' \
   'echo --file /nonexistent/m.txt | xargs git commit' \
   'echo --file /nonexistent/m.txt | parallel git commit' \
   'echo --file /nonexistent/m.txt > a; xargs -a a git commit' \
@@ -510,16 +510,15 @@ for c in 'git commit --file /nonexistent/m.txt' \
   'for x in --file /nonexistent/m.txt; do git commit $x; done' \
   'echo --file=/nonexistent/m.txt; git commit $_' \
   'echo --file /nonexistent/m.txt > >(sh run); echo git commit' \
-  'echo hi > m.txt; g ci --file ./m.txt; git log --grep commit' \
-  'echo hi > m.txt; g ci --file sub/m.txt; git log --grep commit' \
-  'echo hi > m.txt; g ci --file .//m.txt; git log --grep commit' \
+  'echo hi > m.txt; nosuchalias-g ci --file ./m.txt; git log --grep commit' \
+  'echo hi > m.txt; nosuchalias-g ci --file sub/m.txt; git log --grep commit' \
+  'echo hi > m.txt; nosuchalias-g ci --file .//m.txt; git log --grep commit' \
   'nosuchtool-xyz start --file missing.json; git add a.md; git commit -q -m "Update docs"' \
   'git status --short; nosuchtool-xyz start --file missing.json; echo "committed state"' \
   './sometool start --file missing.json; git commit -m ok' \
   'bin/sometool start --file missing.json; git commit -m ok' \
   "$stubbin/plainfile --file missing.json; git commit -m ok" \
   'zz ci --file /nonexistent/m.txt; echo git commit' \
-  'cd /tmp && sometool --file missing.json; git commit -m ok' \
   'pushd /tmp; sometool --file missing.json; git commit -m ok' \
   'PATH=/tmp/x; sometool --file missing.json; git commit -m ok' \
   'path=/tmp/x; sometool --file missing.json; git commit -m ok' \
@@ -529,6 +528,47 @@ for c in 'git commit --file /nonexistent/m.txt' \
   check "--file still denied: $c" deny "$mention_tool" "$(pr "$c")"
 done
 check "a relative PATH entry before the tool keeps it in doubt" deny "env PATH=.:$stubbin:$PATH python3 $pyhook" "$(pr 'sometool --file missing.json; git commit -m ok')"
+# one plain `cd /abs/path` first on the line cannot change what a bare name runs
+for c in 'cd /tmp && sometool --file missing.json; git commit -m ok' \
+  'cd /tmp/config-x && sometool --file=missing.json; git commit -m ok' $'cd /tmp\nsometool --file missing.json\ngit commit -m ok' \
+  "cd $proj/sub && sometool --file missing.json; git commit --file ok.txt"; do
+  check "after a plain cd, another program's --file allowed: $c" allow "$mention_tool" "$(prc "$c" "$proj")"
+done
+for c in 'cd /tmp && sometool --file missing.json; git commit -F /nonexistent/m.txt' \
+  "cd $proj/sub && sometool --file missing.json; git commit --file missing.txt" \
+  "cd $proj/sub && sometool --file missing.json; git commit --file bad.txt" \
+  "cd $proj/sub && sometool --file m.json; git commit --file m.json" \
+  'cd /tmp && nosuchalias-g ci --file missing.json; git log --grep commit' \
+  'cd /tmp && ./sometool --file missing.json; git commit -m ok' \
+  "cd /tmp && $stubbin/sometool --file missing.json; git commit -m ok" \
+  'cd sub && sometool --file missing.json; git commit -m ok' \
+  'cd ~ && sometool --file missing.json; git commit -m ok' \
+  'cd "$D" && sometool --file missing.json; git commit -m ok' \
+  'cd $(pwd) && sometool --file missing.json; git commit -m ok' \
+  'cd -P /tmp && sometool --file missing.json; git commit -m ok' \
+  'cd -- /tmp && sometool --file missing.json; git commit -m ok' \
+  'cd /tmp /var && sometool --file missing.json; git commit -m ok' \
+  'cd && sometool --file missing.json; git commit -m ok' \
+  'cd /tmp || sometool --file missing.json; git commit -m ok' \
+  'cd /tmp | cat; sometool --file missing.json; git commit -m ok' \
+  'true && cd /tmp && sometool --file missing.json; git commit -m ok' \
+  'cd /tmp && cd /var && sometool --file missing.json; git commit -m ok' \
+  'cd /tmp && sometool --file missing.json; cd /var; git commit -m ok' \
+  'builtin cd /tmp && sometool --file missing.json; git commit -m ok' \
+  'cd /tmp && popd; sometool --file missing.json; git commit -m ok' \
+  'CDPATH=/x; cd /tmp && sometool --file missing.json; git commit -m ok' \
+  'cd /tmp && CDPATH=/x sometool --file missing.json; git commit -m ok' \
+  'cd() { :; }; cd /tmp && sometool --file missing.json; git commit -m ok' \
+  'function cd { :; }; cd /tmp && sometool --file missing.json; git commit -m ok' \
+  'alias cd=pushd; cd /tmp && sometool --file missing.json; git commit -m ok' \
+  'chpwd_functions+=x; cd /tmp && sometool --file missing.json; git commit -m ok' \
+  'cd /tmp && PATH=/tmp/x; sometool --file missing.json; git commit -m ok'; do
+  check "--file still denied: $c" deny "$mention_tool" "$(prc "$c" "$proj")"
+done
+for p in "$stubbin:$PATH:." "$stubbin:$PATH:" "$stubbin::$PATH" "$stubbin:rel:$PATH"; do
+  check "after a cd, an empty or relative PATH entry keeps it in doubt: ${p#"$stubbin":}" deny "env PATH=$p python3 $pyhook" "$(pr 'cd /tmp && sometool --file missing.json; git commit -m ok')"
+done
+check "a real commit after a cd reads the file there, as before" deny "$mention_tool" "$(prc "cd $proj/sub && git commit --file bad.txt" "$proj")"
 check_out "resolving a name never runs the program" '[ ! -e "$HOME/stub-ran" ]'
 # lines that may redefine what a command runs: no new rule applies
 for pre in "eval 'f() { :; }'; " 'alias g=git; ' 'f() { :; }; ' 'hash -p /bin/true awk; ' '. ./defs.sh; ' 'source defs.sh; ' \

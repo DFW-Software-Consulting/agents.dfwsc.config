@@ -360,9 +360,10 @@ FOREIGN_FEEDERS = re.compile(r"\b(?:xargs|parallel|zargs)\b")
 FOREIGN_EXPANSION = re.compile(r"[$`]|[<>=]\(")
 # A directory change, or a write to one of zsh's lookup tables, can change what
 # a name runs; PATH= and function definitions are caught by REDEFINE and by the
-# operators above.
+# operators above. One directory change is harmless: a line that begins with
+# `cd /literal/path` changes nothing a bare name runs when PATH is all absolute.
 FOREIGN_MOVES = {"cd", "chdir", "pushd", "popd", "autoload"}
-FOREIGN_LOOKUP = re.compile(r"(?:path|fpath|cdpath|commands)(?:\+?=|\[)")
+FOREIGN_LOOKUP = re.compile(r"(?:path|fpath|cdpath|CDPATH|commands|chpwd_functions)(?:\+?=|\[)")
 FOREIGN_SEPS = {";", "&&", "||", "|", "|&"}
 FOREIGN_REDIRECTS = {"<", "<<", ">", ">>", ">&", ">|", "&>", "&>>"}
 
@@ -497,10 +498,14 @@ def _real_git(word):
         return False
 
 
-def _program(name, refused):
+def _program(name, refused, moved=False):
     """Does name certainly run a program that is not git or a command runner? An
     absolute path to an executable, or a bare name found in the absolute entries
-    of PATH; a relative path or PATH entry is doubt. Only looks, never runs."""
+    of PATH; a relative path or PATH entry is doubt. After a directory change
+    (moved) only a bare name with every PATH entry absolute will do. Only looks,
+    never runs."""
+    if moved and ("/" in name or not all(map(os.path.isabs, os.environ.get("PATH", "").split(os.pathsep)))):
+        return False
     if "/" in name:
         places = [name]
     else:
@@ -773,14 +778,21 @@ class _Sources:
         if self._hands_on():
             return set()
         runners = self.mod.SHELLS | self.mod.PFX | FOREIGN_RUNNERS
-        if any(w in FOREIGN_MOVES or FOREIGN_LOOKUP.match(w) for seg in self.top_segs for w in seg[2]):
+        moved = self._starts_with_cd()
+        if any(w in FOREIGN_MOVES or FOREIGN_LOOKUP.match(w)
+               for seg in [s for s in self.top_segs if s[0]][moved:] for w in seg[2]):
             return set()
         found, code = {}, []
-        for idx, _prev, ws, _hd, occs in self.top_segs:
+        cd_seg = next((s for s in self.top_segs if s[0]), None) if moved else None
+        for seg in self.top_segs:
+            idx, _prev, ws, _hd, occs = seg
+            if seg is cd_seg:
+                code.append("cd")  # its path is a plain word, not a name
+                continue
             lead = _lead(ws)
             own = (occs and lead and self.first_kinds.get(idx[0]) == "w"
                    and FOREIGN_NAME.fullmatch(lead[0]) and os.path.basename(lead[0]) not in runners
-                   and _program(lead[0], runners)
+                   and _program(lead[0], runners, moved)
                    and not any(FOREIGN_GIT.search(w) for w in lead))
             skip = set()
             for i, value in file_flags(ws) if own else []:
@@ -804,6 +816,17 @@ class _Sources:
                 left[use] -= 1
                 out.add(v)
         return out - doubtful
+
+    def _starts_with_cd(self):
+        """Is the first command of the line exactly `cd /literal/path`, with no
+        option or redirection, followed by `&&`, `;` or a new line?"""
+        segs = [s for s in self.top_segs if s[0]]
+        if len(segs) < 2:
+            return False
+        idx, _prev, ws = segs[0][:3]
+        return (len(idx) == 2 and len(ws) == 2 and ws[0] == "cd" and ws[1].startswith("/")
+                and bool(PLAIN.fullmatch(ws[1])) and self.first_kinds.get(idx[0]) == "w"
+                and segs[1][1] in ("&&", ";"))
 
     def _hands_on(self):
         """Could words of one command reach another one as arguments?"""

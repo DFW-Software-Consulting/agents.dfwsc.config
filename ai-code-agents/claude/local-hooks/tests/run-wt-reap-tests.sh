@@ -705,7 +705,8 @@ case "$verb" in
 esac
 GH
 chmod +x "$fakebin/gh"
-printf '#!/usr/bin/env bash\ncat "%s/crontab" 2>/dev/null\n' "$ghd" >"$shim/crontab"
+# like the real one: with no crontab it says so and exits 1
+printf '#!/usr/bin/env bash\n[ -e "%s/crontab" ] || { echo "no crontab for test" >&2; exit 1; }\ncat "%s/crontab"\n' "$ghd" "$ghd" >"$shim/crontab"
 cat >"$shim/docker" <<SH
 #!/usr/bin/env bash
 case "\$1" in
@@ -900,7 +901,7 @@ blocked() { # LABEL FILE-REGEX
   t "pr $1: the file is named" hasre "overlapping files: .*$2"
   local before; before="$(G rev-parse HEAD)"; land 1 --apply
   t "pr $1: primary not moved, cleanup still done" test "$(G rev-parse HEAD)" = "$before" -a ! -e "$W"
-  t "pr $1: the line to run is printed" has "run yourself: git -C $(printf %q "$REPO") pull --ff-only origin $BASE"
+  t "pr $1: no pull line is printed, and what to do first is said" bash -c '! grep -q "^run yourself" <<<"$1" && grep -q "^  do first: move or commit" <<<"$1"' _ "$out"
 }
 prfx; one 1; incoming x.log; echo mine >"$REPO/x.log"; blocked "ignored file in the primary" "x\.log"
 t "pr ignored clash: the local file survives" test "$(cat "$REPO/x.log")" = mine
@@ -925,7 +926,7 @@ echo a >"$W/a"; git -C "$W" add a; git -C "$W" commit -q -m a; G push -q origin 
 keeps "link beside a worktree inside a scanned root" "live link.*x/link"
 
 # processes of other users cannot be inspected: said, not guessed
-if ! isroot; then prfx; one 1; land 1; t "pr unreadable processes are reported as unknown" hasre '^unknown: [0-9]+ processes could not be inspected'; fi
+if ! isroot; then prfx; one 1; land 1; t "pr unreadable processes are reported as unknown" hasre '^unknown: [0-9]+ processes of other users could not be inspected'; fi
 
 # the pull request is pinned: a different head at the re-check stops the removal
 prfx; one 1
@@ -952,7 +953,7 @@ SH
 chmod +x "$shim/git"
 prfx; one 1; G worktree remove "$W"; moved="$(G commit-tree -m moved "$(tip "$B")^{tree}" -p "$(tip "$B")")"
 cat >"$ghd/race" <<R
-case "\$*" in *"update-ref -d refs/heads/$B"*) /usr/bin/git -C "$REPO" update-ref "refs/heads/$B" "$moved" ;; esac
+case "\$*" in *"update-ref --no-deref -d refs/heads/$B"*) /usr/bin/git -C "$REPO" update-ref "refs/heads/$B" "$moved" ;; esac
 R
 land 1 --apply
 t "pr branch moved just before deletion: compare-and-delete keeps it" test "$(tip "$B")" = "$moved" -a "$rc" -eq 1
@@ -963,7 +964,9 @@ case " $* " in *" pull "*) echo "refused by policy" >&2; exit 1 ;; esac
 R
 land 1 --apply
 t "pr refused pull: reported, cleanup still done, exit 0" bash -c '[ "$1" = 0 ] && [ ! -e "$2" ] && grep -q "^primary: NOT UPDATED: git pull refused: refused by policy" <<<"$3"' _ "$rc" "$W" "$out"
-t "pr refused pull: the line to run is printed" has "run yourself: git -C $REPO pull --ff-only origin main"
+t "pr refused pull: the line to run takes only the compared ref" has "run yourself: git -C $REPO -c merge.autoStash=false -c pull.rebase=false pull --ff-only --no-autostash --no-recurse-submodules . refs/remotes/origin/main"
+rm "$ghd/race"; cmd="$(grep '^run yourself' <<<"$out" | cut -d' ' -f3-)"
+t "pr refused pull: the printed line runs and updates the primary" bash -c 'eval "$1" >/dev/null 2>&1 && [ "$(git -C "$2" rev-parse main)" = "$(git -C "$2" rev-parse origin/main)" ]' _ "$cmd" "$REPO"
 t "pr refused pull: tried once, not retried" test "$(tr "$US" ' ' <"$REC_GIT_LOG" | grep -c ' pull ')" -eq 1
 
 prfx; one 1; G pull -q --ff-only; G commit -q --allow-empty -m local; land 1
@@ -1019,6 +1022,160 @@ mkdir -p "$HOME/.codex"; printf '%s\n' "$W" >"$HOME/.codex/config.toml"; land 1
 t "pr only the file's path is printed, never its text" bash -c 'grep -q "named in" <<<"$1" && ! grep -q SECRETVALUE <<<"$1"' _ "$out"
 printf 'token=SECRETVALUE %s\n' "$W" >"$HOME/.codex/config.toml"; land 1
 t "pr file contents stay out of the report" bash -c 'grep -q "named in" <<<"$1" && ! grep -q SECRETVALUE <<<"$1"' _ "$out"
+
+# --- nothing is removed on doubt --------------------------------------------------------------------------
+cp "$shim/docker" "$tmp/docker.ok"; cp "$shim/crontab" "$tmp/crontab.ok"
+# failing TOOL BODY: TOOL is installed but fails
+failing() { printf '#!/usr/bin/env bash\n%s\n' "$2" >"$shim/$1"; chmod +x "$shim/$1"; }
+restore_tools() { cp "$tmp/docker.ok" "$shim/docker"; cp "$tmp/crontab.ok" "$shim/crontab"; rm -f "$shim/python3" "$shim/find"; }
+failing docker 'echo "Cannot connect to the Docker daemon" >&2; exit 1'; prfx; one 1; keeps "docker ps fails" "cannot tell: docker"
+failing docker 'case $1 in ps) echo c0ffee ;; *) exit 1 ;; esac'; prfx; one 1; keeps "docker inspect fails" "cannot tell: docker"
+failing docker 'case $1 in ps) echo c0ffee ;; *) echo not-json ;; esac'; prfx; one 1; keeps "docker answers junk" "cannot tell: docker"
+restore_tools
+failing crontab 'echo "cannot open the spool" >&2; exit 1'; prfx; one 1; keeps "crontab fails" "cannot tell: crontab"
+failing crontab 'echo "no crontab for someone" >&2; exit 1'; prfx; one 1; land 1
+t "pr an empty crontab is not a failure" has "REMOVABLE $W $B pr=1"
+restore_tools
+failing python3 'exit 1'; prfx; one 1; keeps "the probe fails" "cannot tell: the link and process check failed"
+failing python3 'exit 0'; prfx; one 1; keeps "the probe ends without saying safe" "cannot tell: the link and process check did not finish"
+restore_tools
+failing find 'case "$*" in *"-name .git -prune -print0"*) exit 1 ;; esac; exec /usr/bin/find "$@"'; prfx; one 1; keeps "find fails" "cannot read an ignored directory"
+restore_tools
+if ! isroot; then
+  prfx; one 1; mkdir -p "$HOME/.claude-personal"; chmod 000 "$HOME/.claude-personal"; keeps "unreadable ~/.claude-personal" "unknown: cannot read $HOME/.claude-personal\$"; chmod 700 "$HOME/.claude-personal"
+  prfx; one 1; mkdir -p "$HOME/.omp/x"; chmod 000 "$HOME/.omp/x"; keeps "unreadable folder in a scanned root" "unknown: cannot read $HOME/.omp/x\$"; chmod 700 "$HOME/.omp/x"
+fi
+# every git call the decision rests on: a failure keeps worktree and branch
+for pat in " stash list " " ls-files -v " " ls-files -s " " log --format=%H" " log --format=%s refs/remotes" " rev-parse --absolute-git-dir " \
+           " rev-parse --git-common-dir " " rev-parse --show-toplevel " " symbolic-ref -q refs/heads/" " symbolic-ref -q refs/remotes/origin/HEAD " \
+           " config -z --path " " merge-base --is-ancestor " " fetch " " rev-parse --verify -q refs/heads/" " status --porcelain"; do
+  prfx; one 1; printf 'case " $* " in *%q*) exit 128 ;; esac\n' "$pat" >"$ghd/race"; land 1 --apply
+  t "pr git${pat% }fails: worktree and branch stay" intact
+done
+# and every git call behind the primary update: a failure leaves the primary where it was
+for pat in " ls-tree " " diff --name-only " " rev-parse --is-bare-repository " " symbolic-ref -q --short HEAD " " status --porcelain=v1 -z --no-renames " " pull "; do
+  prfx; one 1; main0="$(G rev-parse main)"; printf 'case " $* " in *%q*) exit 128 ;; esac\n' "$pat" >"$ghd/race"; land 1 --apply
+  t "pr git${pat% }fails: primary not moved and said" bash -c '[ "$(git -C "$1" rev-parse main)" = "$2" ] && grep -q "^primary: NOT UPDATED" <<<"$3"' _ "$REPO" "$main0" "$out"
+done
+# a process of this user that cannot be inspected
+if ! isroot; then
+  hidden() { python3 -c 'import ctypes,sys,time
+c=ctypes.CDLL(None); c.prctl(15,sys.argv[1].encode(),0,0,0); c.prctl(4,0,0,0,0); open(sys.argv[2],"w").close(); time.sleep(60)' "$1" "$tmp/ready" & hpid=$!
+    for _ in $(seq 50); do [ -e "$tmp/ready" ] && break; sleep 0.1; done; rm -f "$tmp/ready"; }
+  prfx; one 1; hidden mystery; keeps "own process that cannot be inspected" "cannot tell: process $hpid \(mystery\)"; kill "$hpid"; wait "$hpid" 2>/dev/null
+  prfx; one 1; hidden ssh-agent; land 1
+  t "pr a protected session daemon does not block" has "REMOVABLE $W $B pr=1"
+  t "pr ...and is counted in the report" hasre '^unknown: [0-9]+ session daemons or container processes of this user were not inspected'
+  kill "$hpid"; wait "$hpid" 2>/dev/null
+fi
+
+# --- nothing destructive is printed -------------------------------------------------------------------------
+prfx; git init -q "$fx/sub"; echo s >"$fx/sub/s"; git -C "$fx/sub" add s; git -C "$fx/sub" commit -q -m s
+git -C "$srv" submodule --quiet add "$fx/sub" sm 2>/dev/null; git -C "$srv" commit -q -m sm; git -C "$srv" push -q; G pull -q; G submodule --quiet update --init 2>/dev/null
+echo 'sm/.env' >>"$REPO/.git/info/exclude"; echo SUBSECRET >"$REPO/sm/.env"; one 1
+git -C "$srv" pull -q; git -C "$srv" rm -qf sm; rm -rf "$srv/sm"; mkdir "$srv/sm"; echo other >"$srv/sm/.env"; git -C "$srv" add -f sm/.env; git -C "$srv" commit -q -m flat; git -C "$srv" push -q
+land 1 --apply
+t "pr submodule replaced by a folder: named as an overlap, no pull line" bash -c 'grep -q "overlapping files: sm" <<<"$1" && ! grep -q "^run yourself" <<<"$1"' _ "$out"
+t "pr submodule replaced by a folder: the file inside survives" test "$(cat "$REPO/sm/.env")" = SUBSECRET
+
+# --- repositories and worktrees in places treated as disposable (both modes) -------------------------------
+ownrepo() { git init -q "$1"; echo u >"$1/u"; git -C "$1" add u; git -C "$1" commit -q -m u; }
+prfx; one 1; mkdir -p "$W/node_modules"; ownrepo "$W/node_modules/lib"; keeps "repository in node_modules" "nested repository in ignored path"
+prfx; one 1; mkdir -p "$W/node_modules"; G worktree add -q -b other "$W/node_modules/other" main; echo d >"$W/node_modules/other/dirty"
+keeps "linked worktree in node_modules" "nested repository in ignored path"
+prfx; one 1; mkdir -p "$W/node_modules"; G worktree add -q -b other "$W/node_modules/other" main; rm "$W/node_modules/other/.git"
+keeps "listed worktree in node_modules without .git" "another worktree is inside it"
+prfx; one 1; mkdir -p "$W/node_modules"; git init -q --bare "$W/node_modules/bare.git"; keeps "bare repository in node_modules" "nested repository in ignored path"
+prfx; one 1; mkdir -p "$W/__pycache__/a/b/c/d/e/f/g"; ownrepo "$W/__pycache__/a/b/c/d/e/f/g/r"; keeps "repository deep in a cache" "nested repository in ignored path"
+prfx; mkwt w1 feat-1; W="$WTS/w1"; B=feat-1; mkdir "$W/vendor"; echo v >"$W/vendor/v"; git -C "$W" add vendor; git -C "$W" commit -q -m v; git -C "$W" push -q; mergepr 1 feat-1; git init -q "$W/vendor"
+keeps "repository inside a tracked folder" "nested repository inside it: vendor"
+prfx; one 1; ghset feat-1 1; mkdir -p "$W/node_modules"; ownrepo "$W/node_modules/lib"; wr --repo "$REPO" --apply
+t "default mode: a repository in node_modules is KEEP" has "KEEP $W $B nested repository in ignored path"
+t "default mode: ...and survives" test -d "$W/node_modules/lib/.git"
+prfx; one 1; ghset feat-1 1; mkdir -p "$W/node_modules"; G worktree add -q -b other "$W/node_modules/other" main; echo d >"$W/node_modules/other/dirty"; wr --repo "$REPO" --apply
+t "default mode: a linked worktree in node_modules survives with its file" test -f "$W/node_modules/other/dirty"
+
+# --- the last look comes after the slow check --------------------------------------------------------------
+# during WHAT: run WHAT while the probe of the re-check is running (its docker call)
+during() { rm -f "$ghd/dn"; cat >"$shim/docker" <<SH
+#!/usr/bin/env bash
+if [ "\$1" = ps ]; then n=\$(( \$(cat "$ghd/dn" 2>/dev/null || echo 0) + 1 )); echo \$n >"$ghd/dn"; [ \$n -ne 2 ] || { $1; }; fi
+exit 0
+SH
+chmod +x "$shim/docker"; }
+late() { prfx; one 1; during "$2"; land 1 --apply; t "pr $1 arriving during the check: SKIPPED" hasre "^SKIPPED .*$3"; t "pr $1 arriving during the check: intact" intact; restore_tools; }
+export WT_REAP_RECENT_SECONDS=600
+aged() { echo KEY=1 >"$fx/secret"; touch -d '2 days ago' "$fx/secret"; }
+prfx; one 1; aged; find "$W" -exec touch -h -d '2 days ago' {} +; during "mv '$fx/secret' '$W/.env'"; land 1 --apply
+t "pr an old .env moved in during the check: SKIPPED" hasre '^SKIPPED .*\.env'
+t "pr an old .env moved in during the check: it survives" test -f "$W/.env"
+restore_tools; export WT_REAP_RECENT_SECONDS=0
+late "a repository" "git init -q '$WTS/w1/node_modules/r'" "nested repository"
+late "a lock" "git -C '$REPO' worktree lock '$WTS/w1'" "locked"
+late "a hidden-edit flag" "git -C '$WTS/w1' update-index --assume-unchanged w1.txt; echo x >>'$WTS/w1/w1.txt'" "index flags"
+late "a stash" "echo z >>'$WTS/w1/w1.txt'; git -C '$WTS/w1' stash push -q" "stash entry"
+
+# --- live config anywhere it can live -----------------------------------------------------------------------
+cfg() { prfx; one 1; mkdir -p "$(dirname "$HOME/$1")"; printf '%s\n' "${2//@W@/$W}" >"$HOME/$1"; keeps "config $1" "named in $HOME/$1\$"; rm -f "$HOME/$1"; }
+cfg .omp/agent/extensions/foo/index.ts 'export * from "@W@/x"'
+cfg .omp/agent/extensions/foo.js 'require("@W@/x")'
+cfg .claude/hooks/h.py 'P="@W@/x"'
+cfg .claude/CLAUDE.md '@@W@/rules.md'
+cfg .hermes/scripts/job.py 'P="@W@/x"'
+cfg .hermes/plugins/p/__init__.py 'P="@W@/x"'
+cfg .codex/hooks/x.py 'P="@W@/x"'
+cfg .config/git/config 'path = @W@/gitconfig'
+cfg .config/zsh/.zshrc 'source @W@/x.zsh'
+cfg .config/fish/config.fish 'source @W@/x'
+cfg .bash_aliases 'alias x=@W@/x'
+cfg .zlogin 'source @W@/x'
+cfg .zsh_aliases 'source @W@/x'
+cfg .local/share/systemd/user/a.service 'ExecStart=@W@/x'
+prfx; one 1; ln -s "$W/w1.txt" "$REPO/.git/hooks/pre-commit"; keeps "a hook of the primary linked into it" "live link: .*hooks/pre-commit"
+prfx; one 1; printf '#!/bin/sh\n%s/run\n' "$W" >"$REPO/.git/hooks/pre-push"; keeps "a hook of the primary naming it" "named in .*hooks/pre-push"
+prfx; one 1; G config alias.x "!$W/x"; keeps "the primary's git config naming it" "named in .*\.git/config"
+# large files are read, and one too large to read keeps
+prfx; one 1; mkdir -p "$HOME/.codex"; { head -c 1100000 /dev/zero | tr '\0' '#'; printf '\nx="%s"\n' "$W"; } >"$HOME/.codex/config.toml"
+keeps "codex config over 1 MiB" "named in .*config\.toml"
+prfx; one 1; jq -n --arg c "$W/srv" '{h: ("x" * 1100000), mcpServers: {a: {command: $c}}}' >"$HOME/.claude.json"
+keeps ".claude.json over 1 MiB with a server in it" "named in .*\.claude\.json"; rm -f "$HOME/.claude.json"
+prfx; one 1; mkdir -p "$HOME/.codex"; head -c 68000000 /dev/zero | tr '\0' '#' >"$HOME/.codex/huge.toml"
+keeps "a config too large to read" "too large to read: .*huge\.toml"; rm -f "$HOME/.codex/huge.toml"
+# a symlinked HOME: ~ still means this worktree
+prfx; mkdir -p "$HOME/wt"; G worktree add -q -b feat-1 "$HOME/wt/w1" main; W="$HOME/wt/w1"; B=feat-1; echo a >"$W/a"; git -C "$W" add a; git -C "$W" commit -q -m a; G push -q origin feat-1; mergepr 1 feat-1
+echo 'source ~/wt/w1/x' >"$HOME/.zshrc"; ln -sfn "$HOME" "$fx/homelink"; realhome="$HOME"; HOME="$fx/homelink"; land 1 --apply; HOME="$realhome"
+t "pr symlinked HOME: ~ form in a startup file is a hit" hasre '^KEEP .*named in .*\.zshrc'
+t "pr symlinked HOME: intact" intact
+prfx; one 1; (cd / && exec python3 -c 'import time; time.sleep(60)' "--config=$W/c") & spid=$!; sleep 0.3
+keeps "process with --config=<worktree>/c" "in use by process $spid"; kill "$spid"; wait "$spid" 2>/dev/null
+
+# --- branches ------------------------------------------------------------------------------------------------
+prfx; one 1; G worktree remove "$W"; G branch -q -m feat-1 real; G symbolic-ref refs/heads/feat-1 refs/heads/real; land 1 --apply
+t "pr a symbolic branch is refused" hasre "^KEEP - $B .*symbolic ref"
+t "pr a symbolic branch: the branch it points at survives" branch_exists real
+prfx; one 1; G worktree remove "$W"; G branch -q -m feat-1 real; G symbolic-ref refs/heads/feat-1 refs/heads/real; G worktree add -q "$WTS/real" real; land 1 --apply
+t "pr a symbolic branch onto a checked-out branch: that branch survives" branch_exists real
+for name in stage stg prod release release-1.0 releases/1 Main DEV qa next gh-pages integration testing; do
+  prfx; mkwt w1 "$name"; mergepr 1 "$name"; W="$WTS/w1"; B="$name"
+  keeps "$name as head" "long-lived branch|default branch"
+done
+prfx; one 1; G remote set-head origin -d; keeps "origin/HEAD unset" "origin/HEAD is not set"
+L="a very long subject line that goes well beyond the seventy-two characters GitHub shows in a headline"
+prfx; mkwt w1 feat-1; git -C "$WTS/w1" commit -q --amend -m "$L"; echo 2 >"$WTS/w1/2"; git -C "$WTS/w1" add 2; git -C "$WTS/w1" commit -q -m second; git -C "$WTS/w1" push -qf
+W="$WTS/w1"; B=feat-1; mergepr 1 feat-1 rebase
+jq --arg h "${L:0:69}…" '.commits=[{oid:"1111111111111111111111111111111111111111",messageHeadline:$h},.commits[0]]' "$ghd/pr.1.json" >"$ghd/x" && mv "$ghd/x" "$ghd/pr.1.json"
+git -C "$srv" revert --no-edit HEAD~1 >/dev/null; git -C "$srv" push -q
+keeps "reverted commit with a shortened headline" "reverted on origin/main"
+
+# --- report mode touches nothing of the user's ---------------------------------------------------------------
+prfx; one 1; G tag localtag; G push -q origin main:refs/heads/theirs; G fetch -q; git -C "$REMOTE" update-ref -d refs/heads/theirs
+G config fetch.pruneTags true; G config fetch.prune true; land 1
+t "pr report mode keeps local tags under fetch.pruneTags" test "$(G tag)" = localtag
+t "pr report mode prunes no tracking ref" G show-ref --verify -q refs/remotes/origin/theirs
+t "pr report mode still refreshes the base" test "$(G rev-parse origin/main)" = "$(git -C "$srv" rev-parse HEAD)"
+t "pr report mode does not call a branch it would delete left over" no hasre '^left: local branch'
+prfx; one 1; wr --repo "$W" --pr 1 --apply
+t "pr --repo pointing at the PR's own worktree still finishes" gone
 
 unset WT_REAP_RECENT_SECONDS
 

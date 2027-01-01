@@ -72,23 +72,49 @@ worktree and local branch, fast-forwards the base branch in the primary checkout
 is left. The text is `omp/commands/land.md`; every decision is made by `claude/bin/wt-reap --pr`,
 run through the `dfwsc-hooks` link.
 
+- Removal needs a positive answer from every check. An error, a timeout, an installed tool that fails
+  (`git`, `docker`, `crontab`), an unreadable path, a file too large to read (64 MiB) or a check that
+  does not finish keeps the worktree and names the reason. A tool that is not installed is fine.
 - The branch and its worktrees go together or not at all. They stay if the local tip is not the
-  PR's head commit, the merge was reverted, another open PR uses or targets the branch, the name is
-  long-lived, or anything there is uncommitted, untracked, stashed, locked, in the middle of a git
-  operation, ignored and not an identical copy of a file in the primary, linked to or named by live
-  settings, used by a process or container, or changed in the last 10 minutes.
+  PR's head commit, the branch is a symbolic ref, `origin/HEAD` is unset, the merge was reverted,
+  another open PR uses or targets the branch, the name is long-lived (main, master, trunk, dev,
+  develop, staging, stage, stg, prod, production, release, releases/\*, release-\*, qa, next, gh-pages,
+  integration, testing, any case), or anything there is uncommitted, untracked, stashed, locked, in
+  the middle of a git operation, ignored and not an identical copy of a file in the primary, a
+  repository or linked worktree of its own (dependency caches included; this also applies to plain
+  `wt-reap`), linked to or named by live settings, used by a process or container, or changed in the
+  last 10 minutes. All quick checks run once more just before each removal.
 - The tip is kept as `refs/landed/<branch>` and the restore command is printed. The remote branch is
-  never deleted.
+  never deleted. Only the base branch's tracking ref is written: no tags are touched and nothing is
+  pruned.
 - The primary checkout is left alone when it is not on the base branch, has diverged, or an incoming
   file would touch a modified, untracked or ignored file there (a fast-forward overwrites ignored
-  files without saying so). The command to run yourself is printed.
+  files without saying so). The files are named with what to do first. A pull command is printed only
+  when git itself refused a pull that had passed the comparison, and it takes only the compared ref.
 - Live settings means links and config text under `~/.omp`, `~/.claude*`, `~/.agents`, `~/.config`
-  (systemd user units and OpenCode, its plugin code included), `~/.codex`, `~/.hermes` (profiles
-  included), `~/.local/bin` and `~/.local/share/dfwsc-stack`, the shell startup files, `~/.gitconfig`,
-  `core.hooksPath` and your crontab. Only the file's path is reported, never its text. A config file
-  that cannot be read counts as a hit. Codex lists trusted project folders in its config, so a
-  worktree you trusted there stays until you remove that entry.
-- Processes of other users cannot be inspected; the report says how many.
+  (systemd user units, git, zsh, fish and OpenCode, plugin code included), `~/.codex`, `~/.hermes`
+  (profiles included), `~/.local/bin`, `~/.local/share/dfwsc-stack` and `~/.local/share/systemd/user`,
+  the shell startup files, `~/.gitconfig`, the primary's `.git/config` and hooks, `core.hooksPath` and
+  your crontab. Files are read whatever their extension. Only the path is reported, never the text.
+
+Limits:
+
+- Not read: binary files, and folders and files skipped by name (transcripts, logs, caches,
+  databases, dependency folders). Settings outside the places above are not seen.
+- A file you cannot read in those places keeps every worktree until you fix its permissions.
+- Codex lists trusted project folders in its config, so a worktree you trusted there stays until you
+  remove that entry.
+- Processes of other users cannot be inspected. Your own session daemons that hide themselves
+  (ssh-agent, gpg-agent, systemd, sshd and the like) and processes inside containers are not
+  inspected either; the report counts both. Any other process of yours that cannot be inspected
+  keeps the worktree.
+- A revert is found by commit message only.
+- Commits reachable only from a removed worktree's detached-HEAD reflog are not saved.
+- Ignored dependency caches, and names matching your own `wt-reap/ignorable` globs, are dropped with
+  the worktree (secret-looking names and repositories excepted).
+- A change made after the last check and before the removal, or after the report and before you run a
+  printed command, is not seen.
+- The check takes about 10 seconds per worktree on a large home folder, longer on a cold cache.
 
 ## config.yml and mcp.json are copies
 

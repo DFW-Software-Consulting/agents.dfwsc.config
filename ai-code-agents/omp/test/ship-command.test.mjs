@@ -20,10 +20,10 @@ const between = (text, from, to) => {
   return text.slice(start + from.length, end)
 }
 
-test("/ship is an omp-only command: Claude Code's command folder gets no ship or land", () => {
+test("ship, land and wrap are omp-only commands: Claude Code's command folder gets none of them", () => {
   assert.match(read(), /^---\ndescription: .*Never merges\.\nargument-hint: .*\n---\n/)
-  assert.deepEqual(readdirSync(join(root, "commands")).sort(), ["land.md", "ship.md"])
-  for (const name of ["ship.md", "land.md"]) assert.ok(!existsSync(join(repo, "ai-code-agents/claude/commands", name)), name)
+  assert.deepEqual(readdirSync(join(root, "commands")).sort(), ["land.md", "ship.md", "wrap.md"])
+  for (const name of ["ship.md", "land.md", "wrap.md"]) assert.ok(!existsSync(join(repo, "ai-code-agents/claude/commands", name)), name)
 })
 
 test("only a /ship the user typed in this conversation authorizes the run", () => {
@@ -136,7 +136,7 @@ test("after setup, the command and every script the git and PR skills call are r
 let hasOmp = true
 try { execFileSync("omp", ["--version"], { stdio: "ignore" }) } catch { hasOmp = false }
 
-test("a real omp lists ship and land as commands from that folder", { skip: !hasOmp && "omp is not installed", timeout: 120000 }, async () => {
+test("a real omp lists ship, land and wrap as commands", { skip: !hasOmp && "omp is not installed", timeout: 120000 }, async () => {
   const { dir, home } = install()
   const work = join(dir, "work")
   mkdirSync(work)
@@ -154,7 +154,7 @@ test("a real omp lists ship and land as commands from that folder", { skip: !has
     const resp = await waitFor((e) => e.type === "response" && e.id === "c", "the command list")
     assert.equal(resp.success, true, JSON.stringify(resp))
     const commands = resp.data.commands
-    for (const name of ["ship", "land"]) {
+    for (const name of ["ship", "land", "wrap"]) {
       const found = commands.filter((c) => c.name === name)
       assert.equal(found.length, 1, JSON.stringify(commands.map((c) => c.name)))
       assert.equal(found[0].source, "file", JSON.stringify(found[0]))

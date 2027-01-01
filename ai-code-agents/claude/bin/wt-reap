@@ -39,6 +39,9 @@
 # branch is then left in place and said so, and that is success. A failed removal is printed, left as it is, and the
 # next worktree is tried. If gh or `git worktree list` fails during a re-check, that worktree and all later ones are
 # SKIPPED, the results so far are printed, and the exit code is 10.
+# Environment: exported shell functions and options and GIT_* (bar GIT_SSH* and askpass) are dropped; without
+# WT_REAP_TEST the system folders are added to PATH and any WT_REAP_* test input is refused (exit 2); with it the run is
+# refused unless WT_REAP_GH_PATH supplies a gh that is not the system one and every remote is a local path.
 # --pr <n>: land one merged pull request (the omp /land command). Judges only that PR's head branch, with or without a
 # worktree, and fast-forwards the base branch in the primary checkout. Report mode only refreshes the base branch's
 # remote-tracking ref. Removal needs a positive answer from every check: an error, a timeout, an installed tool that
@@ -60,7 +63,14 @@
 #         could not be updated is reported and does not change the exit code.
 set -uo pipefail
 LC_ALL=C; export LC_ALL
-for _v in GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_NAMESPACE GIT_PREFIX GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES; do unset "$_v"; done
+# Nothing inherited may make a check see less. Shell functions and options exported by the caller are dropped, and so
+# is every GIT_* variable (they can move the repository or override its config) except those that only reach a remote.
+for _v in $(compgen -A function); do unset -f "$_v"; done
+set +f +e +o posix; shopt -u nullglob failglob nocaseglob nocasematch dotglob
+unset GLOBIGNORE CDPATH GREP_OPTIONS POSIXLY_CORRECT
+for _v in $(compgen -v); do
+  case "$_v" in GIT_SSH|GIT_SSH_COMMAND|GIT_SSH_VARIANT|GIT_ASKPASS|GIT_TERMINAL_PROMPT) ;; GIT_*) unset "$_v" ;; esac
+done
 unset _v
 export GIT_OPTIONAL_LOCKS=0   # a report must not even refresh an index
 
@@ -82,12 +92,27 @@ while [ $# -gt 0 ]; do
 done
 [ -z "$PR" ] || [ "$INCL" -eq 0 ] || { echo "wt-reap: --include-ignored cannot be used with --pr" >&2; exit 2; }
 
+# The test inputs switch checks off or replace what they look at. A real run refuses every one of them, and test mode
+# is accepted only where the run cannot be real: see below, once the repository is known.
+refuse() { echo "wt-reap: refusing: $1" >&2; exit 2; }
+TESTMODE=0
+if [ -z "${WT_REAP_TEST+x}" ]; then
+  for _v in WT_REAP_GH_PATH WT_REAP_RECENT_SECONDS WT_REAP_CGROUPS WT_REAP_PROC_UNDER WT_REAP_ACCOUNT_HOME WT_REAP_DOCKER_SOCKETS; do
+    [ -z "${!_v+x}" ] || refuse "$_v is set; it is a test input, so unset it"
+  done
+  unset _v
+  # docker or crontab must not look uninstalled because PATH is short
+  PATH="${PATH:+$PATH:}/usr/local/bin:/usr/bin:/bin:/snap/bin"; export PATH
+else
+  [ "$WT_REAP_TEST" = 1 ] || refuse "WT_REAP_TEST is set to something other than 1"
+  TESTMODE=1
+fi
+
 command -v git >/dev/null 2>&1 || { echo "wt-reap: git not found" >&2; exit 2; }
 command -v timeout >/dev/null 2>&1 || { echo "wt-reap: timeout not found" >&2; exit 2; }
 [ -n "$REPO" ] || REPO="$(git rev-parse --show-toplevel 2>/dev/null)" || true
 [ -n "$REPO" ] && git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1 || { echo "wt-reap: not a git repository" >&2; exit 2; }
 
-TESTMODE=0; [ "${WT_REAP_TEST:-}" = 1 ] && TESTMODE=1
 PIN_PATH=/usr/local/bin:/usr/bin:/bin
 GH_SEARCH="$PIN_PATH"
 [ "$TESTMODE" -eq 1 ] && [ -n "${WT_REAP_GH_PATH:-}" ] && GH_SEARCH="$WT_REAP_GH_PATH"
@@ -125,6 +150,30 @@ load_list() {
 load_list
 [ "${#WP[@]}" -gt 0 ] || { echo "wt-reap: git listed no worktrees" >&2; exit 2; }
 MAIN="${WP[0]}"
+
+# test mode only where nothing real can be reached: its own gh, and no remote that is not a folder on this machine
+if [ "$TESTMODE" -eq 1 ]; then
+  [ -n "${WT_REAP_GH_PATH:-}" ] || refuse "WT_REAP_TEST is set without WT_REAP_GH_PATH"
+  for _d in /usr/local/bin /usr/bin /bin /snap/bin; do
+    [ ! "$GH_BIN" -ef "$_d/gh" ] || refuse "WT_REAP_TEST is set but the gh in use is the system gh"
+  done
+  for _d in "$MAIN" "$REPO"; do
+    git -C "$_d" remote >"$TMPD/remotes" 2>/dev/null || refuse "WT_REAP_TEST is set and the remotes cannot be listed"
+    while IFS= read -r _v; do
+      # get-url applies insteadOf and pushInsteadOf
+      { git -C "$_d" remote get-url --all "$_v" && git -C "$_d" remote get-url --push --all "$_v"; } >"$TMPD/urls" 2>/dev/null \
+        || refuse "WT_REAP_TEST is set and the URLs of remote $_v cannot be read"
+      while IFS= read -r _u; do
+        case "$_u" in
+          *::*) ;;
+          /*|./*|../*|.|..|file:///*) continue ;;
+        esac
+        refuse "WT_REAP_TEST is set and remote $_v is not a local path"
+      done <"$TMPD/urls"
+    done <"$TMPD/remotes"
+  done
+  unset _d _v _u
+fi
 
 default_branch() {
   local h
@@ -543,7 +592,7 @@ probe() {
   local cgroups="" under=""
   [ "$TESTMODE" -eq 1 ] && cgroups="${WT_REAP_CGROUPS:-}" under="${WT_REAP_PROC_UNDER:-}"
   WT_REAP_CGROUPS="$cgroups" WT_REAP_PROC_UNDER="$under" timeout -k 5 300 python3 -I - "$1" "${HOME:-}" "$recent" "$TMPD/cron" "$gd" "${hp[@]}" <<'PY'
-import errno, glob, json, os, re, shutil, stat, subprocess, sys, time
+import errno, glob, json, os, pwd, re, shutil, stat, subprocess, sys, time
 
 wt_arg, home, recent, cron, gitdir = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4], sys.argv[5]
 hooks_paths = sys.argv[6:]
@@ -588,7 +637,16 @@ def inside(path, top=wt):
 
 if not home:
     keep("cannot tell: HOME is not set")
-homes = {os.path.abspath(home), os.path.realpath(home)}
+# HOME may be a sandbox's own: the account's home is searched as well
+testing = os.environ.get("WT_REAP_TEST") == "1"
+try:
+    account = os.environ.get("WT_REAP_ACCOUNT_HOME", "") if testing else pwd.getpwuid(os.getuid()).pw_dir
+except KeyError:
+    keep("cannot tell: the account has no home folder entry")
+bases = [home]
+if account and os.path.isdir(account) and os.path.realpath(account) != os.path.realpath(home):
+    bases.append(account)
+homes = {spelled for base in bases for spelled in (os.path.abspath(base), os.path.realpath(base))}
 spellings = {wt, os.path.abspath(wt_arg)}
 for p in list(spellings):
     for h in homes:
@@ -675,7 +733,7 @@ for hp in hooks_paths:
 if os.path.getsize(cron) and names_it(cron):
     keep("named in the crontab")
 
-real_home = os.path.realpath(home)
+real_homes = [os.path.realpath(base) for base in bases]
 deadline = time.monotonic() + 180
 queue, seen = [], set()
 opencode = os.path.realpath(os.path.join(home, ".config", "opencode"))
@@ -684,7 +742,7 @@ opencode = os.path.realpath(os.path.join(home, ".config", "opencode"))
 def add(path, state, linked=False, agent=False):
     real = os.path.realpath(path)
     # Never walk the worktree itself. A link to a folder that holds it, or the whole home directory, is not followed.
-    if inside(real) or (linked and (inside(wt, real) or inside(real_home, real))):
+    if inside(real) or (linked and (inside(wt, real) or any(inside(h, real) for h in real_homes))):
         return
     queue.append((real, state, agent))
 
@@ -700,17 +758,23 @@ def kind_of(path):
 
 startup = (".zshrc", ".zprofile", ".zshenv", ".zlogin", ".zlogout", ".zsh_aliases", ".bashrc", ".bash_profile",
            ".bash_login", ".bash_logout", ".bash_aliases", ".profile", ".gitconfig")
-for rc_path in [os.path.join(home, n) for n in startup] + [os.path.join(gitdir, "config")]:
+for rc_path in [os.path.join(base, n) for base in bases for n in startup] + [os.path.join(gitdir, "config")]:
     check_link(rc_path)
     if names_it(rc_path):
         keep("named in " + rc_path)
-agents = [os.path.join(home, r) for r in (".codex", ".hermes")]
-roots = [os.path.join(home, r) for r in (".omp", ".agents", ".config", ".local/bin", ".local/share/dfwsc-stack",
-                                         ".local/share/systemd/user")]
-try:
-    roots += sorted(os.path.join(home, n) for n in os.listdir(home) if n.startswith(".claude"))
-except OSError:
-    unreadable(home)
+agents = [os.path.join(base, r) for base in bases for r in (".codex", ".hermes")]
+roots = [os.path.join(base, r) for base in bases for r in (".omp", ".agents", ".config", ".local/bin",
+                                                           ".local/share/dfwsc-stack", ".local/share/systemd/user")]
+for base in bases:
+    try:
+        roots += sorted(os.path.join(base, n) for n in os.listdir(base) if n.startswith(".claude"))
+    except OSError:
+        unreadable(base)
+# where the XDG variables move config and units, on top of the default places
+for variable, folders in (("XDG_CONFIG_HOME", ("",)), ("XDG_DATA_HOME", ("systemd/user", "dfwsc-stack"))):
+    moved = os.environ.get(variable, "")
+    if os.path.isabs(moved):
+        roots += [os.path.normpath(os.path.join(moved, f)) for f in folders]
 roots += agents + [os.path.join(gitdir, "hooks")]
 for root in roots:
     check_link(root)
@@ -750,11 +814,21 @@ while queue:
                 unreadable(e.path)
 
 if shutil.which("docker"):
+    # The daemon the environment selects (DOCKER_HOST, a context) may not be the one on this machine, so the local
+    # sockets are asked as well, without any DOCKER_ variable.
+    local = os.environ.get("WT_REAP_DOCKER_SOCKETS", "").split(":") if testing else [
+        "/var/run/docker.sock", "/run/user/%d/docker.sock" % os.getuid()]
+    plain = {k: v for k, v in os.environ.items() if not k.startswith("DOCKER_")}
+    targets = [((), None)] + [(("-H", "unix://" + s), plain) for s in local if s and os.access(s, os.R_OK | os.W_OK)]
+
     def docker(*args):
-        return subprocess.run(("docker",) + args, capture_output=True, text=True, timeout=30, check=True).stdout
+        return subprocess.run(("docker",) + host + args, env=env, capture_output=True, text=True, timeout=30, check=True).stdout
     try:
-        ids = docker("ps", "-aq").split()
-        for c in json.loads(docker("inspect", *ids)) if ids else []:
+        found = []
+        for host, env in targets:
+            ids = docker("ps", "-aq").split()
+            found += json.loads(docker("inspect", *ids)) if ids else []
+        for c in found:
             for m in c.get("Mounts") or []:
                 src = m.get("Source") or ""
                 if not src:
@@ -872,6 +946,14 @@ def elsewhere(base, name, st):
     return True
 
 
+def named(pid):
+    """" (program)" when it can be read."""
+    try:
+        return " (%s)" % proc_text("/proc/%s/comm" % pid).strip().decode(errors="replace")
+    except OSError:
+        return ""
+
+
 def inspect(pid):
     """(paths the process holds, its arguments, whether the kernel refused any, whether it holds a file of the worktree)"""
     base = "/proc/" + pid
@@ -885,7 +967,7 @@ def inspect(pid):
         except (FileNotFoundError, ProcessLookupError):
             pass
         except OSError:
-            keep("cannot tell: process %s could not be inspected" % pid)
+            keep("cannot tell: process %s%s could not be inspected" % (pid, named(pid)))
         return None
 
     def link(path):
@@ -935,7 +1017,7 @@ for pid in os.listdir("/proc"):
         others += 1
         continue
     except (OSError, IndexError, ValueError):
-        keep("cannot tell: process %s could not be inspected" % pid)
+        keep("cannot tell: process %s%s could not be inspected" % (pid, named(pid)))
     if under and uid == me and foreign(int(pid), under):
         continue
     # a refusal is tried again: a process that is starting or exiting refuses for an instant

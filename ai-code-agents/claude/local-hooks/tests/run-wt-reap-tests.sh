@@ -281,8 +281,12 @@ for mode in "" "--apply"; do
 done
 : >"$SHIM_LOG"; n0="$(wc -l <"$GH_LOG")"
 out="$(cd "$cwd0" && env PATH="$shim:$PATH" WT_REAP_GH_PATH="$fakebin" bash "$script" --repo "$REPO" --apply 2>"$tmp/err")"; rc=$?
-t "the gh path seam is ignored without WT_REAP_TEST=1 (the fake is not used, nothing removed)" test "$rc" -eq 10 -a -d "$WTS/g1" -a "$(wc -l <"$GH_LOG")" -eq "$n0"
-t "...and the real gh was blocked by the tripwire, not run" grep -q '^block' "$SHIM_LOG"
+t "the gh path seam is refused without WT_REAP_TEST (the fake is not used, nothing removed)" test "$rc" -eq 2 -a -d "$WTS/g1" -a "$(wc -l <"$GH_LOG")" -eq "$n0"
+t "...and the refused run started no gh, neither the system one" test ! -s "$SHIM_LOG"
+: >"$SHIM_LOG"
+out="$(cd "$cwd0" && env PATH="$shim:$PATH" bash "$script" --repo "$REPO" --apply 2>"$tmp/err")"; rc=$?
+t "a real run asks the system gh, which the tripwire blocks: nothing removed" test "$rc" -eq 10 -a -d "$WTS/g1"
+t "...and the system gh was blocked by the tripwire, not run" grep -q '^block' "$SHIM_LOG"
 : >"$SHIM_LOG"
 touch "$ghd/env-probe"; export FOO_SECRET=leak; wr --repo "$REPO" --apply; unset FOO_SECRET
 t "gh runs under a pinned environment (fixed PATH, no inherited variables)" bash -c '! grep -q FOO_SECRET "$1" && grep -qx "PATH=/usr/local/bin:/usr/bin:/bin" "$1"' _ "$ghd/env.log"
@@ -1198,6 +1202,68 @@ if bwrap --dev-bind / / --unshare-pid --proc /proc true 2>/dev/null; then
 else
   echo "skip - pr store cases in a sandbox: bwrap cannot run here"
 fi
+
+# --- the environment cannot weaken a check ---------------------------------------------------------------------
+inputs="WT_REAP_TEST WT_REAP_GH_PATH WT_REAP_RECENT_SECONDS WT_REAP_CGROUPS WT_REAP_PROC_UNDER WT_REAP_ACCOUNT_HOME WT_REAP_DOCKER_SOCKETS"
+# run ENV... -- ARGS: the script with only these test inputs, on top of the shims
+run() {
+  local e=() v clear=()
+  while [ "$1" != -- ]; do e+=("$1"); shift; done; shift
+  for v in $inputs; do clear+=(-u "$v"); done
+  out="$(cd "$cwd0" && env "${clear[@]}" PATH="$shim:$PATH" "${e[@]}" bash "$script" "$@" 2>"$tmp/err")"; rc=$?; err="$(cat "$tmp/err")"
+}
+refused() { t "$1: exit 2, said, nothing removed" bash -c '[ "$1" = 2 ] && grep -q -- "$3" <<<"$2"' _ "$rc" "$err" "$2"; t "$1: intact" intact; }
+fixture=(WT_REAP_TEST=1 WT_REAP_GH_PATH="$fakebin" WT_REAP_RECENT_SECONDS=0 WT_REAP_PROC_UNDER=$$)
+prfx; one 1
+for v in WT_REAP_GH_PATH WT_REAP_RECENT_SECONDS WT_REAP_CGROUPS WT_REAP_PROC_UNDER WT_REAP_ACCOUNT_HOME WT_REAP_DOCKER_SOCKETS; do
+  run "$v=1" -- --repo "$REPO" --pr 1 --apply; refused "real run with $v" "$v is set"
+  run "$v=" -- --repo "$REPO" --apply; refused "real default run with an empty $v" "$v is set"
+done
+run WT_REAP_TEST=0 -- --repo "$REPO" --pr 1 --apply; refused "WT_REAP_TEST not 1" "refusing"
+run WT_REAP_TEST=1 -- --repo "$REPO" --pr 1 --apply; refused "test mode without a gh path" "refusing"
+sysgh="$(PATH=/usr/local/bin:/usr/bin:/bin command -v gh)"; mkdir -p "$tmp/linkgh"; ln -sfn "$sysgh" "$tmp/linkgh/gh"
+run WT_REAP_TEST=1 WT_REAP_GH_PATH="$(dirname "$sysgh")" -- --repo "$REPO" --pr 1 --apply; refused "test mode with the system gh" "system gh"
+run WT_REAP_TEST=1 WT_REAP_GH_PATH="$tmp/linkgh" -- --repo "$REPO" --pr 1 --apply; refused "test mode with a link to the system gh" "system gh"
+for url in https://github.com/o/r.git git@github.com:o/r.git ssh://git@github.com/o/r.git ext::sh remote.git; do
+  prfx; one 1; G remote set-url origin "$url"; run "${fixture[@]}" -- --repo "$REPO" --pr 1 --apply; refused "test mode, origin $url" "not a local path"
+done
+prfx; one 1; G remote set-url --push origin https://github.com/o/r.git; run "${fixture[@]}" -- --repo "$REPO" --pr 1 --apply; refused "test mode, a remote push URL" "not a local path"
+prfx; one 1; G remote add up https://github.com/o/r.git; run "${fixture[@]}" -- --repo "$REPO" --apply; refused "test mode, a second remote" "not a local path"
+prfx; one 1; G config url.https://github.com/.insteadOf "$fx/"; run "${fixture[@]}" -- --repo "$REPO" --pr 1 --apply; refused "test mode, insteadOf to GitHub" "not a local path"
+prfx; one 1; G config url.https://github.com/.pushInsteadOf "$fx/"; run "${fixture[@]}" -- --repo "$REPO" --pr 1 --apply; refused "test mode, pushInsteadOf to GitHub" "not a local path"
+prfx; one 1; G remote set-url origin "file://$REMOTE"; run "${fixture[@]}" -- --repo "$REPO" --pr 1
+t "test mode accepts a file:// remote" has "REMOVABLE $W $B pr=1"
+
+# variables an ordinary or agent shell may hold
+modeonly() { prfx; one 1; chmod +x "$W/w1.txt"; }
+modeonly; keeps "a mode change" "uncommitted changes"
+modeonly; export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.fileMode GIT_CONFIG_VALUE_0=false; keeps "GIT_CONFIG_COUNT hiding a mode change" "uncommitted changes"; unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+modeonly; export GIT_CONFIG_PARAMETERS="'core.filemode'='false'"; keeps "GIT_CONFIG_PARAMETERS hiding a mode change" "uncommitted changes"; unset GIT_CONFIG_PARAMETERS
+prfx; one 1; echo more >>"$W/w1.txt"
+git() { case " $* " in *" status "*) return 0 ;; *) command git "$@" ;; esac; }; export -f git
+land 1 --apply; unset -f git
+t "an exported shell function cannot stand in for git" has "KEEP $W $B uncommitted changes"
+held() { prfx; one 1; G worktree remove "$W"; G worktree add -q --detach "$WTS/other" main; gd="$(git -C "$WTS/other" rev-parse --absolute-git-dir)"; mkdir "$gd/rebase-merge"; echo "refs/heads/$B" >"$gd/rebase-merge/head-name"; }
+held; run "${fixture[@]}" SHELLOPTS=noglob -- --repo "$REPO" --pr 1 --apply
+t "an exported noglob does not hide a rebase" bash -c 'grep -q "being rebased" <<<"$1"' _ "$out"; t "...and the branch stays" branch_exists "$B"
+
+# a short PATH does not make a tool look uninstalled in a real run (a dirty worktree needs no gh)
+prfx; one 1; echo more >>"$W/w1.txt"; mkdir -p "$tmp/bare"; ln -sfn "$(command -v bash)" "$tmp/bare/bash"
+run PATH="$tmp/bare" -- --repo "$REPO"
+t "the system folders are searched even when PATH omits them" has "KEEP $W $B uncommitted changes"
+
+# settings found through the account's home and the XDG folders, not only HOME
+unitfile() { mkdir -p "$1"; printf 'ExecStart=%s/x\n' "$W" >"$1/a.service"; }
+prfx; one 1; mkdir -p "$fx/acct"; echo "source $W/x" >"$fx/acct/.zshrc"; export WT_REAP_ACCOUNT_HOME="$fx/acct"
+keeps "a startup file in the account's home when HOME is elsewhere" "named in $fx/acct/.zshrc"; unset WT_REAP_ACCOUNT_HOME
+prfx; one 1; unitfile "$fx/xdgc/systemd/user"; XDG_CONFIG_HOME="$fx/xdgc" keeps "a unit under XDG_CONFIG_HOME" "named in $fx/xdgc/"
+prfx; one 1; unitfile "$fx/xdgd/systemd/user"; XDG_DATA_HOME="$fx/xdgd" keeps "a unit under XDG_DATA_HOME" "named in $fx/xdgd/"
+
+# docker pointed elsewhere: the local sockets are still asked
+prfx; one 1; : >"$fx/sock"; export WT_REAP_DOCKER_SOCKETS="$fx/sock"
+failing docker "case \"\$*\" in *'unix://$fx/sock ps'*) echo c0ffee ;; *'unix://$fx/sock inspect'*) [ -z \"\${DOCKER_HOST:-}\" ] && echo '[{\"Name\":\"/local\",\"Mounts\":[{\"Source\":\"$W\"}]}]' ;; esac"
+DOCKER_HOST=tcp://elsewhere:2375 keeps "DOCKER_HOST pointing elsewhere" "docker container local"
+restore_tools; unset WT_REAP_DOCKER_SOCKETS
 
 # a branch switched to in the instant of the update is not reported as an update of the base
 prfx; one 1; main0="$(G rev-parse main)"; cat >"$ghd/race" <<R

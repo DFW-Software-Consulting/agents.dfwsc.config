@@ -102,7 +102,12 @@ run through the `dfwsc-hooks` link.
   (systemd user units, git, zsh, fish and OpenCode, plugin code included), `~/.codex`, `~/.hermes`
   (profiles included), `~/.local/bin`, `~/.local/share/dfwsc-stack` and `~/.local/share/systemd/user`,
   the shell startup files, `~/.gitconfig`, the primary's `.git/config` and hooks, `core.hooksPath` and
-  your crontab. Files are read whatever their extension. Only the path is reported, never the text.
+  your crontab. The account's own home is searched too when `HOME` differs, as are the folders
+  `XDG_CONFIG_HOME` and `XDG_DATA_HOME` point at. Files are read whatever their extension. Only the path is reported, never the text.
+- The environment cannot weaken a check (this also applies to plain `wt-reap`): `GIT_*` (except the
+  SSH and askpass ones) and exported shell functions are dropped, the local docker sockets are asked
+  besides the one `DOCKER_HOST` or the context selects, and any `WT_REAP_*` test input stops a real
+  run with exit 2. `WT_REAP_TEST=1` is accepted only with its own `gh` and only local remotes.
 
 Limits:
 

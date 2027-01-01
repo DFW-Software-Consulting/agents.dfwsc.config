@@ -32,6 +32,20 @@ test("the user's authorization is stated only when the user gave it in this conv
   assert.match(text, /Otherwise ask the user first and do not dispatch `--apply`/)
 })
 
+test("the file never states as fact that the user approved, and the check comes before --apply", () => {
+  const text = read()
+  const sentences = text.split(/(?<=[.?!])\s+|\n+/)
+  // a claim of approval, or the grant itself, is allowed only behind a condition in the same sentence
+  const claim = /\b(?:(?:the user|they|you) (?:has |have |had )?(?:just |already )?(?:types|typed|ran|approved|authori[sz]e[sd]|confirmed|agreed)|this authori[sz]es|\/land`? was typed)\b/i
+  for (const sentence of sentences) {
+    const at = sentence.search(claim)
+    if (at >= 0) assert.match(sentence.slice(0, at), /\b(if|when|once|unless|whether)\b/i, sentence)
+  }
+  const check = text.indexOf("Before step 3: State the user's authorization only if")
+  const apply = text.indexOf("bin/wt-reap --repo <primary> --pr <n> --apply`")
+  assert.ok(check > 0 && apply > 0 && check < apply, "the approval check must come before the --apply step")
+})
+
 test("the --apply brief is limited to one PR, and an inferred PR is confirmed first", () => {
   const text = read()
   assert.match(text, /brief for `--apply` names the exact PR number and the primary checkout's path/)

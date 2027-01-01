@@ -7,6 +7,8 @@
 # Escape hatch, only when the user asks: touch ~/.claude/no-google-url-redirect.off
 # (good for 12 hours from its last touch, same convention as the other gates).
 set -uo pipefail
+# Text goes to grep through process substitution, never a pipe: under
+# pipefail an early match can read as no match.
 payload="$(cat)"
 
 _gate_dir="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" 2>/dev/null && pwd)"
@@ -22,7 +24,7 @@ input="$(printf '%s' "$payload" | jq -c '.tool_input // {}' 2>/dev/null || echo 
 # scheme or www, case-insensitive, plain or percent-encoded slash, then /url.
 # googleapis.com and direct URLs do not match.
 redirect_re='google\.[a-z]{2,3}(\.[a-z]{2})?(/|%2f)url([^a-z0-9_-]|$)'
-has_redirect() { printf '%s' "$1" | grep -qiE "$redirect_re"; }
+has_redirect() { grep -qiE "$redirect_re" < <(printf '%s' "$1" 2>/dev/null); }
 
 # Judge any mcp__ tool whose last name segment (after the final "__") has
 # send, reply, forward or draft in it, by scanning its whole tool_input; a call
@@ -40,7 +42,7 @@ case "$tool" in
   Bash)
     has_redirect "$input" || exit 0
     cmd="$(printf '%s' "$input" | jq -r '.command // empty' 2>/dev/null || true)"
-    printf '%s' "$cmd" | grep -qiE 'gmail|sendmail|msmtp|send_email|mutt|mailx' || exit 0
+    grep -qiE 'gmail|sendmail|msmtp|send_email|mutt|mailx' < <(printf '%s' "$cmd" 2>/dev/null) || exit 0
     ;;
   *) exit 0 ;;
 esac

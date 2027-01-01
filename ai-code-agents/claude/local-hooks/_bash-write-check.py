@@ -438,6 +438,26 @@ def find_write(cmd):
 BODYISH = re.compile(r"\b(?:bash|sh|zsh|dash|ksh|eval|env)\b")
 
 
+def line_bodies(mod, cmd):
+    """(text, dir) of every followed command body. A line over the analysis budget is not
+    traced; its bodies come from the one-pass walker instead, so none is skipped."""
+    try:
+        return mod.trace(cmd, None, HOME, strict=True)[1]
+    except mod.Budget:
+        found = []
+        todo = [(cmd, 0)]
+        while todo:
+            text, depth = todo.pop()
+            for e in mod.cheap_gates(text):
+                if e["kind"] == "body":
+                    found.append((e["text"], None))
+                    if depth < 2:
+                        todo.append((e["text"], depth + 1))
+        return found
+    except Exception:
+        return []
+
+
 def find_write_in_bodies(cmd):
     """First blocked target inside a followed command body, else None."""
     if not BODYISH.search(cmd):
@@ -445,11 +465,7 @@ def find_write_in_bodies(cmd):
     mod = _cmd_dirs()
     if mod is None:
         return None
-    try:
-        _, bodies = mod.trace(cmd, None, HOME)
-    except Exception:
-        return None
-    for text, _dir in bodies:
+    for text, _dir in line_bodies(mod, cmd):
         try:
             hit = find_write(text)
         except Exception:
@@ -459,8 +475,30 @@ def find_write_in_bodies(cmd):
     return None
 
 
+def read_command():
+    """The command: stdin when the shell gate sets CMD_STDIN (the system limits the length of one environment string)."""
+    if os.environ.get("CMD_STDIN") == "1":
+        return os.fsdecode(sys.stdin.buffer.read())
+    return os.environ.get("CMD", "")
+
+
+def arm_deadline(concerns, answer):
+    """_deadline.arm, when that module is there."""
+    try:
+        import importlib.util
+        sys.dont_write_bytecode = True   # nothing is left next to the hooks
+        spec = importlib.util.spec_from_file_location(
+            "_deadline", os.path.join(os.path.dirname(os.path.abspath(__file__)), "_deadline.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    except Exception:
+        return
+    mod.arm(concerns, mod.deny_json(answer[0]) if isinstance(answer, tuple) else answer)
+
+
 def main():
-    cmd = os.environ.get("CMD", "")
+    cmd = read_command()
+    arm_deadline(lambda: True, "(command too large to analyse)\n")
     try:
         hit = find_write(cmd)
     except Exception:

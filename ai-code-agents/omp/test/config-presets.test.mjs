@@ -1,7 +1,7 @@
 // Seed config.yml: every model preset keeps the seven subagent tier roles, uses only providers this
 // setup logs in to, and every Claude or ChatGPT model it names has a fallback to the other provider.
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
+import { readdirSync, readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
@@ -51,8 +51,8 @@ test("the seed defines the five presets", () => {
 
 test("every preset defines the seven tier roles, and the claude-* roles stay on Claude", () => {
   for (const [name, p] of Object.entries(presets)) {
-    for (const t of TIERS) assert.ok(p.modelRoles[t], `${name} has no ${t}`)
-    for (const t of ["claude-small", "claude-work", "claude-deep", "claude-opus"])
+    for (const t of [...TIERS, "claude-review"]) assert.ok(p.modelRoles[t], `${name} has no ${t}`)
+    for (const t of ["claude-small", "claude-work", "claude-deep", "claude-opus", "claude-review"])
       assert.equal(provider(p.modelRoles[t]), "anthropic", `${name} ${t}`)
   }
 })
@@ -68,7 +68,7 @@ test("presets and top-level roles use only anthropic, openai-codex and opencode-
 })
 
 test("the seed defines the top-level roles, including the tiers", () => {
-  for (const t of TIERS) assert.ok(cfg.modelRoles?.[t], `modelRoles has no ${t}`)
+  for (const t of [...TIERS, "claude-review"]) assert.ok(cfg.modelRoles?.[t], `modelRoles has no ${t}`)
 })
 
 test("every model named in a role or preset has a chain to the other provider", () => {
@@ -102,7 +102,7 @@ const TIER_OF = {
 }
 // Roles agent files or omp's built-in agents (task, sonic) can run on. plan, slow and advisor are not
 // listed: no agent file uses them and Plan and orchestrator use sub-deep and claude-opus.
-const WORKER_ROLES = ["sub-small", "sub-work", "sub-deep", "claude-small", "claude-work", "claude-deep", "claude-opus", "task", "smol"]
+const WORKER_ROLES = ["sub-small", "sub-work", "sub-deep", "claude-small", "claude-work", "claude-deep", "claude-opus", "claude-review", "task", "smol"]
 // claude-opus and its non-Claude twin sub-deep are the only roles that may sit at the parent's own tier (JC, 2026-12-20); every other role stays strictly below.
 const EQUAL_OK = ["claude-opus", "sub-deep"]
 // Each non-Claude tier model falls back first to its Claude tier (JC, 2026-12-20): small -> Haiku, work -> Sonnet,
@@ -139,10 +139,14 @@ function reachable(sel, chainMap = chains) {
 }
 const setups = { "default setup": cfg.modelRoles ?? {}, ...Object.fromEntries(Object.entries(presets).map(([n, p]) => [n, p.modelRoles])) }
 
-// Everything a role can reach that breaks the tier rule: not below default, or (EQUAL_OK roles) above it.
-const tierViolations = (roles, role) => {
+// The one setup-specific exception: claude-review, the high-risk reviewers' own role, may sit at (never above) the parent's
+// tier under codex-sol, where JC wants those reviews on Sonnet (2026-12-31).
+const EQUAL_OK_IN_SETUP = ["codex-sol | claude-review"]
+const equalOk = (setup, role) => EQUAL_OK.includes(role) || EQUAL_OK_IN_SETUP.includes(`${setup} | ${role}`)
+// Everything a role can reach that breaks the tier rule: not below default, or (where equalOk) above it.
+const tierViolations = (setup, roles, role) => {
   const parent = tierOf(roles.default)
-  return reachable(roles[role]).models.filter((m) => !(EQUAL_OK.includes(role) ? tierOf(m) <= parent : tierOf(m) < parent))
+  return reachable(roles[role]).models.filter((m) => !(equalOk(setup, role) ? tierOf(m) <= parent : tierOf(m) < parent))
 }
 // Explicit exceptions to the tier rule, keyed by setup | role | model. Only a non-Claude tier model's matching Claude
 // counterpart (small -> Haiku, work -> Sonnet, deep -> Opus, JC 2026-12-20) and what that counterpart's own chain
@@ -164,7 +168,7 @@ const excepted = new Set(TIER_EXCEPTIONS.map(([s, r, m]) => exceptionKey(s, r, m
 const actualViolations = () => {
   const out = new Set()
   for (const [name, roles] of Object.entries(setups))
-    for (const role of WORKER_ROLES) if (roles[role]) for (const m of tierViolations(roles, role)) out.add(exceptionKey(name, role, m))
+    for (const role of WORKER_ROLES) if (roles[role]) for (const m of tierViolations(name, roles, role)) out.add(exceptionKey(name, role, m))
   return out
 }
 
@@ -172,8 +176,8 @@ test("every subagent role is at least one tier below default, fallbacks included
   for (const [name, roles] of Object.entries(setups)) {
     for (const role of WORKER_ROLES) {
       if (!roles[role]) continue
-      for (const m of tierViolations(roles, role))
-        assert.ok(excepted.has(exceptionKey(name, role, m)), `${name}: ${role} (${roles[role]}) can reach ${m}, not ${EQUAL_OK.includes(role) ? "at or below" : "below"} default ${roles.default}`)
+      for (const m of tierViolations(name, roles, role))
+        assert.ok(excepted.has(exceptionKey(name, role, m)), `${name}: ${role} (${roles[role]}) can reach ${m}, not ${equalOk(name, role) ? "at or below" : "below"} default ${roles.default}`)
     }
   }
 })
@@ -208,7 +212,7 @@ test("claude-opus is the strongest Claude model at or below default's tier, and 
     assert.equal(provider(roles["claude-opus"]), "anthropic", name)
     assert.equal(tierOf(roles["claude-opus"]), WANT[name], `${name} claude-opus ${roles["claude-opus"]}`)
     assert.ok(tierOf(roles["claude-opus"]) <= tierOf(roles.default), name)
-    for (const role of WORKER_ROLES.filter((r) => !EQUAL_OK.includes(r)))
+    for (const role of WORKER_ROLES.filter((r) => !equalOk(name, r)))
       if (roles[role]) assert.ok(tierOf(roles[role]) < tierOf(roles.default), `${name} ${role} must stay strictly below default`)
   }
 })
@@ -303,9 +307,28 @@ test("every bundled agent resolves below default in the default setup and every 
       assert.ok(wanted.length > 0, `${agent} has no model line and no override: it runs on the parent's model`)
       for (const role of wanted) {
         assert.ok(roles[role], `${name}: ${agent} uses role ${role}, which this setup leaves unset (it would run on the parent's model)`)
-        for (const m of tierViolations(roles, role))
+        for (const m of tierViolations(name, roles, role))
           assert.ok(excepted.has(exceptionKey(name, role, m)), `${name}: ${agent} via ${role} (${roles[role]}) can reach ${m}, not below default ${roles.default}`)
       }
     }
   }
+})
+
+// High-risk review runs on Sonnet through its own role, so claude-work (the fallback of every work agent) is not raised
+// with it (JC, 2026-12-31). The reviewers are the sniffer and omp's bundled reviewer and security-reviewer.
+test("only the high-risk reviewers use claude-review, Sonnet in every setup", () => {
+  const rolesIn = (value) => unq(value).split(",").map((r) => r.trim().replace(/^@/, ""))
+  const agents = join(dirname(file), "agents")
+  const modelLine = (f) => /^model:\s*(.+)$/m.exec(readFileSync(join(agents, f), "utf8"))?.[1] ?? ""
+  assert.deepEqual(rolesIn(modelLine("antipattern-sniffer.md")), ["claude-review", "claude-work"])
+  for (const name of ["reviewer", "security-reviewer"])
+    assert.deepEqual(rolesIn(cfg.task.agentModelOverrides[name]), ["claude-review", "claude-work", "sub-work"], name)
+  assert.deepEqual(readdirSync(agents).filter((f) => f.endsWith(".md") && modelLine(f).includes("claude-review")), ["antipattern-sniffer.md"])
+  for (const [name, roles] of Object.entries(setups)) assert.equal(base(roles["claude-review"]), SONNET, name)
+  const sol = presets["codex-sol"].modelRoles
+  assert.equal(base(sol["claude-work"]), "anthropic/claude-haiku-5-5")
+  assert.deepEqual(EQUAL_OK_IN_SETUP, ["codex-sol | claude-review"])
+  // the exception allows equal, never above, and claude-work has none
+  assert.ok(tierViolations("codex-sol", { ...sol, "claude-review": OPUS }, "claude-review").includes(OPUS))
+  assert.ok(tierViolations("codex-sol", { ...sol, "claude-work": SONNET }, "claude-work").includes(SONNET))
 })

@@ -834,6 +834,26 @@ else bad "origin gained refs"; fi
 noconf
 if [ -z "$(find "$hooks" -name __pycache__ -o -name '*.pyc' | head -1)" ]; then ok "no bytecode written next to the hook"
 else bad "bytecode written in the hooks directory"; fi
+# --- long commands are judged like short ones ---
+source "$here/_large-input.sh"
+noconf; newrepo
+large_base="$(bp '')"
+large_gate "long input: secret in a pull request body denied" deny "$gate" "$large_base" "$(prc "$GHP")"
+large_gate "long input: no temp files, still denied" deny "without_temp_files $hooks/pr-gate.sh" "$large_base" "$(prc "$GHP")"
+large_gate "long input: read-only gh call allowed" allow "$gate" "$large_base" "gh pr view 5"
+source "$here/_cannot-judge.sh"
+large_cwd="$(jq -r .cwd <<<"$large_base")"
+cannot_judge_cases "$hooks" pr-gate.sh _pr-gate-check.py "$large_cwd" "gh pr create --title t --body x" "gh pr view 5" 'gh pr list --search edit'
+pad="$(printf 'git status; %.0s' {1..400})"
+check "over the budget: gh pr edit denied" deny "$(bp "${pad}gh pr edit 3 --body x")"
+check "over the budget: gh issue create denied" deny "$(bp "${pad}gh issue create --title t --body x")"
+check "over the budget: gh pr edit in a wrapper body denied" deny "$(bp "${pad}bash -c 'gh pr edit 3 --body x'")"
+check "over the budget: gh pr view allowed" allow "$(bp "${pad}gh pr view 3")"
+timed_gate "2 MB of gh words then a secret body denied" deny "$hooks/pr-gate.sh" "$large_cwd" "echo " "gh " "; $(prc "$GHP")"
+timed_gate "2 MB of commands then a secret body denied" deny "$hooks/pr-gate.sh" "$large_cwd" "" "true; " "$(prc "$GHP")"
+timed_gate "2 MB harmless line allowed" allow "$hooks/pr-gate.sh" "$large_cwd" "gh pr view " "x " ""
+oversize_cases pr-gate "$hooks/pr-gate.sh" "$large_cwd" "gh pr create --title t" CLAUDE_PR_GATE=off
+
 
 echo
 echo "passed: $pass  failed: $fail"

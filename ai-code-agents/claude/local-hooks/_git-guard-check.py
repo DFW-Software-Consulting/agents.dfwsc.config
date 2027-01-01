@@ -124,14 +124,21 @@ BUDGET = 6.0   # total seconds for all git queries
 PER_CALL = 3.0
 
 
+TIMED_OUT = []   # non-empty once a query was skipped or cut short: answers may be missing
+
+
 def git(d, *a):
     """Read-only git query; None on failure, timeout or exhausted budget."""
     left = BUDGET - (time.monotonic() - _START)
     if left <= 0:
+        TIMED_OUT.append(True)
         return None
     try:
         r = subprocess.run(["git", "-C", d, *a], capture_output=True, text=True,
                            timeout=min(PER_CALL, left))
+    except subprocess.TimeoutExpired:
+        TIMED_OUT.append(True)
+        return None
     except Exception:
         return None
     return r.stdout.strip() if r.returncode == 0 else None
@@ -420,29 +427,50 @@ def _command(e):
             "unknown": not known and (bool(e["redirect"]) or e["why"] != cd.NO_CWD), "why": why}
 
 
+def too_large(c):
+    """A push on a line that was not analysed: no rule that needs the repository can run, so
+    anything but a dry run is denied."""
+    longs, shorts, _remote, _refspecs = push_parts(c)
+    if is_dry(longs, shorts):
+        return None
+    return ("unanalysed-push", "the line is too large to analyse, so this push cannot be checked; "
+            "run the push as its own short command")
+
+
 def commands(cmd, cwd):
     """Every git command on the line, wrapper bodies included, as dicts (see
     _command), plus {"body": text} for a wrapper body that cannot be parsed and
     holds a guarded command. A line over the analysis budget yields its git
-    commands without directories; text fed to a shell (`x | bash`, a here-string
+    commands without directories (and marked "unanalysed"); text fed to a shell (`x | bash`, a here-string
     or here-document) is scanned for commands as well."""
     out = []
+
+    def add(entries, over):
+        for e in entries:
+            if e["kind"] == "body":
+                if cd.body_guarded(e, "guard"):
+                    out.append({"body": e["text"], "unanalysed": over})
+            elif e["kind"] == "git" and e["sub"]:
+                out.append(dict(_command(e), unanalysed=over))
+
+    places = []
     try:
-        entries = cd.walk(cmd, cwd)
+        entries, places = cd.walk_fed(cmd, cwd)
+        over = False
     except cd.Budget:
-        entries = cd.cheap_commands(cmd)
-    for e in entries:
-        if e["kind"] == "body":
-            if cd.body_guarded(e, "guard"):
-                out.append({"body": e["text"]})
-        elif e["kind"] == "git" and e["sub"]:
-            out.append(_command(e))
+        entries, over = cd.cheap_gates(cmd), True
+    add(entries, over)
     for text in cd.fed_texts(cmd):
-        try:
-            fed = cd.walk(text, "")
-        except cd.Budget:
-            fed = cd.cheap_commands(text)
-        out.extend(_command(e) for e in fed if e["kind"] == "git" and e["sub"])
+        if over:
+            add(cd.cheap_gates(text), True)
+            continue
+        # where the shell that reads the text stands; not found: the directory is unknown
+        for d, why, temp, env in places or [(None, "a shell reads its commands where that cannot be told",
+                                             False, [])]:
+            try:
+                add(cd.walk(text, d, _why=why, _temp=temp, _inherit=env), False)
+            except cd.Budget:
+                add(cd.cheap_gates(text), True)
     return out
 
 
@@ -452,6 +480,9 @@ def judge(cmd, cwd):
     asks = []
     for c in commands(cmd, cwd):
         if "body" in c:
+            if c["unanalysed"]:
+                return ("unanalysed-body", "the line is too large to analyse and a shell script body on it "
+                        "holds a git command the guard judges; run that command on its own")
             return ("unparsed-body", "a shell script body that cannot be parsed holds a git command "
                     "the guard judges (push, hook bypass), so it cannot be judged; write the command "
                     "outside the script text")
@@ -460,7 +491,15 @@ def judge(cmd, cwd):
         if why:
             return "hook-bypass", why
         if c["sub"] == "push":
-            hit = force_rule(c) or default_rule(c) or lease_rule(c)
+            if c["unanalysed"]:
+                hit = force_rule(c) or too_large(c)
+            else:
+                hit = force_rule(c) or default_rule(c) or lease_rule(c)
+                if (not hit or hit[0] == "lease-ask") and TIMED_OUT:
+                    longs, shorts, _remote, refspecs = push_parts(c)
+                    if not is_dry(longs, shorts):
+                        why = "a git query did not finish in time"
+                        hit = unknown_default_rule(dict(c, why=why), longs, shorts, refspecs) or hit
             if hit and hit[0] == "lease-ask":
                 asks.append(hit[1])
             elif hit:
@@ -470,10 +509,43 @@ def judge(cmd, cwd):
     return None
 
 
-def main():
+def read_input():
+    """(command, cwd). With CMD_STDIN=1 the shell gate sends `cwd NUL command` on stdin: the
+    system limits the length of one environment string. Otherwise the CMD and CWD variables."""
+    if os.environ.get("CMD_STDIN") == "1":
+        cwd, _nul, cmd = os.fsdecode(sys.stdin.buffer.read()).partition("\0")
+        return cmd, cwd
+    return os.environ.get("CMD", ""), os.environ.get("CWD", "")
+
+
+def concerns(cmd):
+    """Could the text hold something the guard judges? For when it cannot be judged."""
+    return "git" in cmd and any(w in cmd for w in ("push", "--no-verify", "hooksPath", "HUSKY", "SKIP=", "commit"))
+
+
+def arm_deadline(concerns, answer):
+    """_deadline.arm, when that module is there."""
     try:
-        hit = judge(os.environ.get("CMD", ""), os.environ.get("CWD", ""))
+        import importlib.util
+        sys.dont_write_bytecode = True   # nothing is left next to the hooks
+        spec = importlib.util.spec_from_file_location(
+            "_deadline", os.path.join(os.path.dirname(os.path.abspath(__file__)), "_deadline.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
     except Exception:
+        return
+    mod.arm(concerns, mod.deny_json(answer[0]) if isinstance(answer, tuple) else answer)
+
+
+def main():
+    cmd, cwd = read_input()
+    arm_deadline(lambda: concerns(cmd), "too-large\tgit-guard could not judge this command in time; run the git "
+                 "command as its own short command.\n")
+    try:
+        hit = judge(cmd, cwd)
+    except Exception as ex:
+        if concerns(cmd):
+            print(f"fault\tgit-guard could not judge this command: {type(ex).__name__}.")
         return
     if hit:
         advice = ADVICE.get(hit[0])

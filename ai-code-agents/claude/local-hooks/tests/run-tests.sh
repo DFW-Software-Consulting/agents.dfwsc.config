@@ -664,6 +664,44 @@ else fail=$((fail + 1)); echo "FAIL - craft update check suite"; grep -E '^FAIL|
 md_out="$(bash "$here/run-message-display-cap-tests.sh" 2>&1)"; md_rc=$?
 if [ "$md_rc" -eq 0 ]; then pass=$((pass + 1)); echo "ok   - message-display-cap suite: $(tail -1 <<<"$md_out")"
 else fail=$((fail + 1)); echo "FAIL - message-display-cap suite"; grep -E '^FAIL|passed' <<<"$md_out" | sed 's/^/       /'; fi
+# --- long commands are judged like short ones ---
+source "$here/_large-input.sh"
+large_base="$(bash_payload '')"
+large_gate "long input: delegation gate denies a file write" deny "$gate" "$large_base" "echo hi > somefile"
+large_gate "long input: delegation gate denies a test run" deny "$gate" "$large_base" "npm test"
+large_gate "long input: delegation gate allows a listing" allow "$gate" "$large_base" "ls -la"
+source "$here/_cannot-judge.sh"
+large_cwd="$(jq -r .cwd <<<"$large_base")"
+pad="$(printf 'git status; %.0s' {1..400})"
+check "over the budget: a write inside a wrapper body denied" deny "$gate" "$(bash_payload "${pad}bash -c 'echo hi > somefile'")"
+check "over the budget: a test run inside a wrapper body denied" deny "$gate" "$(bash_payload "${pad}bash -c 'npm test'")"
+check "over the budget: a listing inside a wrapper body allowed" allow "$gate" "$(bash_payload "${pad}bash -c 'ls'")"
+timed_gate "2 MB of words then a file write denied" deny "$hooks/delegate-gate.sh" "$large_cwd" "echo " "git " "; echo hi > somefile"
+timed_gate "2 MB of commands then a file write denied" deny "$hooks/delegate-gate.sh" "$large_cwd" "" "true; " "echo hi > somefile"
+timed_gate "2 MB harmless line allowed" allow "$hooks/delegate-gate.sh" "$large_cwd" "ls -d " "x " ""
+huge="$(mktemp -d)"
+python3 -I -c 'import json, sys
+for name, extra, command in (("write", {}, "x " * 4_000_000 + "\necho hi > somefile"), ("list", {}, "ls " + "x " * 4_000_000),
+                             ("sub", {"agent_id": "a1"}, "x " * 4_000_000 + "\necho hi > somefile")):
+    with open(f"{sys.argv[1]}/{name}", "w") as f:
+        json.dump({"tool_name": "Bash", "cwd": sys.argv[2], "tool_input": {"command": command}, **extra}, f)' "$huge" "$large_cwd"
+judge_case "oversized: a main-session file write denied" deny "$huge/write" timeout 30 bash "$hooks/delegate-gate.sh"
+judge_case "oversized: a listing allowed" allow "$huge/list" timeout 30 bash "$hooks/delegate-gate.sh"
+judge_case "oversized: a subagent is unaffected" allow "$huge/sub" timeout 30 bash "$hooks/delegate-gate.sh"
+judge_case "oversized: switched off, allowed" allow "$huge/write" env CLAUDE_DELEGATE_GATE=off timeout 30 bash "$hooks/delegate-gate.sh"
+if jq -e '.hookSpecificOutput.permissionDecisionReason | test("too large to check.*in a file")' >/dev/null 2>&1 < <(timeout 30 bash "$hooks/delegate-gate.sh" <"$huge/write"); then
+  pass=$((pass + 1)); echo "ok   - oversized: the reason says to use a file"
+else fail=$((fail + 1)); echo "FAIL - oversized: the reason does not say to use a file"; fi
+# the second checker gets what is left of the gate's deadline (stand-in checkers: one slow, one reporting)
+cp "$hooks/delegate-gate.sh" "$hooks/_gate-common.sh" "$huge/"
+printf 'import time\ntime.sleep(3)\n' >"$huge/_bash-write-check.py"
+printf 'import os\nprint("left=" + os.environ.get("CLAUDE_GATE_DEADLINE", "none"))\n' >"$huge/_bash-checks-check.py"
+out="$(printf '%s' "$(bash_payload 'npm test > log')" | env -u CLAUDE_GATE_DEADLINE bash "$huge/delegate-gate.sh" 2>/dev/null)"
+if jq -e '.hookSpecificOutput.permissionDecisionReason | test("left=[12]$")' >/dev/null 2>&1 <<<"$out"; then
+  pass=$((pass + 1)); echo "ok   - the two checkers share one deadline"
+else fail=$((fail + 1)); echo "FAIL - the two checkers do not share a deadline: $out"; fi
+rm -rf "$huge"
+
 
 echo
 setup_out="$(bash "$here/../../../../tests/run-setup-agent-configs-tests.sh" 2>&1)"; setup_rc=$?

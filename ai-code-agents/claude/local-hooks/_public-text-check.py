@@ -25,7 +25,7 @@ is a payload without a cwd. A `-` file argument reads the heredoc bodies of the
 command. A command that cannot be tokenised is scanned as raw text against the
 payload cwd's repository. Without _cmd_dirs.py the previous literal-directory scan runs and one line goes to standard error.
 Not judged: GIT_DIR=<repo>/.git gh pr create against that repository; a cd that would fail or not run is
-still followed; nesting deeper than 3, lines over about 128 KB and text piped into a shell.
+still followed; nesting deeper than 3 and text piped into a shell.
 Imported by checks-gate: only build_jobs/main changed.
 
 Config (data only, never sourced): ${CLAUDE_PUBLIC_TEXT_GATE_CONF:-~/.claude/public-text-gate.conf}
@@ -234,7 +234,9 @@ def user_pattern_matches(patterns, text):
     found = []
     text = text[:PATTERN_TEXT_CAP]
     old = None
+    left = 0.0   # what remains of the process's own deadline, put back afterwards
     try:
+        left = signal.getitimer(signal.ITIMER_REAL)[0]
         old = signal.signal(signal.SIGALRM, _alarm)
         signal.setitimer(signal.ITIMER_REAL, PATTERN_BUDGET)
     except (ValueError, OSError):
@@ -249,11 +251,14 @@ def user_pattern_matches(patterns, text):
             if m and m.group(0):
                 found.append(m.group(0))
     except Budget:
-        pass  # remaining patterns skipped
+        # what was not checked is not clean: report it, so the text is refused
+        found.append("(a configured pattern did not finish in time)")
     finally:
         if old is not None:
             signal.setitimer(signal.ITIMER_REAL, 0)
             signal.signal(signal.SIGALRM, old)
+            if left:
+                signal.setitimer(signal.ITIMER_REAL, max(left - PATTERN_BUDGET, 0.5))
     return found
 
 
@@ -583,11 +588,34 @@ def build_jobs(cmd, cwd, nam, scan):
     return jobs
 
 
+def read_input():
+    """(command, cwd). With CMD_STDIN=1 the shell gate sends `cwd NUL command` on stdin: the
+    system limits the length of one environment string. Otherwise the CMD and CWD variables."""
+    if os.environ.get("CMD_STDIN") == "1":
+        cwd, _nul, cmd = os.fsdecode(sys.stdin.buffer.read()).partition("\0")
+        return cmd, cwd
+    return os.environ.get("CMD", ""), os.environ.get("CWD", "")
+
+
+def arm_deadline(concerns, answer):
+    """_deadline.arm, when that module is there."""
+    try:
+        import importlib.util
+        sys.dont_write_bytecode = True   # nothing is left next to the hooks
+        spec = importlib.util.spec_from_file_location(
+            "_deadline", os.path.join(os.path.dirname(os.path.abspath(__file__)), "_deadline.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    except Exception:
+        return
+    mod.arm(concerns, mod.deny_json(answer[0]) if isinstance(answer, tuple) else answer)
+
+
 def main():
-    cmd = os.environ.get("CMD", "")
-    cwd = os.environ.get("CWD", "")
+    cmd, cwd = read_input()
     if "git" not in cmd and "gh" not in cmd:
         return
+    arm_deadline(lambda: any(w in cmd for w in ("commit", "tag", "pr", "issue")), ("public-repo-text-gate",))
     nam = load("_no_agent_mention", os.path.join(_here, "..", "hooks", "no-agent-mention.py"))
     scan = load("_git_cmd_scan", os.path.join(_here, "_git-cmd-scan.py"))
     scan.HOME = os.environ.get("HOME", "")

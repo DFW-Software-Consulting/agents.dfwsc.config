@@ -876,6 +876,31 @@ silent "JSON array payload is ignored" "[1,2]"
 silent "other tool (Read) is ignored" "$(jq -nc '{tool_name:"Read",tool_input:{file_path:"/etc/hostname"}}')"
 silent "Bash payload with no command is ignored" "$(jq -nc '{tool_name:"Bash",tool_input:{}}')"
 check "a deny never carries allow or ask (only the three deny keys)" deny "$(bp "gh pr $m 5" "$tr_ok")"
+# --- long commands are judged like short ones ---
+source "$here/_large-input.sh"
+large_none="$(bp '' "$T/f/none/$SID.jsonl")"
+large_gate "long input: unapproved call denied" deny "$gate" "$large_none" "$MM"
+large_gate "long input: approved call allowed" allow "$gate" "$(bp '' "$tr_ok")" "$MM"
+large_gate "long input: read-only gh call allowed" allow "$gate" "$large_none" "gh pr view 5"
+large_gate "long input: no temp files, still denied" deny "without_temp_files $hooks/merge-gate.sh" "$large_none" "$MM"
+large_gate "long input: jq and python missing, still denied" deny "env PATH=$HOME/nojq $(command -v bash) $hooks/merge-gate.sh" "$large_none" "$MM"
+large_gate "very long flag: the denial is still produced" deny "$gate" "$large_none" "$MM --$(head -c 200000 /dev/zero | tr '\0' x)"
+# a line over the analysis budget still reads the scripts its wrapper bodies run
+pad="$(printf 'git status; %.0s' {1..400})"
+check "over the budget: a script holding a merge, run from inside bash -c" deny "$(ba "${pad}bash -c 'bash $T/do.sh'")"
+check "over the budget: a clean script run from inside bash -c" allow "$(ba "${pad}bash -c 'bash $T/clean.sh'")"
+# out of time: what could be a merge is denied, the rest allowed
+out_of_time="env CLAUDE_GATE_DEADLINE=0.000001 bash $hooks/merge-gate.sh"
+saved_gate="$gate"; gate="$out_of_time"
+check "out of time: an approved merge is denied" deny "$(bp "$MM" "$tr_ok")"
+check "out of time: an ordinary command is allowed" allow "$(bp "ls -la" "$tr_ok")"
+gate="$saved_gate"
+source "$here/_cannot-judge.sh"
+timed_gate "2 MB of words then an unapproved merge denied" deny "$hooks/merge-gate.sh" "$T" "echo " "gh " "; $MM"
+timed_gate "2 MB of commands then an unapproved merge denied" deny "$hooks/merge-gate.sh" "$T" "" "true; " "$MM"
+timed_gate "2 MB harmless line allowed" allow "$hooks/merge-gate.sh" "$T" "gh pr view " "x " ""
+oversize_cases merge-gate "$hooks/merge-gate.sh" "$T" "gh pr $m 5" CLAUDE_MERGE_GATE=off
+
 
 echo
 echo "passed: $pass  failed: $fail"

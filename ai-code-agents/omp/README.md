@@ -86,6 +86,81 @@ check wait. Typing it authorizes those steps for that run only; merging stays wi
 A project's `.omp/commands/ship.md` or `.claude/commands/ship.md` takes precedence over it (omp's `omp://slash-command-internals.md`, "Provider precedence"). Setup
 replaces only its own link there; your own folder or link is refused and left as it is.
 
+## /land
+
+`/land [PR number or URL]` is for after you have merged a pull request. It removes that PR's
+worktree and local branch, fast-forwards the base branch in the primary checkout and reports what
+is left. The text is `omp/commands/land.md`; every decision is made by `claude/bin/wt-reap --pr`,
+run through the `dfwsc-hooks` link.
+
+- Removal needs a positive answer from every check. An error, a timeout, an installed tool that fails
+  (`git`, `docker`, `crontab`), an unreadable path, a file too large to read (64 MiB) or a check that
+  does not finish keeps the worktree and names the reason. A tool that is not installed is fine.
+- The branch and its worktrees go together or not at all. They stay if the local tip is not the
+  PR's head commit, the branch is a symbolic ref, `origin/HEAD` is unset, the merge was reverted,
+  another open PR uses or targets the branch, the name is long-lived (main, master, trunk, dev,
+  develop, staging, stage, stg, prod, production, release, releases/\*, release-\*, qa, next, gh-pages,
+  integration, testing, any case), or anything there is uncommitted, untracked, stashed, locked, in
+  the middle of a git operation, ignored and not an identical copy of a file in the primary, a
+  repository or linked worktree of its own (dependency caches included; this also applies to plain
+  `wt-reap`), linked to or named by live settings, used by a process or container, or changed in the
+  last 10 minutes. All quick checks run once more just before each removal.
+- The tip is kept as `refs/landed/<branch>` and the restore command is printed. The remote branch is
+  never deleted. Only the base branch's tracking ref is written: no tags are touched and nothing is
+  pruned.
+- The primary checkout is left alone when it is not on the base branch, has diverged, or an incoming
+  file would touch a modified, untracked or ignored file there (a fast-forward overwrites ignored
+  files without saying so). The files are named with what to do first.
+- The update moves to exactly the commit that was compared, and only if the base branch is still
+  checked out. No pull command is ever printed: run `/land` again, which compares afresh. When git or
+  a hook refuses the update, the `wt-reap --pr <n> --apply` line is printed for your own terminal.
+- A process counts as using the worktree by path, and by device and inode for its current directory,
+  root, program and open files, so a sandbox that shows it elsewhere counts. A docker container that
+  mounts the worktree or any folder above it keeps it. A file hard-linked from a package store does
+  not count for a process that runs or holds it by a name outside the worktree, in the same mount
+  namespace; one in a sandbox still counts.
+- Live settings means links and config text under `~/.omp`, `~/.claude*`, `~/.agents`, `~/.config`
+  (systemd user units, git, zsh, fish and OpenCode, plugin code included), `~/.codex`, `~/.hermes`
+  (profiles included), `~/.local/bin`, the local agent tooling folder under `~/.local/share` and `~/.local/share/systemd/user`,
+  the shell startup files, `~/.gitconfig`, the primary's `.git/config` and hooks, `core.hooksPath` and
+  your crontab. The account's own home is searched too when `HOME` differs, as are the folders
+  `XDG_CONFIG_HOME` and `XDG_DATA_HOME` point at. Files are read whatever their extension. Only the path is reported, never the text.
+- The environment cannot weaken a check (this also applies to plain `wt-reap`): `GIT_*` (except the
+  SSH and askpass ones) and exported shell functions are dropped, the local docker sockets are asked
+  besides the one `DOCKER_HOST` or the context selects, and any `WT_REAP_*` test input stops a real
+  run with exit 2. `WT_REAP_TEST=1` is accepted only with its own `gh` and only local remotes.
+
+Limits:
+
+- Not read: binary files; files ending in `.db`, `.sqlite`, `.sqlite3`, `-wal`, `-shm`, `-journal`,
+  `.ldb`, `.log`, `.jsonl`, `.gz`, `.zip`, `.tar`, `.zst`, `.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`,
+  `.ico`, `.woff`, `.woff2`, `.ttf`, `.pyc`, `.so`, `.pack`, `.idx` or `.wasm`; and everything under
+  folders named `projects`, `sessions`, `logs`, `log`, `cache`, `Cache`, `caches`, `.cache`,
+  `history`, `History`, `file-history`, `todos`, `shell-snapshots`, `paste-cache`, `transcripts`,
+  `tmp`, `.tmp`, `backups`, `debug`, `telemetry`, `statsig`, `plans`, `tasks`, `jobs`,
+  `node_modules`, `site-packages`, `__pycache__`, `.git`, `workspaceStorage`, `globalStorage`,
+  `Local Storage`, `IndexedDB` and `Session Storage` (links there are still followed). Under
+  `~/.codex` and `~/.hermes`, `sessions`, `logs`, `log`, caches, `node_modules`, `__pycache__`,
+  `venv`, `.venv`, `.git`, `tmp`, `.tmp` and `checkpoints` are not entered at all. Settings outside
+  the places above are not seen.
+- A file you cannot read in those places keeps every worktree until you fix its permissions.
+- Codex lists trusted project folders in its config, so a worktree you trusted there stays until you
+  remove that entry.
+- Processes of other users cannot be inspected. Processes inside docker containers, and your own
+  session daemons that hide themselves (systemd, ssh-agent, gpg-agent, gnome-keyring in their systemd
+  units, and sshd logins), are not inspected either; the report counts them. Any other process of yours
+  that cannot be inspected keeps the worktree, an ssh-agent started by hand included. Podman
+  containers are not checked.
+- A revert is found by commit message only.
+- Commits reachable only from a removed worktree's detached-HEAD reflog are not saved.
+- Ignored dependency caches, and names matching your own `wt-reap/ignorable` globs, are dropped with
+  the worktree (secret-looking names and repositories excepted).
+- A change made after the last check and before the removal, or after the report and before you run a
+  printed command, is not seen.
+- `/land` runs the check three times per worktree (report, apply, and just before removal). One
+  check takes about 12 seconds on a large home folder and 35 to 60 or more on a loaded machine or a
+  cold cache, so expect 35 to 45 seconds in all, and minutes under load.
+
 ## config.yml and mcp.json are copies
 
 omp rewrites `~/.omp/agent/config.yml` whenever a setting changes (the settings UI,

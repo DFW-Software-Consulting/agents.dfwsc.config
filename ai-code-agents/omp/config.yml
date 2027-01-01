@@ -29,14 +29,16 @@ modelRoles:
   claude-work: anthropic/claude-sonnet-5-5
   claude-deep: anthropic/claude-sonnet-5-5:high
   claude-opus: anthropic/claude-opus-5-5
+  # high-risk reviews only: antipattern-sniffer and the bundled reviewer and security-reviewer
+  claude-review: anthropic/claude-sonnet-5-5
 # omp's bundled agents: scout and sonic on the small tier, reviewer and security-reviewer on the work tier
 # (their own defaults are slow, i.e. the parent's tier, and the parent's model); `task` above covers the generic one.
 task:
   agentModelOverrides:
     scout: "@sub-small, @claude-small"
     sonic: "@sub-small, @claude-small"
-    reviewer: "@claude-work, @sub-work"
-    security-reviewer: "@claude-work, @sub-work"
+    reviewer: "@claude-review, @claude-work, @sub-work"
+    security-reviewer: "@claude-review, @claude-work, @sub-work"
 # Rate-limit fallback to the other subscription, keyed by provider/model without a thinking
 # level: omp matches a role like `anthropic/claude-opus-5-5:high` to the key without a suffix. With
 # omp --offline the walk stays on the same provider.
@@ -83,6 +85,7 @@ modelPresets:
       claude-work: anthropic/claude-sonnet-5-5
       claude-deep: anthropic/claude-sonnet-5-5:high
       claude-opus: anthropic/claude-opus-5-5
+      claude-review: anthropic/claude-sonnet-5-5
 
   claude-fable-max:
     defaultThinkingLevel: max
@@ -105,6 +108,7 @@ modelPresets:
       claude-work: anthropic/claude-sonnet-5-5
       claude-deep: anthropic/claude-opus-5-5:high
       claude-opus: anthropic/claude-opus-5-5:high
+      claude-review: anthropic/claude-sonnet-5-5
 
   claude-fable-codex-workers:
     defaultThinkingLevel: auto
@@ -127,6 +131,7 @@ modelPresets:
       claude-work: anthropic/claude-sonnet-5-5
       claude-deep: anthropic/claude-opus-5-5:high
       claude-opus: anthropic/claude-opus-5-5:high
+      claude-review: anthropic/claude-sonnet-5-5
 
   codex-sol:
     defaultThinkingLevel: auto
@@ -146,10 +151,10 @@ modelPresets:
       sub-work: openai-codex/gpt-5.6-luna
       sub-deep: openai-codex/gpt-6.1-sol:high
       claude-small: anthropic/claude-haiku-5-5
-      # high-risk reviews (antipattern-sniffer, reviewer, security-reviewer) run on this role
-      claude-work: anthropic/claude-sonnet-5-5
+      claude-work: anthropic/claude-haiku-5-5
       claude-deep: anthropic/claude-haiku-5-5:high
       claude-opus: anthropic/claude-sonnet-5-5:high
+      claude-review: anthropic/claude-sonnet-5-5
 
   codex-astra-claude-workers:
     defaultThinkingLevel: auto
@@ -172,3 +177,4 @@ modelPresets:
       claude-work: anthropic/claude-sonnet-5-5
       claude-deep: anthropic/claude-sonnet-5-5:high
       claude-opus: anthropic/claude-opus-5-5
+      claude-review: anthropic/claude-sonnet-5-5

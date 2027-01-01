@@ -3,7 +3,7 @@ name: antipattern-sniffer
 description: 'Read-only review of new or changed code for antipatterns, code smells, scope creep, and bad practices. Do not use to implement fixes.'
 tools: read, glob, grep
 mcp: none
-model: "@claude-work"
+model: "@claude-review, @claude-work"
 thinking-level: medium
 ---
 

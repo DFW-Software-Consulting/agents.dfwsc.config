@@ -1,7 +1,7 @@
 // Seed config.yml: every model preset keeps the seven subagent tier roles, uses only providers this
 // setup logs in to, and every Claude or ChatGPT model it names has a fallback to the other provider.
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
+import { readdirSync, readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
@@ -51,8 +51,8 @@ test("the seed defines the five presets", () => {
 
 test("every preset defines the seven tier roles, and the claude-* roles stay on Claude", () => {
   for (const [name, p] of Object.entries(presets)) {
-    for (const t of TIERS) assert.ok(p.modelRoles[t], `${name} has no ${t}`)
-    for (const t of ["claude-small", "claude-work", "claude-deep", "claude-opus"])
+    for (const t of [...TIERS, "claude-review"]) assert.ok(p.modelRoles[t], `${name} has no ${t}`)
+    for (const t of ["claude-small", "claude-work", "claude-deep", "claude-opus", "claude-review"])
       assert.equal(provider(p.modelRoles[t]), "anthropic", `${name} ${t}`)
   }
 })
@@ -68,7 +68,7 @@ test("presets and top-level roles use only anthropic, openai-codex and opencode-
 })
 
 test("the seed defines the top-level roles, including the tiers", () => {
-  for (const t of TIERS) assert.ok(cfg.modelRoles?.[t], `modelRoles has no ${t}`)
+  for (const t of [...TIERS, "claude-review"]) assert.ok(cfg.modelRoles?.[t], `modelRoles has no ${t}`)
 })
 
 test("every model named in a role or preset has a chain to the other provider", () => {
@@ -102,7 +102,7 @@ const TIER_OF = {
 }
 // Roles agent files or omp's built-in agents (task, sonic) can run on. plan, slow and advisor are not
 // listed: no agent file uses them and Plan and orchestrator use sub-deep and claude-opus.
-const WORKER_ROLES = ["sub-small", "sub-work", "sub-deep", "claude-small", "claude-work", "claude-deep", "claude-opus", "task", "smol"]
+const WORKER_ROLES = ["sub-small", "sub-work", "sub-deep", "claude-small", "claude-work", "claude-deep", "claude-opus", "claude-review", "task", "smol"]
 // claude-opus and its non-Claude twin sub-deep are the only roles that may sit at the parent's own tier (JC, 2026-12-20); every other role stays strictly below.
 const EQUAL_OK = ["claude-opus", "sub-deep"]
 // Each non-Claude tier model falls back first to its Claude tier (JC, 2026-12-20): small -> Haiku, work -> Sonnet,
@@ -139,9 +139,9 @@ function reachable(sel, chainMap = chains) {
 }
 const setups = { "default setup": cfg.modelRoles ?? {}, ...Object.fromEntries(Object.entries(presets).map(([n, p]) => [n, p.modelRoles])) }
 
-// One setup-specific role may also sit at (never above) the parent's tier: under codex-sol the high-risk reviewers run on
-// claude-work, and JC wants them on Sonnet there (2026-12-31).
-const EQUAL_OK_IN_SETUP = ["codex-sol | claude-work"]
+// The one setup-specific exception: claude-review, the high-risk reviewers' own role, may sit at (never above) the parent's
+// tier under codex-sol, where JC wants those reviews on Sonnet (2026-12-31).
+const EQUAL_OK_IN_SETUP = ["codex-sol | claude-review"]
 const equalOk = (setup, role) => EQUAL_OK.includes(role) || EQUAL_OK_IN_SETUP.includes(`${setup} | ${role}`)
 // Everything a role can reach that breaks the tier rule: not below default, or (where equalOk) above it.
 const tierViolations = (setup, roles, role) => {
@@ -314,16 +314,21 @@ test("every bundled agent resolves below default in the default setup and every 
   }
 })
 
-// High-risk review must not run on the small tier: every agent whose first role is claude-work (the sniffer, and the
-// bundled reviewer and security-reviewer) gets Sonnet under codex-sol (JC, 2026-12-31).
-test("codex-sol runs the high-risk reviewers on Sonnet, and only that role is let up to the parent's tier", () => {
-  const firstRole = (value) => unq(value).split(",")[0].trim().replace(/^@/, "")
-  const sniffer = readFileSync(join(dirname(file), "agents", "antipattern-sniffer.md"), "utf8")
-  const reviewers = [/^model:\s*(.+)$/m.exec(sniffer)[1], cfg.task.agentModelOverrides.reviewer, cfg.task.agentModelOverrides["security-reviewer"]]
-  for (const value of reviewers)
-    for (const [name, roles] of Object.entries(presets)) assert.equal(base(roles.modelRoles[firstRole(value)]), SONNET, `${name} ${value}`)
-  assert.deepEqual(EQUAL_OK_IN_SETUP, ["codex-sol | claude-work"])
-  assert.ok(tierOf(presets["codex-sol"].modelRoles["claude-small"]) < tierOf(presets["codex-sol"].modelRoles.default))
-  // the exception allows equal, never above
-  assert.ok(tierViolations("codex-sol", { ...presets["codex-sol"].modelRoles, "claude-work": OPUS }, "claude-work").includes(OPUS))
+// High-risk review runs on Sonnet through its own role, so claude-work (the fallback of every work agent) is not raised
+// with it (JC, 2026-12-31). The reviewers are the sniffer and omp's bundled reviewer and security-reviewer.
+test("only the high-risk reviewers use claude-review, Sonnet in every setup", () => {
+  const rolesIn = (value) => unq(value).split(",").map((r) => r.trim().replace(/^@/, ""))
+  const agents = join(dirname(file), "agents")
+  const modelLine = (f) => /^model:\s*(.+)$/m.exec(readFileSync(join(agents, f), "utf8"))?.[1] ?? ""
+  assert.deepEqual(rolesIn(modelLine("antipattern-sniffer.md")), ["claude-review", "claude-work"])
+  for (const name of ["reviewer", "security-reviewer"])
+    assert.deepEqual(rolesIn(cfg.task.agentModelOverrides[name]), ["claude-review", "claude-work", "sub-work"], name)
+  assert.deepEqual(readdirSync(agents).filter((f) => f.endsWith(".md") && modelLine(f).includes("claude-review")), ["antipattern-sniffer.md"])
+  for (const [name, roles] of Object.entries(setups)) assert.equal(base(roles["claude-review"]), SONNET, name)
+  const sol = presets["codex-sol"].modelRoles
+  assert.equal(base(sol["claude-work"]), "anthropic/claude-haiku-5-5")
+  assert.deepEqual(EQUAL_OK_IN_SETUP, ["codex-sol | claude-review"])
+  // the exception allows equal, never above, and claude-work has none
+  assert.ok(tierViolations("codex-sol", { ...sol, "claude-review": OPUS }, "claude-review").includes(OPUS))
+  assert.ok(tierViolations("codex-sol", { ...sol, "claude-work": SONNET }, "claude-work").includes(SONNET))
 })

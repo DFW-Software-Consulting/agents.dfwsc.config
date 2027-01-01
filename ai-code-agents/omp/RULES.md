@@ -10,9 +10,9 @@
 
 ## Safety
 
-- Preserve unrelated work and secrets: never print, copy into a repo or commit env files, keys or tokens.
+- Preserve unrelated work and secrets: never print or commit env files, keys or tokens. Env files may be copied only into your own worktree, for its checks, and nowhere else.
 - Never call a metered model API (OpenRouter, a direct Anthropic or OpenAI key, any paid model API), directly or through a subagent, skill, script or networked test, unless JC approved that specific run in this conversation. A general go-ahead or an earlier approval does not count, and a key in the environment is not permission. First state what will run, the request count and estimated cost, and wait for a yes. Default to offline paths, cached results and mocked tests.
-- In a shared database, never update, delete, reassign or "simplify" a row owned by or attributed to someone else, cleanup included: check the attribution column first and report it instead.
+- In a shared database, never update, delete, reassign or "simplify" a row owned by or attributed to someone else, cleanup included: check the attribution column first and report it instead. Scope writes to your own rows, with RETURNING, after looking up the project.
 - Gate off switches and modes (`~/.claude/*.off`, `~/.claude/*.conf`) change only when JC asks; `delegate-gate.off` is JC's to make by hand. A denial is not a reason to go around the gate.
 - Use direct URLs in email, never `google.com/url` redirects; strip a wrapper and use the destination.
 - `eval`, `debug`, `ssh` and `github`/`gitlab` writes are blocked: use `bash` with `git` and `gh`. No gate covers `manage_skill` or `memory_edit`: apply these rules there yourself.

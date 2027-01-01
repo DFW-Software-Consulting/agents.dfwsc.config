@@ -258,6 +258,7 @@ Newest first. Before proposing a fix, search here for the failure's signature; a
 - Signature: "Cannot verify the commit-message file 'missing.json;'" for `sometool start --file missing.json; git add a; git commit -m x`, or for a line with no commit that only holds both words (`git status; sometool --file missing.json; echo "committed"`). The `;` in the name comes from the flat scan's `shlex` split; a spaced `;` was denied too.
 - Cause: the flat scan reads every `--file` on the line as a commit message file, whatever command takes it.
 - Fix: `_Sources.foreign` drops an unreadable long `--file` value from the deny when every place naming it is a top-level command that is plainly not git or gh (rules at `FOREIGN_RUNNERS` in the hook). Anything doubtful is denied as before. The short `-F` is unchanged (`gh api -F`, `awk -F`). Readable files are still judged. The lines judged and the words scanned did not change.
+- Review round, same change: the first version allowed a file written earlier on the line and used through a git alias, and words handed to git by `xargs`, a pipe, a loop or `set --`; a value is now excused only when its path is named nowhere else and nothing on the line can pass words on.
 - Guard: `run-tests.sh` ("another program's --file allowed", "--file still denied").
 - Status: fixed
 - Date: 2027-01-01

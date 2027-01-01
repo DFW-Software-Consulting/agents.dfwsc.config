@@ -351,6 +351,11 @@ FOREIGN_RUNNERS = {"eval", "source", ".", "xargs", "find", "ssh", "parallel", "w
                    "script", "trap", "chronic", "unshare", "nsenter", "strace", "fish", "csh", "tcsh"}
 FOREIGN_NAME = re.compile(r"[A-Za-z0-9_./~+][A-Za-z0-9_./~+-]*")
 FOREIGN_GIT = re.compile(r"git|commit|\bgh\b|[$`]", re.I)
+# Nor is any value excused when the line could hand words to another command:
+# one of these anywhere, an expansion or process substitution in any word or
+# here-document body, or a pipe into anything but a read-only command.
+FOREIGN_FEEDERS = re.compile(r"\b(?:xargs|parallel|zargs)\b")
+FOREIGN_EXPANSION = re.compile(r"[$`]|[<>=]\(")
 FOREIGN_SEPS = {";", "&&", "||", "|", "|&"}
 FOREIGN_REDIRECTS = {"<", "<<", ">", ">>", ">&", ">|", "&>", "&>>"}
 
@@ -740,6 +745,8 @@ class _Sources:
             return set()  # `>>|` and the like: not a pipe into a new command
         if "$[" in self.cmd or any(FILE_OPTION.search(x) for x in self.opaque):
             return set()  # `$[a|b]` holds an operator the lexer does not see as quoted
+        if self._hands_on():
+            return set()
         runners = self.mod.SHELLS | self.mod.PFX | FOREIGN_RUNNERS
         found, code = {}, []
         for idx, _prev, ws, _hd, occs in self.top_segs:
@@ -755,7 +762,8 @@ class _Sources:
             code += [w for i, w in enumerate(ws) if i not in skip]
         if REDEFINE.search(" ".join(code)):
             return set()  # a name on the line may not mean what it says
-        left = {v: n for v, n in found.items() if n == len(self.by_value[v])}
+        # a path the line names anywhere else may have been written by it
+        left = {v: n for v, n in found.items() if n == len(self.by_value[v]) == self.cmd.count(v)}
         if not left:
             return set()
         out, doubtful = set(), set()
@@ -769,6 +777,20 @@ class _Sources:
                 left[use] -= 1
                 out.add(v)
         return out - doubtful
+
+    def _hands_on(self):
+        """Could words of one command reach another one as arguments?"""
+        words = [w for seg in self.top_segs for w in seg[2]]
+        if FOREIGN_FEEDERS.search(self.cmd) or any(FOREIGN_FEEDERS.search(w) for w in words):
+            return True
+        if any(FOREIGN_EXPANSION.search(w) for w in words + self.bodies):
+            return True
+        for idx, prev, ws, _hd, _occs in self.top_segs:
+            if prev in ("|", "|&"):
+                lead = _lead(ws)
+                if not lead or lead[0] not in READERS or self.first_kinds.get(idx[0]) != "w":
+                    return True
+        return False
 
     def explains(self, flat, readable):
         """Is every unreadable flat value accounted for by places that are each

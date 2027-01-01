@@ -490,7 +490,21 @@ for c in 'git commit --file /nonexistent/m.txt' \
   'git commit -m ok &| log --file /nonexistent/m.txt' \
   'git commit -m x *(N) log --file /nonexistent/m.txt' \
   'git commit -m x $[ 1 | 2 ] --file /nonexistent/m.txt' \
-  'gh api x --file /nonexistent/m.txt; git commit -m ok'; do
+  'gh api x --file /nonexistent/m.txt; git commit -m ok' \
+  'echo hi > m.txt; g ci --file m.txt; git log --grep commit' \
+  'echo hi > ./m.txt; g ci --file m.txt; git log --grep commit' \
+  'echo --file /nonexistent/m.txt | xargs git commit' \
+  'echo --file /nonexistent/m.txt | parallel git commit' \
+  'echo --file /nonexistent/m.txt > a; xargs -a a git commit' \
+  'echo --file /nonexistent/m.txt > a; /usr/bin/x""args -a a git commit' \
+  'echo --file /nonexistent/m.txt | sh; echo git commit' \
+  '{ echo --file /nonexistent/m.txt; } | python3 run.py git commit' \
+  $'echo --file /nonexistent/m.txt |\npython3 run.py; echo git commit' \
+  'echo --file /nonexistent/m.txt | while read -r a b; do git commit "$a" "$b"; done' \
+  'set -- --file /nonexistent/m.txt; git commit "$@"' \
+  'for x in --file /nonexistent/m.txt; do git commit $x; done' \
+  'echo --file=/nonexistent/m.txt; git commit $_' \
+  'echo --file /nonexistent/m.txt > >(sh run); echo git commit'; do
   check "--file still denied: $c" deny "$mention" "$(pr "$c")"
 done
 # lines that may redefine what a command runs: no new rule applies

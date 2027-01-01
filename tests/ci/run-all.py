@@ -5,13 +5,14 @@ The list comes from list-suites.sh and each suite goes through run-suite.sh, the
 same two scripts the CI workflow calls, so the two cannot drift apart. This repo's
 .claude/git-checks runs it. Usage: python3 tests/ci/run-all.py
 Env: CHECK_SUITES_JOBS  suites run at once (default 4)
-     CLAUDE_CHECKS_TIMEOUT  run-checks.sh's limit (default 900); the run stops a
-                            little before it, so the slow suites can be named
-On that limit, SIGINT or SIGTERM nothing new starts and the running suites are stopped.
+     CHECK_SUITES_TIMEOUT  seconds for the whole run (default: 30 s before
+                           CLAUDE_CHECKS_TIMEOUT, run-checks.sh's limit of 900)
+At that limit, or on SIGINT, SIGTERM or SIGHUP, the running suites are stopped.
 Prints one line per suite, then the output of each failing one and their names.
 Exit 0 only when at least one suite ran and every suite passed; 1 otherwise.
 """
 import concurrent.futures
+import contextlib
 import json
 import os
 import re
@@ -46,43 +47,52 @@ def tool_problems():
     return problems
 
 
+running = {}  # Popen -> suite name, for the suites not yet reaped
+lock = threading.Lock()  # no suite starts once the stop flag is set
+
+
 def run_suite(suite, log, env, stop):
-    if stop.is_set():
-        return None
     start = time.monotonic()
-    try:
-        with open(log, "wb") as fh:
-            code = subprocess.run(
-                ["bash", os.path.join(here, "run-suite.sh"), suite["kind"], suite["path"]],
-                stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT,
-                env=dict(env, SUITE_NAME=suite["name"]),
-            ).returncode
-    except OSError as e:
-        with open(log, "a", encoding="utf-8") as fh:
-            fh.write(f"could not start: {e}\n")
-        code = 127
+    with open(log, "wb") as fh:
+        try:
+            with lock:
+                if stop.is_set():
+                    return None
+                # Its own session: a terminal's Ctrl-C reaches only this runner, which then
+                # stops the group. A child that starts a session of its own escapes that.
+                process = subprocess.Popen(
+                    ["bash", os.path.join(here, "run-suite.sh"), suite["kind"], suite["path"]],
+                    stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT,
+                    env=dict(env, SUITE_NAME=suite["name"]), start_new_session=True)
+                running[process] = suite["name"]
+        except OSError as e:
+            fh.write(f"could not start: {e}\n".encode())
+            return 127, time.monotonic() - start
+        code = process.wait()
+        with lock:
+            del running[process]
     return code, time.monotonic() - start
 
 
-def kill_started(marker, sig):
-    """Signal every process that inherited this run's marker: the suites this runner
-    started and their children, even reparented ones, and nothing else."""
-    for pid in filter(str.isdigit, os.listdir("/proc")):
-        try:
-            with open(f"/proc/{pid}/environ", "rb") as fh:
-                if marker in fh.read().split(b"\0"):
-                    os.kill(int(pid), sig)
-        except OSError:
-            pass
+def stop_suites(stop):
+    """Set the stop flag, then end the running suites' process groups. Returns their names."""
+    with lock:
+        stop.set()
+        cut = dict(running)
+    for sig, grace in ((signal.SIGTERM, 3), (signal.SIGKILL, 0)):
+        for process in cut:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(process.pid, sig)
+        time.sleep(grace if cut else 0)
+    return set(cut.values())
 
 
-def time_limit():
+def env_number(name, default):
     try:
-        limit = float(os.environ.get("CLAUDE_CHECKS_TIMEOUT", "900"))
+        value = float(os.environ.get(name, ""))
     except ValueError:
-        limit = 900.0
-    limit = limit if 0 < limit < float("inf") else 900.0
-    return limit - min(30.0, limit / 10)
+        return default
+    return value if 0 < value < float("inf") else default
 
 
 def main():
@@ -99,52 +109,43 @@ def main():
     if not suites:
         print("run-all: the suite list is empty")
         return 1
-    try:
-        jobs = max(1, int(os.environ.get("CHECK_SUITES_JOBS", "4")))
-    except ValueError:
-        jobs = 4
+    jobs = max(1, int(env_number("CHECK_SUITES_JOBS", 4)))
     env = {k: v for k, v in os.environ.items() if not SCRUB.match(k)}
     env.pop("GITHUB_STEP_SUMMARY", None)
     env["SUITES_RUN_SEPARATELY"] = "1"  # every suite is listed, so none runs another
-    run_id = f"{os.getpid()}-{time.monotonic_ns()}"
-    env["CHECK_SUITES_RUN"] = run_id
-    marker = f"CHECK_SUITES_RUN={run_id}".encode()
-    limit = time_limit()
+    checks = env_number("CLAUDE_CHECKS_TIMEOUT", 900.0)
+    limit = env_number("CHECK_SUITES_TIMEOUT", checks - min(30.0, checks / 10))
     stop = threading.Event()
     signals = []
-    for sig in (signal.SIGINT, signal.SIGTERM):
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, lambda number, _frame: signals.append(signal.Signals(number).name))
     start = time.monotonic()
     print(f"run-all: {len(suites)} suites, {jobs} at a time", flush=True)
     failures = []
     with tempfile.TemporaryDirectory() as logs, concurrent.futures.ThreadPoolExecutor(jobs) as pool:
-        running = {}
+        names = {}
         for number, suite in enumerate(suites):
             log = os.path.join(logs, f"{number}.log")
-            running[pool.submit(run_suite, suite, log, env, stop)] = (suite["name"], log)
-        pending, stopped, not_started, kills = set(running), [], 0, 0
+            names[pool.submit(run_suite, suite, log, env, stop)] = (suite["name"], log)
+        pending, stopped, not_started = set(names), set(), 0
         while pending:
             done, pending = concurrent.futures.wait(pending, timeout=0.2)
-            late = time.monotonic() - start >= limit
-            if not stop.is_set() and (signals or late):
-                stop.set()
-                why = signals[0] if signals else f"time limit of {limit:.0f}s"
-                stopped = [running[f][0] for f in running if f.running() or f in done]
+            if not stop.is_set() and (signals or time.monotonic() - start >= limit):
+                why = signals[0] if signals else f"the {limit:.0f}s limit (CHECK_SUITES_TIMEOUT sets it)"
+                stopped = stop_suites(stop)
             for future in done:
-                name, log = running[future]
+                name, log = names[future]
                 result = future.result()
                 if result is None:
                     not_started += 1
                     continue
                 code, seconds = result
-                cut = stop.is_set() and name in stopped
+                cut = name in stopped
                 if code == 0 and not cut:
                     print(f"ok   - {name} ({seconds:.0f}s)", flush=True)
                     continue
-                if cut and not signals:
-                    line = f"TIMEOUT - {name} (after {seconds:.0f}s)"
-                elif cut:
-                    line = f"STOPPED - {name} (after {seconds:.0f}s)"
+                if cut:
+                    line = f"{'STOPPED' if signals else 'TIMEOUT'} - {name} (after {seconds:.0f}s)"
                 elif code == 124:
                     line = f"FAIL - {name} (timed out, exit 124, after {seconds:.0f}s)"
                 else:
@@ -152,9 +153,6 @@ def main():
                 print(line, flush=True)
                 with open(log, encoding="utf-8", errors="replace") as fh:
                     failures.append((name, fh.read(), line))
-            if stop.is_set() and pending:
-                kill_started(marker, signal.SIGTERM if kills < 10 else signal.SIGKILL)
-                kills += 1
         for name, output, _ in failures:
             print(f"\n----- output of {name} -----\n{output.rstrip()}")
     # run-checks.sh keeps only the tail of the output, so the names and failed cases go last.

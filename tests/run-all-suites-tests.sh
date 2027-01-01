@@ -10,7 +10,7 @@ tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp/home"; mkdir -p "$HOME"
 export GIT_CONFIG_GLOBAL="$HOME/gitconfig" GIT_CONFIG_NOSYSTEM=1
 git config --global user.name t; git config --global user.email t@example.invalid
-unset GITHUB_STEP_SUMMARY SUITE_NAME SUITES_RUN_SEPARATELY CHECK_SUITES_JOBS CLAUDE_CHECKS_TIMEOUT CLAUDE_CHECKS_REUSE CLAUDE_CHECKS_ENGINE
+unset GITHUB_STEP_SUMMARY SUITE_NAME SUITES_RUN_SEPARATELY CHECK_SUITES_JOBS CHECK_SUITES_TIMEOUT CLAUDE_CHECKS_TIMEOUT CLAUDE_CHECKS_REUSE CLAUDE_CHECKS_ENGINE
 pass=0; fail=0
 ok()  { pass=$((pass + 1)); echo "ok   - $1"; }
 bad() { fail=$((fail + 1)); echo "FAIL - $1${2:+ ($2)}"; }
@@ -100,18 +100,25 @@ check "runner: and stops that suite" 0 "$(alive "$r.pids")"
 put "$r" c/run-own-tests.sh 'exit 124'; rm -r "$r/slowone"; all "$r"
 has "runner: a suite that exits 124 is reported as timed out" "FAIL - own (timed out, exit 124, "
 
-# Ctrl-C or a TERM: nothing new starts and the running suite is stopped
+# Ctrl-C or a TERM from a terminal reaches the whole process group: nothing new
+# starts and no suite is left running
 for sig in INT TERM; do
-  r="$(newrepo)"; slow "$r" one 5; slow "$r" three 5; slow "$r" two 5
-  # a background job of a script ignores SIGINT, so the wrapper puts the default back
-  CHECK_SUITES_JOBS=1 python3 -c 'import os, signal, sys; signal.signal(signal.SIGINT, signal.default_int_handler); signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp("python3", ["python3", sys.argv[1]])' "$r/tests/ci/run-all.py" > "$tmp/out" 2>&1 &
+  r="$(newrepo)"; for n in one three two four; do slow "$r" "$n" 5; done
+  # own process group, and SIGINT back to its default (a script's background job ignores it)
+  CHECK_SUITES_JOBS=2 python3 -c 'import os, signal, sys; os.setsid(); signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp("python3", ["python3", sys.argv[1]])' "$r/tests/ci/run-all.py" > "$tmp/out" 2>&1 &
   runner=$!
-  for _ in $(seq 100); do [ -s "$r.pids" ] && break; sleep 0.1; done
-  kill -s "$sig" "$runner"; wait "$runner"; rc=$?
-  [ "$rc" -ne 0 ] && ok "runner: SIG$sig exits non-zero" || bad "runner: SIG$sig exit" "$rc"
-  check "runner: SIG$sig starts no queued suite" 1 "$(wc -l < "$r.started" | tr -d ' ')"
-  check "runner: SIG$sig stops the running suite" 0 "$(alive "$r.pids")"
+  for _ in $(seq 100); do [ "$(cat "$r.pids" 2>/dev/null | wc -l)" -ge 2 ] && break; sleep 0.1; done
+  kill -s "$sig" -- "-$runner"; wait "$runner"; rc=$?
+  [ "$rc" -ne 0 ] && ok "runner: SIG$sig to the group exits non-zero" || bad "runner: SIG$sig exit" "$rc"
+  check "runner: SIG$sig starts no queued suite" 2 "$(wc -l < "$r.started" | tr -d ' ')"
+  check "runner: SIG$sig leaves no suite running" 0 "$(alive "$r.pids")"
 done
+r="$(newrepo)"; put "$r" deaf/run-deaf-tests.sh "trap '' TERM; sleep 20 & echo \$! >> '$r.pids'; wait \$!; echo 'passed: 1  failed: 0'"
+CLAUDE_CHECKS_TIMEOUT=5 python3 "$r/tests/ci/run-all.py" > "$tmp/out" 2>&1; check "runner: a suite that ignores TERM: the run fails" 1 "$?"
+check "runner: and it is killed" 0 "$(alive "$r.pids")"
+r="$(newrepo)"; slow "$r" slowone 8
+CHECK_SUITES_TIMEOUT=2 python3 "$r/tests/ci/run-all.py" > "$tmp/out" 2>&1; check "runner: CHECK_SUITES_TIMEOUT sets the limit" 1 "$?"
+has "runner: and the message says how to change it" "CHECK_SUITES_TIMEOUT"
 
 # a tool CI has and this machine lacks
 r="$(newrepo)"; put "$r" a/run-alpha-tests.sh "$good"

@@ -22,7 +22,7 @@ The script decides what is safe to remove, not you. Every task brief in this run
 3. Otherwise the same agent runs `~/.omp/agent/dfwsc-hooks/bin/wt-reap --repo <primary> --pr <n> --apply`. The script checks everything again just before each removal.
 4. If the script is missing or fails, stop and report it. Do not do its job by hand, and do not run your own removal or update commands, even for something it kept.
 
-If a command is refused by a gate or permission rule, do not work around it, turn the gate off or retry it another way. Put it under `Run yourself`.
+If a command is refused by a gate or permission rule, do not work around it, turn the gate off or retry it another way. Put it under `Run yourself`. When the refused command is the script's own, give the exact `wt-reap --repo <primary> --pr <n> --apply` line for the user to run in their own terminal: it goes through every check again. Never suggest a git command that updates the primary checkout.
 
 ## Report
 
@@ -33,7 +33,7 @@ LANDED | PARTLY LANDED | NOT LANDED: PR #<n>
 Merged: <merge sha7> into <base>
 Worktree: removed <path> | kept <path>: <reason> | none
 Branch: deleted <name> (restore: <the script's restore line>) | kept: <reason>
-Primary: <base> updated <old7>..<new7> | up to date | NOT UPDATED: <reason and files>
+Primary: <base> updated <old7>..<new7> | up to date | NOT UPDATED: <reason and files>; run /land again
 Left: <the script's `left:` and `unknown:` lines, or nothing>
 Run yourself: <the script's `run yourself:` line and any refused command, or nothing>
 ```

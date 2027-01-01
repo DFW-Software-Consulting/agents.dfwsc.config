@@ -35,6 +35,8 @@ test("destructive steps are only listed as not authorized, and refusals go to th
     assert.match(denied, rule)
   assert.doesNotMatch(text.slice(0, from) + text.slice(to), /\bgit (worktree remove|branch -[dD]|reset|stash|clean|checkout|push|merge)\b|--force|--no-verify|\.off\b/)
   assert.match(text, /Run yourself/)
+  assert.match(text, /wt-reap[^\n]*--apply[^\n]*own terminal/)
+  assert.doesNotMatch(text, /git pull/)
   assert.match(text, /do not work around it, turn the gate off or retry it another way/)
 })
 

@@ -89,8 +89,14 @@ run through the `dfwsc-hooks` link.
   pruned.
 - The primary checkout is left alone when it is not on the base branch, has diverged, or an incoming
   file would touch a modified, untracked or ignored file there (a fast-forward overwrites ignored
-  files without saying so). The files are named with what to do first. A pull command is printed only
-  when git itself refused a pull that had passed the comparison, and it takes only the compared ref.
+  files without saying so). The files are named with what to do first.
+- The update moves to exactly the commit that was compared, and only if the base branch is still
+  checked out. No pull command is ever printed: run `/land` again, which compares afresh. When git or
+  a hook refuses the update, the `wt-reap --pr <n> --apply` line is printed for your own terminal.
+- A process counts as using the worktree by path, and by device and inode for its current directory,
+  root, program and open files, so a sandbox that shows it elsewhere counts. A docker container that
+  mounts the worktree or any folder above it keeps it. A file hard-linked outside the worktree (a
+  package store) counts while anything holds it open.
 - Live settings means links and config text under `~/.omp`, `~/.claude*`, `~/.agents`, `~/.config`
   (systemd user units, git, zsh, fish and OpenCode, plugin code included), `~/.codex`, `~/.hermes`
   (profiles included), `~/.local/bin`, `~/.local/share/dfwsc-stack` and `~/.local/share/systemd/user`,
@@ -99,22 +105,32 @@ run through the `dfwsc-hooks` link.
 
 Limits:
 
-- Not read: binary files, and folders and files skipped by name (transcripts, logs, caches,
-  databases, dependency folders). Settings outside the places above are not seen.
+- Not read: binary files; files ending in `.db`, `.sqlite`, `.sqlite3`, `-wal`, `-shm`, `-journal`,
+  `.ldb`, `.log`, `.jsonl`, `.gz`, `.zip`, `.tar`, `.zst`, `.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`,
+  `.ico`, `.woff`, `.woff2`, `.ttf`, `.pyc`, `.so`, `.pack`, `.idx` or `.wasm`; and everything under
+  folders named `projects`, `sessions`, `logs`, `log`, `cache`, `Cache`, `caches`, `.cache`,
+  `history`, `History`, `file-history`, `todos`, `shell-snapshots`, `paste-cache`, `transcripts`,
+  `tmp`, `.tmp`, `backups`, `debug`, `telemetry`, `statsig`, `plans`, `tasks`, `jobs`,
+  `node_modules`, `site-packages`, `__pycache__`, `.git`, `workspaceStorage`, `globalStorage`,
+  `Local Storage`, `IndexedDB` and `Session Storage` (links there are still followed). Under
+  `~/.codex` and `~/.hermes`, `sessions`, `logs`, `log`, caches, `node_modules`, `__pycache__`,
+  `venv`, `.venv`, `.git`, `tmp`, `.tmp` and `checkpoints` are not entered at all. Settings outside
+  the places above are not seen.
 - A file you cannot read in those places keeps every worktree until you fix its permissions.
 - Codex lists trusted project folders in its config, so a worktree you trusted there stays until you
   remove that entry.
-- Processes of other users cannot be inspected. Your own session daemons that hide themselves
-  (ssh-agent, gpg-agent, systemd, sshd and the like) and processes inside containers are not
-  inspected either; the report counts both. Any other process of yours that cannot be inspected
-  keeps the worktree.
+- Processes of other users cannot be inspected. Processes inside docker containers, and your own
+  session daemons that hide themselves (systemd, ssh-agent, gpg-agent, gnome-keyring in their systemd
+  units, and sshd logins), are not inspected either; the report counts them. Any other process of yours
+  that cannot be inspected keeps the worktree, an ssh-agent started by hand included. Podman
+  containers are not checked.
 - A revert is found by commit message only.
 - Commits reachable only from a removed worktree's detached-HEAD reflog are not saved.
 - Ignored dependency caches, and names matching your own `wt-reap/ignorable` globs, are dropped with
   the worktree (secret-looking names and repositories excepted).
 - A change made after the last check and before the removal, or after the report and before you run a
   printed command, is not seen.
-- The check takes about 10 seconds per worktree on a large home folder, longer on a cold cache.
+- The check takes 10 to 15 seconds per worktree on a large home folder, longer on a cold cache.
 
 ## config.yml and mcp.json are copies
 

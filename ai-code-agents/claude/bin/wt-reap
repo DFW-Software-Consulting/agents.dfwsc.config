@@ -540,7 +540,8 @@ probe() {
     fi
   fi
   gd="$(git -C "$MAIN" rev-parse --absolute-git-dir 2>/dev/null)" && [ -n "$gd" ] || { printf 'KEEP\tcannot tell: git rev-parse failed\n'; return; }
-  timeout -k 5 300 python3 -I - "$1" "${HOME:-}" "$recent" "$TMPD/cron" "$gd" "${hp[@]}" <<'PY'
+  local cgroups=""; [ "$TESTMODE" -eq 1 ] && cgroups="${WT_REAP_CGROUPS:-}"
+  WT_REAP_CGROUPS="$cgroups" timeout -k 5 300 python3 -I - "$1" "${HOME:-}" "$recent" "$TMPD/cron" "$gd" "${hp[@]}" <<'PY'
 import errno, glob, json, os, re, shutil, stat, subprocess, sys, time
 
 wt_arg, home, recent, cron, gitdir = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4], sys.argv[5]
@@ -561,8 +562,6 @@ SKIP_AGENT = {"sessions", "logs", "log", "cache", "caches", "Cache", ".cache", "
 NOT_TEXT = (".db", ".sqlite", ".sqlite3", "-wal", "-shm", "-journal", ".ldb", ".log", ".jsonl", ".gz", ".zip", ".tar",
             ".zst", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".ico", ".woff", ".woff2", ".ttf", ".pyc", ".so", ".pack",
             ".idx", ".wasm")
-# Processes of this user that the kernel protects from inspection and that sit in no project folder.
-SESSION = {"systemd", "(sd-pam)", "sshd", "sshd-session", "ssh-agent", "gpg-agent", "gnome-keyring-d", "fusermount3"}
 
 
 def one_line(s):
@@ -617,10 +616,25 @@ def names_it(path):
         # The per-project history in this file names every directory ever opened; only server settings count.
         try:
             doc = json.loads(data)
-            data = json.dumps([doc.get("mcpServers")] + [v.get("mcpServers") for v in doc.get("projects", {}).values()]).encode()
+            servers = [doc.get("mcpServers")] + [v.get("mcpServers") for v in doc.get("projects", {}).values()]
+            data = json.dumps(servers, ensure_ascii=False).encode("utf-8", "surrogatepass")
         except (ValueError, AttributeError):
             pass
-    return needle.search(data) is not None
+    if needle.search(data):
+        return True
+    plain = unescaped(data)
+    return plain is not data and needle.search(plain) is not None
+
+
+def unescaped(data):
+    """data with backslash-slash escapes resolved, and backslash-u ones when the path has non-ASCII characters (an
+    ASCII one is not written that way). The same object when there is nothing to resolve: searching is the slow part."""
+    def chars(m):
+        return json.loads(b'"' + m.group() + b'"').encode("utf-8", "surrogatepass")
+
+    if not all(s.isascii() for s in spellings) and b"\\u" in data:
+        data = re.sub(rb"(?:\\u[0-9a-fA-F]{4})+", chars, data)
+    return data.replace(b"\\/", b"/") if b"\\/" in data else data
 
 
 def link_into(path):
@@ -742,8 +756,14 @@ if shutil.which("docker"):
         for c in json.loads(docker("inspect", *ids)) if ids else []:
             for m in c.get("Mounts") or []:
                 src = m.get("Source") or ""
-                if src and inside(os.path.realpath(src)):
-                    keep("bind-mounted by docker container " + c.get("Name", "?").lstrip("/"))
+                if not src:
+                    continue
+                real, name = os.path.realpath(src), c.get("Name", "?").lstrip("/")
+                if inside(real):
+                    keep("bind-mounted by docker container " + name)
+                # a container that mounts a parent sees the worktree under a path of its own
+                if os.path.commonpath([wt, real]) == real:
+                    keep("docker container %s mounts a folder that holds it: %s" % (name, src))
     except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
         keep("cannot tell: docker is installed but its containers could not be inspected")
 
@@ -754,14 +774,34 @@ def proc_text(path):
         return f.read()
 
 
+# A session daemon is known by its name together with the systemd unit it runs in; neither alone will do. Its
+# program cannot be resolved: the kernel hides that link for exactly these processes.
+UNITS = {"systemd": r"init\.scope", "(sd-pam)": r"init\.scope", "ssh-agent": r".*/(gcr-)?ssh-agent\.service",
+         "gpg-agent": r".*/gpg-agent[^/]*\.service", "gnome-keyring-d": r".*/gnome-keyring[^/]*\.service",
+         "fusermount3": r".*/xdg-document-portal\.service"}
+
+
 def protected_by_design(base):
-    """A session daemon, or a process in a container (its view of the disk is the mounts checked above)."""
+    """A session daemon, or a process in a container (a container that can see the worktree has kept it already)."""
+    fake = os.environ.get("WT_REAP_CGROUPS")
     try:
         comm = proc_text(base + "/comm").strip().decode(errors="replace")
-        groups = proc_text(base + "/cgroup")
-    except OSError:
+        try:
+            groups = proc_text(os.path.join(fake, os.path.basename(base)) if fake else base + "/cgroup")
+        except FileNotFoundError:
+            groups = proc_text(base + "/cgroup")
+        if re.search(rb"[/-]docker[-/][0-9a-f]{12}", groups):
+            return True
+        if comm in ("sshd", "sshd-session"):
+            # the unprivileged half of a login, whose parent is root's sshd
+            parent = re.search(rb"^PPid:\t(\d+)", proc_text(base + "/status"), re.M).group(1).decode()
+            above = proc_text("/proc/%s/status" % parent)
+            return re.search(rb"^Name:\tsshd", above, re.M) is not None and re.search(rb"^Uid:\t0\t", above, re.M) is not None
+    except (OSError, AttributeError):
         return False
-    return comm in SESSION or re.search(rb"[/-]docker[-/][0-9a-f]{12}", groups) is not None
+    unit = UNITS.get(comm)
+    pattern = r":/user\.slice/.*/user@%d\.service/%s$" % (os.getuid(), unit)
+    return bool(unit) and re.search(pattern.encode(), groups, re.M) is not None
 
 
 # This check's own parents carry the path in their arguments; their directory and open files still count.
@@ -775,10 +815,31 @@ while cur > 1 and cur not in parents:
 others, daemons, me = 0, set(), os.getuid()
 
 
+def walk_failed(err):
+    if err.errno not in MISSING:
+        unreadable(err.filename)
+
+
+def identity(path):
+    try:
+        st = os.lstat(path)
+        return st.st_dev, st.st_ino
+    except OSError as e:
+        if e.errno not in MISSING:
+            unreadable(path)
+
+
+# everything in the worktree by device and inode: a sandbox or a bind mount shows the same file under another path
+ids = {identity(wt)}
+for top, dirs, files in os.walk(wt, onerror=walk_failed):
+    ids.update(identity(os.path.join(top, name)) for name in dirs + files)
+ids.discard(None)
+
+
 def inspect(pid):
-    """(paths the process holds, its arguments, whether the kernel refused any of them)"""
+    """(paths the process holds, its arguments, whether the kernel refused any, whether it holds a file of the worktree)"""
     base = "/proc/" + pid
-    used, args, refused = [], [], [False]
+    used, args, refused, held = [], [], [False], [False]
 
     def attempt(action):
         try:
@@ -791,17 +852,24 @@ def inspect(pid):
             keep("cannot tell: process %s could not be inspected" % pid)
         return None
 
-    for what in ("cwd", "exe"):
-        used.append(attempt(lambda: os.readlink(base + "/" + what)))
+    def link(path):
+        used.append(attempt(lambda: os.readlink(path)))
+        # stat goes to the object itself, whatever name this process has for it
+        st = attempt(lambda: os.stat(path))
+        if st and (st.st_dev, st.st_ino) in ids:
+            held[0] = True
+
+    for what in ("cwd", "root", "exe"):
+        link(base + "/" + what)
     for fd in attempt(lambda: os.listdir(base + "/fd")) or []:
-        used.append(attempt(lambda: os.readlink(base + "/fd/" + fd)))
+        link(base + "/fd/" + fd)
     for line in (attempt(lambda: proc_text(base + "/maps")) or b"").split(b"\n"):
         part = line.split(None, 5)
         if len(part) == 6:
             used.append(os.fsdecode(part[5]).replace("\\012", "\n"))
     if int(pid) not in parents:
         args = (attempt(lambda: proc_text(base + "/cmdline")) or b"").split(b"\0")
-    return used, args, refused[0]
+    return used, args, refused[0], held[0]
 
 
 for pid in os.listdir("/proc"):
@@ -820,8 +888,8 @@ for pid in os.listdir("/proc"):
     # a refusal is tried again: a process that is starting or exiting refuses for an instant
     for pause in (0, 0.05, 0.2):
         time.sleep(pause)
-        used, args, refused = inspect(pid)
-        if any(u and inside(u) for u in used) or any(needle.search(a) for a in args):
+        used, args, refused, held = inspect(pid)
+        if held or any(u and inside(u) for u in used) or any(needle.search(a) for a in args):
             keep("in use by process " + pid)
         if not refused or uid != me or protected_by_design(base):
             break
@@ -846,10 +914,6 @@ if daemons:
 
 if recent > 0:
     limit = time.time() - recent
-
-    def walk_failed(err):
-        if err.errno not in MISSING:
-            unreadable(err.filename)
 
     for top, dirs, files in os.walk(wt, onerror=walk_failed):
         dirs[:] = [d for d in dirs if d != ".git" and d not in CACHES]
@@ -1069,10 +1133,23 @@ prim_decide() {
   fi
   PA=update
 }
-# The one update command, run by this script and, after a refusal, printed for the user. It pulls from "." the ref
-# that was just compared, so it is safe exactly as printed: nothing unchecked can arrive.
-prim_argv() { PARGV=(git -C "$MAIN" -c merge.autoStash=false -c pull.rebase=false pull --ff-only --no-autostash --no-recurse-submodules . "refs/remotes/origin/$P_BASE"); }
-prim_cmd() { prim_argv; printf '%q ' "${PARGV[@]}" | sed 's/ $//'; }
+# The only command ever suggested is this tool again, which compares afresh and goes through every check. No git
+# command is printed: by the time it is run the ref may have moved or another branch may be checked out.
+prim_cmd() {
+  local self="$0"; [[ "$self" == /* ]] || self="$PWD/$self"
+  printf '%q ' "$self" --repo "$MAIN" --pr "$PR" --apply | sed 's/ $//'
+}
+# prim_apply: fast-forwards to exactly the commit that was compared, and only with the base branch still checked out.
+prim_apply() {
+  local cur
+  cur="$(git -C "$MAIN" symbolic-ref -q --short HEAD 2>/dev/null)" && [ "$cur" = "$P_BASE" ] \
+    || { prim_block "the primary checkout is no longer on $P_BASE"; return; }
+  if git -C "$MAIN" -c merge.autoStash=false merge --ff-only --no-squash --no-autostash --no-overwrite-ignore "$NEW" >"$TMPD/out" 2>&1; then
+    [ "$(git -C "$MAIN" rev-parse --verify -q HEAD)" = "$NEW" ] && PA=updated || prim_block "the primary moved during the update"
+  else
+    prim_block "git refused the update: $(head -n 1 "$TMPD/out")"; PCMD=1
+  fi
+}
 prim_files() { local f out=""; for f in "${PFILES[@]}"; do out="$out${out:+, }$(show "$f")"; done; printf '%s' "$out"; }
 prim_lines() {
   case "$PA" in
@@ -1084,6 +1161,7 @@ prim_lines() {
       if [ "${#PFILES[@]}" -gt 0 ]; then
         echo "  overlapping files: $(prim_files)"
         echo "  do first: move or commit those files somewhere else (a fast-forward would overwrite them), then run /land again"
+      else echo "  then run /land again"
       fi
       [ "$PCMD" -eq 0 ] || echo "run yourself: $(prim_cmd)" ;;
   esac
@@ -1208,17 +1286,9 @@ pr_main() {
   fi
 
   if [ "$APPLY" -eq 1 ]; then
-    # the pull uses the ref that was just compared (from ".", no second download), so nothing unchecked arrives
+    # compared again now, then moved to exactly that commit: no second download, nothing unchecked arrives
     prim_decide
-    if [ "$PA" = update ]; then
-      prim_argv
-      if "${PARGV[@]}" >"$TMPD/out" 2>&1; then PA=updated
-      else
-        prim_block "git pull refused: $(head -n 1 "$TMPD/out")"
-        # a refusal over local files means the comparison missed one: print no command then
-        grep -q 'overwritten' "$TMPD/out" || PCMD=1
-      fi
-    fi
+    [ "$PA" != update ] || prim_apply
     [ "$JSON" -eq 1 ] || prim_lines
   fi
   [ "$nfail" -eq 0 ] || rc=1

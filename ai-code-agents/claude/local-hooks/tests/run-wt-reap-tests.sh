@@ -687,6 +687,7 @@ t "every gh run went through the fake (the tripwire blocked nothing)" bash -c '!
 # 16. --pr: land one merged pull request (/land) ----------------------------------------------------
 # A second fake gh takes the first one's place (the tripwire only lets that path run): `pr view` applies the
 # tool's own --jq filter to a fixture, `pr list --state open` replays per-branch fixtures.
+cp "$fakebin/gh" "$tmp/gh.default"   # the default-mode fake, for the default-mode cases below
 cat >"$fakebin/gh" <<GH
 #!/usr/bin/env bash
 d="$ghd"
@@ -901,7 +902,8 @@ blocked() { # LABEL FILE-REGEX
   t "pr $1: the file is named" hasre "overlapping files: .*$2"
   local before; before="$(G rev-parse HEAD)"; land 1 --apply
   t "pr $1: primary not moved, cleanup still done" test "$(G rev-parse HEAD)" = "$before" -a ! -e "$W"
-  t "pr $1: no pull line is printed, and what to do first is said" bash -c '! grep -q "^run yourself" <<<"$1" && grep -q "^  do first: move or commit" <<<"$1"' _ "$out"
+  t "pr $1: no pull line is printed" bash -c '! grep -Eq "^run yourself|git .* pull " <<<"$1"' _ "$out"
+  t "pr $1: what to do first is said, then /land again" hasre '^  do first: move or commit .*run /land again'
 }
 prfx; one 1; incoming x.log; echo mine >"$REPO/x.log"; blocked "ignored file in the primary" "x\.log"
 t "pr ignored clash: the local file survives" test "$(cat "$REPO/x.log")" = mine
@@ -960,14 +962,36 @@ t "pr branch moved just before deletion: compare-and-delete keeps it" test "$(ti
 t "pr branch moved just before deletion: said" hasre "^branch $B failed: git would not delete"
 prfx; one 1; : >"$REC_GIT_LOG"
 cat >"$ghd/race" <<'R'
-case " $* " in *" pull "*) echo "refused by policy" >&2; exit 1 ;; esac
+case " $* " in *" merge --ff-only "*) echo "refused by policy" >&2; exit 1 ;; esac
 R
 land 1 --apply
-t "pr refused pull: reported, cleanup still done, exit 0" bash -c '[ "$1" = 0 ] && [ ! -e "$2" ] && grep -q "^primary: NOT UPDATED: git pull refused: refused by policy" <<<"$3"' _ "$rc" "$W" "$out"
-t "pr refused pull: the line to run takes only the compared ref" has "run yourself: git -C $REPO -c merge.autoStash=false -c pull.rebase=false pull --ff-only --no-autostash --no-recurse-submodules . refs/remotes/origin/main"
-rm "$ghd/race"; cmd="$(grep '^run yourself' <<<"$out" | cut -d' ' -f3-)"
-t "pr refused pull: the printed line runs and updates the primary" bash -c 'eval "$1" >/dev/null 2>&1 && [ "$(git -C "$2" rev-parse main)" = "$(git -C "$2" rev-parse origin/main)" ]' _ "$cmd" "$REPO"
-t "pr refused pull: tried once, not retried" test "$(tr "$US" ' ' <"$REC_GIT_LOG" | grep -c ' pull ')" -eq 1
+t "pr refused update: reported, cleanup still done, exit 0" bash -c '[ "$1" = 0 ] && [ ! -e "$2" ] && grep -q "^primary: NOT UPDATED: git refused the update: refused by policy" <<<"$3"' _ "$rc" "$W" "$out"
+t "pr refused update: the line to run is this tool again, with every check" has "run yourself: $(printf '%q ' "$script" --repo "$REPO" --pr 1 --apply | sed 's/ $//')"
+t "pr refused update: no pull line" bash -c '! grep -Eq "git .* pull " <<<"$1"' _ "$out"
+t "pr refused update: tried once, not retried" test "$(tr "$US" ' ' <"$REC_GIT_LOG" | grep -c ' merge --ff-only ')" -eq 1
+rm "$ghd/race"; land 1 --apply
+t "pr refused update: running that line afterwards updates the primary" test "$(G rev-parse main)" = "$(git -C "$srv" rev-parse main)"
+prfx; one 1; land 1 --apply --json; prfx; one 1
+cat >"$ghd/race" <<'R'
+case " $* " in *" merge --ff-only "*) exit 1 ;; esac
+R
+land 1 --apply --json
+t "pr refused update: --json carries the same line" bash -c 'jq -e --arg c "$2" ".[-1].command == \$c" <<<"$1" >/dev/null' _ "$out" "$(printf '%q ' "$script" --repo "$REPO" --pr 1 --apply | sed 's/ $//')"
+
+# between the comparison and the update: WHAT runs when the update's own comparison asks for the incoming paths
+meanwhile() { rm -f "$ghd/mn"; cat >"$ghd/race" <<R
+case " \$* " in *" diff --name-only "*) n=\$(( \$(cat "$ghd/mn" 2>/dev/null || echo 0) + 1 )); echo \$n >"$ghd/mn"; [ \$n -ne 2 ] || { $1; } ;; esac
+R
+}
+prfx; one 1; main0="$(G rev-parse main)"; meanwhile "/usr/bin/git -C '$REPO' switch -qc mywork"; land 1 --apply
+t "pr primary switched away before the update: that branch is not moved" test "$(G rev-parse mywork)" = "$main0" -a "$(G rev-parse main)" = "$main0"
+t "pr primary switched away before the update: said" hasre '^primary: NOT UPDATED: .*no longer on main'
+prfx; one 1; echo REAL >"$REPO/.env"; seen="$(git -C "$srv" rev-parse HEAD)"
+meanwhile "echo ph >'$srv/.env'; /usr/bin/git -C '$srv' add -f .env; /usr/bin/git -C '$srv' commit -qm env; /usr/bin/git -C '$srv' push -q origin HEAD:main; /usr/bin/git -C '$REPO' fetch -q"
+land 1 --apply
+t "pr newer commits fetched before the update: only the compared commit arrives" test "$(G rev-parse main)" = "$seen"
+t "pr newer commits fetched before the update: the ignored .env survives" test "$(cat "$REPO/.env")" = REAL
+rm -f "$ghd/race"
 
 prfx; one 1; G pull -q --ff-only; G commit -q --allow-empty -m local; land 1
 t "pr primary ahead of origin: not called up to date" hasre '^primary: NOT UPDATED: .*commits that are not on origin/main'
@@ -1053,7 +1077,7 @@ for pat in " stash list " " ls-files -v " " ls-files -s " " log --format=%H" " l
   t "pr git${pat% }fails: worktree and branch stay" intact
 done
 # and every git call behind the primary update: a failure leaves the primary where it was
-for pat in " ls-tree " " diff --name-only " " rev-parse --is-bare-repository " " symbolic-ref -q --short HEAD " " status --porcelain=v1 -z --no-renames " " pull "; do
+for pat in " ls-tree " " diff --name-only " " rev-parse --is-bare-repository " " symbolic-ref -q --short HEAD " " status --porcelain=v1 -z --no-renames " " merge --ff-only "; do
   prfx; one 1; main0="$(G rev-parse main)"; printf 'case " $* " in *%q*) exit 128 ;; esac\n' "$pat" >"$ghd/race"; land 1 --apply
   t "pr git${pat% }fails: primary not moved and said" bash -c '[ "$(git -C "$1" rev-parse main)" = "$2" ] && grep -q "^primary: NOT UPDATED" <<<"$3"' _ "$REPO" "$main0" "$out"
 done
@@ -1063,10 +1087,18 @@ if ! isroot; then
 c=ctypes.CDLL(None); c.prctl(15,sys.argv[1].encode(),0,0,0); c.prctl(4,0,0,0,0); open(sys.argv[2],"w").close(); time.sleep(60)' "$1" "$tmp/ready" & hpid=$!
     for _ in $(seq 50); do [ -e "$tmp/ready" ] && break; sleep 0.1; done; rm -f "$tmp/ready"; }
   prfx; one 1; hidden mystery; keeps "own process that cannot be inspected" "cannot tell: process $hpid \(mystery\)"; kill "$hpid"; wait "$hpid" 2>/dev/null
-  prfx; one 1; hidden ssh-agent; land 1
-  t "pr a protected session daemon does not block" has "REMOVABLE $W $B pr=1"
+  prfx; one 1; hidden ssh-agent; keeps "a process only named ssh-agent" "cannot tell: process $hpid \(ssh-agent\)"; kill "$hpid"; wait "$hpid" 2>/dev/null
+  export WT_REAP_CGROUPS="$tmp/cgroups"; mkdir -p "$WT_REAP_CGROUPS"; u="/user.slice/user-$(id -u).slice/user@$(id -u).service"
+  unit() { printf '0::%s\n' "$1" >"$WT_REAP_CGROUPS/$hpid"; }
+  prfx; one 1; hidden ssh-agent; unit "$u/app.slice/ssh-agent.service"; land 1
+  t "pr ssh-agent in its own unit does not block" has "REMOVABLE $W $B pr=1"
   t "pr ...and is counted in the report" hasre '^unknown: [0-9]+ session daemons or container processes of this user were not inspected'
   kill "$hpid"; wait "$hpid" 2>/dev/null
+  prfx; one 1; hidden mystery; unit "/system.slice/docker-0123456789abcdef.scope"; land 1
+  t "pr a container process does not block" has "REMOVABLE $W $B pr=1"; kill "$hpid"; wait "$hpid" 2>/dev/null
+  prfx; one 1; hidden ssh-agent; unit "$u/app.slice/editor.service"; keeps "ssh-agent name in another unit" "cannot tell: process $hpid"; kill "$hpid"; wait "$hpid" 2>/dev/null
+  prfx; one 1; hidden sshd-session; unit "$u/app.slice/x.scope"; keeps "sshd name without a root sshd parent" "cannot tell: process $hpid"; kill "$hpid"; wait "$hpid" 2>/dev/null
+  rm -f "$WT_REAP_CGROUPS"/*; unset WT_REAP_CGROUPS
 fi
 
 # --- nothing destructive is printed -------------------------------------------------------------------------
@@ -1075,7 +1107,7 @@ git -C "$srv" submodule --quiet add "$fx/sub" sm 2>/dev/null; git -C "$srv" comm
 echo 'sm/.env' >>"$REPO/.git/info/exclude"; echo SUBSECRET >"$REPO/sm/.env"; one 1
 git -C "$srv" pull -q; git -C "$srv" rm -qf sm; rm -rf "$srv/sm"; mkdir "$srv/sm"; echo other >"$srv/sm/.env"; git -C "$srv" add -f sm/.env; git -C "$srv" commit -q -m flat; git -C "$srv" push -q
 land 1 --apply
-t "pr submodule replaced by a folder: named as an overlap, no pull line" bash -c 'grep -q "overlapping files: sm" <<<"$1" && ! grep -q "^run yourself" <<<"$1"' _ "$out"
+t "pr submodule replaced by a folder: named as an overlap, nothing to run" bash -c 'grep -q "overlapping files: sm" <<<"$1" && ! grep -q "^run yourself" <<<"$1"' _ "$out"
 t "pr submodule replaced by a folder: the file inside survives" test "$(cat "$REPO/sm/.env")" = SUBSECRET
 
 # --- repositories and worktrees in places treated as disposable (both modes) -------------------------------
@@ -1094,6 +1126,39 @@ t "default mode: a repository in node_modules is KEEP" has "KEEP $W $B nested re
 t "default mode: ...and survives" test -d "$W/node_modules/lib/.git"
 prfx; one 1; ghset feat-1 1; mkdir -p "$W/node_modules"; G worktree add -q -b other "$W/node_modules/other" main; echo d >"$W/node_modules/other/dirty"; wr --repo "$REPO" --apply
 t "default mode: a linked worktree in node_modules survives with its file" test -f "$W/node_modules/other/dirty"
+
+# --- in use under another path ------------------------------------------------------------------------------
+# mounted SOURCE: a container named web mounts SOURCE
+mounted() { failing docker "case \$1 in ps) echo c0ffee ;; *) echo '[{\"Name\":\"/web\",\"Mounts\":[{\"Source\":\"$1\"}]}]' ;; esac"; }
+prfx; one 1; mounted "$fx"; keeps "a container mounting a parent" "docker container web mounts a folder that holds it"
+prfx; one 1; mounted /; keeps "a container mounting /" "docker container web mounts a folder that holds it"
+prfx; one 1; mounted "$WTS/w1x"; land 1
+t "pr a container mounting a neighbour is not a hit" has "REMOVABLE $W $B pr=1"
+restore_tools
+if bwrap --dev-bind / / true 2>/dev/null; then
+  elsewhere() { bwrap --die-with-parent --dev-bind / / --tmpfs /mnt --bind "$fx" /mnt "$@" & spid=$!; sleep 0.7; }
+  prfx; one 1; elsewhere --chdir /mnt/wts/w1 sleep 60; keeps "sandbox working in it under another path" "in use by process [0-9]+"; kill "$spid"; wait "$spid" 2>/dev/null
+  prfx; one 1; elsewhere --chdir / sh -c 'exec sleep 60 </mnt/wts/w1/w1.txt'; keeps "sandbox holding a file open under another path" "in use by process [0-9]+"; kill "$spid"; wait "$spid" 2>/dev/null
+else
+  echo "skip - pr sandbox cases: bwrap cannot run here"
+fi
+
+# --- settings that write a non-ASCII path with escapes -------------------------------------------------------
+accented() { prfx; mkwt "é" feat-1; mergepr 1 feat-1; W="$WTS/é"; B=feat-1; }
+accented; printf '{"mcpServers":{"a":{"command":"%s/srv"}}}' "$W" >"$HOME/.claude.json"; keeps "non-ASCII path in .claude.json" "named in $HOME/.claude.json"; rm -f "$HOME/.claude.json"
+accented; mkdir -p "$HOME/.omp/agent"; printf '{"command":"%s/srv"}\n' "${W//é/\\u00e9}" >"$HOME/.omp/agent/mcp.json"; keeps "escaped non-ASCII path in mcp.json" "named in .*mcp\.json"
+accented; mkdir -p "$HOME/.omp/agent"; printf '{"command":"%s\\/srv"}\n' "${W//\//\\/}" >"$HOME/.omp/agent/mcp.json"; keeps "escaped slashes in mcp.json" "named in .*mcp\.json"
+
+# --- default mode: what hides in node_modules ----------------------------------------------------------------
+cp "$fakebin/gh" "$tmp/gh.pr"; cp "$tmp/gh.default" "$fakebin/gh"
+dm() { prfx; one 1; ghset feat-1 1; mkdir -p "$W/node_modules"; }
+dm; ownrepo "$W/node_modules/lib"; git -C "$W/node_modules/lib" commit -q --allow-empty -m unpushed; wr --repo "$REPO" --apply
+t "default mode: an unpushed repository in node_modules survives" test -d "$W/node_modules/lib/.git"
+dm; git init -q --bare "$W/node_modules/b"; wr --repo "$REPO" --apply --include-ignored
+t "default mode: a bare repository in node_modules survives --include-ignored" test -d "$W/node_modules/b/objects"
+dm; mkdir -p "$W/node_modules/x"; echo 1 >"$W/node_modules/x/i.js"; wr --repo "$REPO" --apply
+t "default mode: a plain node_modules is still removed" test ! -e "$W"
+cp "$tmp/gh.pr" "$fakebin/gh"
 
 # --- the last look comes after the slow check --------------------------------------------------------------
 # during WHAT: run WHAT while the probe of the re-check is running (its docker call)

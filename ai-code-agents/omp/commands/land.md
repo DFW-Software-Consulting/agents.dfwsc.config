@@ -15,7 +15,7 @@ It never authorizes: merging, `--force`, `rm -rf`, reset, stash, clean, checkout
 
 ## Run
 
-The script decides what is safe to remove, not you. Every task brief in this run carries a `Done when:` section and, on its own line, `Model reason:` with why a small agent is not enough.
+The script decides what is safe to remove, not you. Every task brief in this run carries a `Done when:` section and, on its own line, `Model reason:` with why a small agent is not enough. The brief for `--apply` also says that the user typed `/land`, which authorizes the script's fast-forward of the primary checkout.
 
 1. An `executor` runs `~/.omp/agent/dfwsc-hooks/bin/wt-reap --repo <primary> --pr <n>` (report only), where `<primary>` is the primary checkout's absolute path, and returns the output verbatim.
 2. Exit 3 means the PR is not merged: stop, nothing changed.

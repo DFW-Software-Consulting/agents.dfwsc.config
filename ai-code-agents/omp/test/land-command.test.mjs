@@ -21,6 +21,8 @@ test("the script decides: report first, then --apply, and nothing by hand", () =
   assert.match(text, /The script decides what is safe to remove, not you\./)
   assert.match(text, /do not do its job by hand/i)
   assert.match(text, /Every task brief .*`Done when:`.*`Model reason:`/)
+  // RULES.md keeps every agent off the primary checkout, so the brief has to carry the user's authorization
+  assert.match(text, /brief for `--apply` also says that the user typed `\/land`.*primary checkout/)
   accessSync(join(root, "../claude/bin/wt-reap"), constants.X_OK)
   assert.ok(!existsSync(join(root, "../claude/bin/land-merged")))
 })

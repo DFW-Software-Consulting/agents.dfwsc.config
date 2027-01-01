@@ -416,9 +416,10 @@ Newest first. Before proposing a fix, search here for the failure's signature; a
 - Status: fixed
 - Date: 2027-01-01
 
-## A suite with a short time limit fails in the full local run and passes alone
-- Signature: `FAIL - header shape: l4` with `rc=0 out= err=` in `handoff-pointer` under `tests/ci/run-all.py`; the suite alone passes.
-- Cause: the hook stays silent when its own 2 s or 1 s `timeout` trips, which can happen on a loaded machine. CI runs each suite on its own machine.
-- Fix: none in the suite. The runner's default was lowered from 5 to 4 suites at a time; that reduces load and does not remove the limit. `CHECK_SUITES_JOBS=1` runs them one by one.
+## handoff-pointer goes silent under load for a note of 5 or more lines
+- Signature: `FAIL - header shape: l4` with `rc=0 out= err=` in `run-handoff-pointer-tests.sh`, in the full local run or with many copies of the suite at once; the suite alone passes.
+- Cause: a trace shows `size=...` followed by `continue` in `handoff-pointer.sh`: under `set -o pipefail` the `head -c | head -n 5 | wc -c` pipeline returns non-zero and the note is skipped. No 124 timeout is involved. Likely, not proven: the first `head` gets a broken pipe when `head -n 5` exits (seen with uutils coreutils 0.10.0). `l4` is the only header shape with 5 lines.
+- Fix: none yet; the hook needs it. Present on origin/main at 76d4bbd: 18 of 60 runs failed, 30 at a time.
+- Tried and failed: running 4 suites at a time instead of 5 (the theory was the hook's 2 s and 1 s time limits; the trace disproved it).
 - Status: open
 - Date: 2027-01-01

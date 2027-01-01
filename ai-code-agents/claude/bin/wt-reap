@@ -540,8 +540,9 @@ probe() {
     fi
   fi
   gd="$(git -C "$MAIN" rev-parse --absolute-git-dir 2>/dev/null)" && [ -n "$gd" ] || { printf 'KEEP\tcannot tell: git rev-parse failed\n'; return; }
-  local cgroups=""; [ "$TESTMODE" -eq 1 ] && cgroups="${WT_REAP_CGROUPS:-}"
-  WT_REAP_CGROUPS="$cgroups" timeout -k 5 300 python3 -I - "$1" "${HOME:-}" "$recent" "$TMPD/cron" "$gd" "${hp[@]}" <<'PY'
+  local cgroups="" under=""
+  [ "$TESTMODE" -eq 1 ] && cgroups="${WT_REAP_CGROUPS:-}" under="${WT_REAP_PROC_UNDER:-}"
+  WT_REAP_CGROUPS="$cgroups" WT_REAP_PROC_UNDER="$under" timeout -k 5 300 python3 -I - "$1" "${HOME:-}" "$recent" "$TMPD/cron" "$gd" "${hp[@]}" <<'PY'
 import errno, glob, json, os, re, shutil, stat, subprocess, sys, time
 
 wt_arg, home, recent, cron, gitdir = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4], sys.argv[5]
@@ -908,6 +909,20 @@ def inspect(pid):
     return used, args, refused[0], held[0]
 
 
+def foreign(pid, root):
+    """Test mode only: True when pid provably does not descend from root, so a test sees its own processes."""
+    cur = pid
+    try:
+        while cur > 1:
+            if cur == root:
+                return False
+            cur = int(proc_text("/proc/%d/stat" % cur).rsplit(b")", 1)[1].split()[1])
+    except (OSError, ValueError, IndexError):
+        return False
+    return True
+
+
+under = int(os.environ.get("WT_REAP_PROC_UNDER") or 0)
 for pid in os.listdir("/proc"):
     if not pid.isdigit() or int(pid) == os.getpid():
         continue
@@ -921,6 +936,8 @@ for pid in os.listdir("/proc"):
         continue
     except (OSError, IndexError, ValueError):
         keep("cannot tell: process %s could not be inspected" % pid)
+    if under and uid == me and foreign(int(pid), under):
+        continue
     # a refusal is tried again: a process that is starting or exiting refuses for an instant
     for pause in (0, 0.05, 0.2):
         time.sleep(pause)

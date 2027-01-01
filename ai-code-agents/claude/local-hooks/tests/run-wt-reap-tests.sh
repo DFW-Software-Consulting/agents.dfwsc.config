@@ -764,6 +764,25 @@ keeps() {
   land 1 --apply; t "pr $1: --apply leaves the worktree and branch" intact
 }
 
+# Other work on the machine must not change a result: the check looks only at this suite's own processes (a
+# test-only input, like WT_REAP_RECENT_SECONDS). Without it a hidden process of any program keeps every case.
+export WT_REAP_PROC_UNDER=$$
+# a hidden process that is not this suite's: its parent is gone before it hides
+stranger() {
+  rm -f "$tmp/up"
+  (python3 -c 'import ctypes,os,sys,time
+while os.getppid()==int(sys.argv[2]): time.sleep(0.01)
+c=ctypes.CDLL(None); c.prctl(15,b"stranger",0,0,0); c.prctl(4,0,0,0,0); open(sys.argv[1],"w").write(str(os.getpid())); time.sleep(120)' "$tmp/up" "$BASHPID" </dev/null >/dev/null 2>&1 &)
+  for _ in $(seq 200); do [ -s "$tmp/up" ] && break; sleep 0.1; done
+  xpid="$(cat "$tmp/up")"; t "pr stranger: the outside process is up" test -n "$xpid"
+}
+prfx; one 1; stranger; land 1
+t "pr a hidden process from outside the suite changes no result here" has "REMOVABLE $W $B pr=1"
+WT_REAP_PROC_UNDER= land 1 --apply
+t "pr ...and without the test input it keeps, as on a real machine" hasre "^KEEP .*cannot tell: process [0-9]+ .* of this user cannot be inspected"
+t "pr ...and nothing is removed" intact
+kill "$xpid" 2>/dev/null
+
 # merge styles: worktree removed, branch deleted, tip saved, primary fast-forwarded
 for kind in squash rebase merge; do
   prfx; one 1 "$kind"; sha="$(tip "$B")"; main0="$(G rev-parse main)"
@@ -1122,6 +1141,9 @@ prfx; one 1; mkdir -p "$W/__pycache__/a/b/c/d/e/f/g"; ownrepo "$W/__pycache__/a/
 prfx; mkwt w1 feat-1; W="$WTS/w1"; B=feat-1; mkdir "$W/vendor"; echo v >"$W/vendor/v"; git -C "$W" add vendor; git -C "$W" commit -q -m v; git -C "$W" push -q; mergepr 1 feat-1; git init -q "$W/vendor"
 keeps "repository inside a tracked folder" "nested repository inside it: vendor"
 
+# the program says when it is up: a check made before that would judge nothing
+nap="import time; open('$tmp/up','w').close(); time.sleep(60)"
+up() { for _ in $(seq 200); do [ -e "$tmp/up" ] && return; sleep 0.1; done; t "pr the program started within 20 s" false; }
 # --- in use under another path ------------------------------------------------------------------------------
 # mounted SOURCE: a container named web mounts SOURCE
 mounted() { failing docker "case \$1 in ps) echo c0ffee ;; *) echo '[{\"Name\":\"/web\",\"Mounts\":[{\"Source\":\"$1\"}]}]' ;; esac"; }
@@ -1131,9 +1153,10 @@ prfx; one 1; mounted "$WTS/w1x"; land 1
 t "pr a container mounting a neighbour is not a hit" has "REMOVABLE $W $B pr=1"
 restore_tools
 if bwrap --dev-bind / / true 2>/dev/null; then
-  elsewhere() { bwrap --die-with-parent --dev-bind / / --tmpfs /mnt --bind "$fx" /mnt "$@" & spid=$!; sleep 0.7; }
-  prfx; one 1; elsewhere --chdir /mnt/wts/w1 sleep 60; keeps "sandbox working in it under another path" "in use by process [0-9]+"; kill "$spid"; wait "$spid" 2>/dev/null
-  prfx; one 1; elsewhere --chdir / sh -c 'exec sleep 60 </mnt/wts/w1/w1.txt'; keeps "sandbox holding a file open under another path" "in use by process [0-9]+"; kill "$spid"; wait "$spid" 2>/dev/null
+  # the sandboxed shell says when it is where the test wants it
+  elsewhere() { rm -f "$tmp/up"; bwrap --die-with-parent --dev-bind / / --tmpfs /mnt --bind "$fx" /mnt "$@" & spid=$!; up; }
+  prfx; one 1; elsewhere --chdir /mnt/wts/w1 sh -c ': >"$0"; exec sleep 60' "$tmp/up"; keeps "sandbox working in it under another path" "in use by process [0-9]+"; kill "$spid"; wait "$spid" 2>/dev/null
+  prfx; one 1; elsewhere --chdir / sh -c 'exec </mnt/wts/w1/w1.txt; : >"$0"; exec sleep 60' "$tmp/up"; keeps "sandbox holding a file open under another path" "in use by process [0-9]+"; kill "$spid"; wait "$spid" 2>/dev/null
 else
   echo "skip - pr sandbox cases: bwrap cannot run here"
 fi
@@ -1144,14 +1167,11 @@ linked() {
   prfx; one 1; O="$tmp/other/node_modules/.bin"; rm -rf "$tmp/other" "$tmp/store"; mkdir -p "$tmp/store" "$O" "$W/node_modules/.bin"
   cp "$(python3 -c 'import os,sys;print(os.path.realpath(sys.executable))')" "$tmp/store/tool"; ln "$tmp/store/tool" "$O/tool"; ln "$tmp/store/tool" "$W/node_modules/.bin/tool"
 }
-# the program says when it is up: a check made before that would judge nothing
-nap="import time; open('$tmp/up','w').close(); time.sleep(60)"
-up() { for _ in $(seq 200); do [ -e "$tmp/up" ] && return; sleep 0.1; done; t "pr store: the program started" false; }
-running() { rm -f "$tmp/up"; "$@" & spid=$!; case "$*" in *"$nap"*) up ;; *) sleep 0.7 ;; esac; }
+running() { rm -f "$tmp/up"; "$@" & spid=$!; up; }
 stop() { kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null; }
 linked; running "$O/tool" -c "$nap"; land 1
 t "pr another project running the same store program does not block" has "REMOVABLE $W $B pr=1"; stop
-linked; exec 7<"$O/tool"; running sleep 60; exec 7<&-; land 1
+linked; exec 7<"$O/tool"; running sh -c ': >"$0"; exec sleep 60' "$tmp/up"; exec 7<&-; land 1
 t "pr another project holding the same store file open does not block" has "REMOVABLE $W $B pr=1"; stop
 linked; running "$W/node_modules/.bin/tool" -c "$nap"; keeps "the shared program run from the worktree" "in use by process $spid"; stop
 linked; running "$O/tool" -c "$nap"; rm "$O/tool"; keeps "the process's name for the shared file is gone" "in use by process $spid"; stop
@@ -1166,7 +1186,7 @@ if bwrap --dev-bind / / --unshare-pid --proc /proc true 2>/dev/null; then
   bound() { # TARGET SOURCE PROGRAM
     ln -sfn "$2" "$tmp/source"; rm -f "$tmp/up"
     out="$(cd "$WR_CWD" && bwrap --die-with-parent --dev-bind / / --bind "$tmp/source" "$1" --unshare-pid --proc /proc \
-      env PATH="$shim:$PATH" WT_REAP_TEST=1 WT_REAP_GH_PATH="$fakebin" bash -c '"$1" -c "$2" </dev/null >/dev/null 2>&1 & for _ in $(seq 200); do [ -e "$0" ] && break; sleep 0.1; done; shift 2; bash "$@"; kill %1' \
+      env WT_REAP_PROC_UNDER= PATH="$shim:$PATH" WT_REAP_TEST=1 WT_REAP_GH_PATH="$fakebin" bash -c '"$1" -c "$2" </dev/null >/dev/null 2>&1 & for _ in $(seq 200); do [ -e "$0" ] && break; sleep 0.1; done; shift 2; bash "$@"; kill %1' \
       "$tmp/up" "$3" "$nap" "$script" --repo "$REPO" --pr 1 2>"$tmp/err")"
   }
   linked; mkdir -p "$fx/alias"; bound "$fx/alias" "$W/node_modules" "$fx/alias/.bin/tool"

@@ -10,7 +10,7 @@ hooks="$(cd "$here/.." && pwd)"
 hook="$hooks/domains/craft/PostToolUse/brain-task-reminder.sh"
 router="$hooks/hook-router.sh"
 gate="$hooks/brain-pr-ask-gate.sh"
-asks="$hooks/../skills/brain-task-sync/craft-asks.sh"
+asks="$hooks/../plugins/craft-brain/skills/brain-task-sync/craft-asks.sh"
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp/home"; mkdir -p "$HOME/.claude"
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
@@ -133,7 +133,7 @@ clearstate; state "$wt" '{"brainAsk":{"push":"1"}}'; ask "$sid" "$tmp" "$wt"; is
 clearstate; state "$plain" "$yes"
 ask "$sid" "$plain" "$wt"; is "craft-asks: state in the shell's own project" yes
 out="$(cd "$tmp" && CLAUDE_PROJECT_DIR="$plain" CLAUDE_CODE_SESSION_ID="$sid" bash "$asks" "$wt" 2>&1)"; rc=$?; is "craft-asks: CLAUDE_PROJECT_DIR" yes
-grep -q 'craft-asks.sh' "$hooks/../skills/brain-task-sync/SKILL.md" && ok "SKILL.md calls craft-asks.sh" || bad "SKILL.md does not call craft-asks.sh"
+grep -q 'craft-asks.sh' "$hooks/../plugins/craft-brain/skills/brain-task-sync/SKILL.md" && ok "SKILL.md calls craft-asks.sh" || bad "SKILL.md does not call craft-asks.sh"
 
 echo; echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

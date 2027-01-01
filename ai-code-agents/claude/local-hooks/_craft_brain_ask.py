@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Does Craft Stack ask about the Brain task in this conversation? One rule, three users:
-brain-task-reminder.sh, brain-pr-ask-gate.sh and skills/brain-task-sync/craft-asks.sh.
+brain-task-reminder.sh, brain-pr-ask-gate.sh and the craft-brain plugin's craft-asks.sh.
 
 Craft writes <project>/.craft/runtime/<key>.state.json, key = the first 32 hex characters of
 sha256("claude:" + session id). It handles pushes and PRs when that JSON has an object `brainAsk`

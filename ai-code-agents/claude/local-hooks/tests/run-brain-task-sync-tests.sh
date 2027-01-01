@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Tests for skills/brain-task-sync/collect-evidence.sh. Throwaway repos under
+# Tests for plugins/craft-brain/skills/brain-task-sync/collect-evidence.sh. Throwaway repos under
 # mktemp -d, a stub gh through BRAIN_TASK_SYNC_GH, no network, no database.
 # Usage: local-hooks/tests/run-brain-task-sync-tests.sh
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-script="$here/../../skills/brain-task-sync/collect-evidence.sh"
+script="$here/../../plugins/craft-brain/skills/brain-task-sync/collect-evidence.sh"
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp/home"; mkdir -p "$HOME"
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
@@ -30,7 +30,7 @@ run() { BRAIN_TASK_SYNC_GH="${GHSTUB:-$tmp/no-such-gh}" bash "$script" "$1" 2>&1
 has()   { grep -qxF -- "$2" <<<"$1"; }
 hasre() { grep -qE -- "$2" <<<"$1"; }
 
-bt="$here/../../skills/brain-task-sync/brain-task.sh"
+bt="$here/../../plugins/craft-brain/skills/brain-task-sync/brain-task.sh"
 if [ ! -f "$script" ]; then
   bad "script exists at $script"; echo; echo "$pass passed, $fail failed"; exit 1
 fi

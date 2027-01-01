@@ -1,0 +1,9 @@
+{
+  "name": "dfwsc",
+  "version": "1.0.0",
+  "description": "DFWSC Stack workflow skills, for repositories that use DFWSC Stack.",
+  "author": {
+    "name": "DFW Software Consulting"
+  },
+  "defaultEnabled": false
+}

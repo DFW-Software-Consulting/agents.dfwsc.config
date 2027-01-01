@@ -1,0 +1,19 @@
+{
+  "name": "dfwsc-agents",
+  "owner": {
+    "name": "DFW Software Consulting"
+  },
+  "description": "Skills that are enabled per repository.",
+  "plugins": [
+    {
+      "name": "dfwsc",
+      "source": "./ai-code-agents/claude/plugins/dfwsc",
+      "description": "DFWSC Stack workflow skills, for repositories that use DFWSC Stack."
+    },
+    {
+      "name": "craft-brain",
+      "source": "./ai-code-agents/claude/plugins/craft-brain",
+      "description": "Craft Digital Brain skills and the standup brief command, for Craft repositories."
+    }
+  ]
+}

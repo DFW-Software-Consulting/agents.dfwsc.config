@@ -1,0 +1,9 @@
+{
+  "name": "craft-brain",
+  "version": "1.0.0",
+  "description": "Craft Digital Brain skills and the standup brief command, for Craft repositories.",
+  "author": {
+    "name": "DFW Software Consulting"
+  },
+  "defaultEnabled": false
+}

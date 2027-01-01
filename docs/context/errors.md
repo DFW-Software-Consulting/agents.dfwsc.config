@@ -1,6 +1,14 @@
 # Error log
 
 Newest first. Before proposing a fix, search here for the failure's signature; an entry whose Status is not fixed, or with a `Tried and failed` line, changes the theory before another attempt. Entry fields: Signature (optional, the stable searchable part of the message or symptom), Cause, Fix, Tried and failed (optional, what was attempted that did not work and why), Guard (optional, the test, check or hook that now prevents a repeat), Status (optional: open, fixed or worked around; none means fixed), Date.
+## A command file stated the user's approval as fact
+- Signature: a command file says "The user typed `/x`", so an agent that only reads the file finds an approval nobody gave.
+- Cause: the prompt was written for the expanded command, but the same text can be read as a file, by a subagent too. Seen in the omp `/land` command and then in `/ship`.
+- Fix: write it as a condition ("When the user types `/x` ..."), say that reading the file is not approval, and limit the authorization to the named scope.
+- Guard: the unconditional-claim tests in `ai-code-agents/omp/test/land-command.test.mjs` and `ship-command.test.mjs`. They match known phrasings only, so review new wording by hand.
+- Status: fixed
+- Date: 2027-01-01
+
 ## Gates gave a different answer for a very long command than for a short one
 - Signature: gate decisions for the same command differed with the amount of surrounding text or with machine load; some runs returned no decision where a short command was denied.
 - Cause: under `set -o pipefail`, `printf ... | grep -q` reports failure when grep exits at an early match while printf is still writing, so a match read as no match. Separately, a command passed to a Python checker in an environment variable stops the checker from starting once that one string passes the system limit, and a here-string can need a temp file that may not be writable.

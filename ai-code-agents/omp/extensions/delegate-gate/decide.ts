@@ -1,7 +1,7 @@
 // Delegation mode for omp: the main agent is the orchestrator. It reasons and delegates, and
 // runs with a deny-by-default tool allow-list; subagents keep all their tools. This file is the
 // pure decision (no omp types, no I/O); index.ts is the thin omp wiring.
-import { badBashInput, SEARCH_HELP } from "./bash-allow.ts"
+import { badBashInput, isLocalTarget, SEARCH_HELP } from "./bash-allow.ts"
 import { OFF_FILE, type OffFile, offSwitchState } from "./off-switch.ts"
 
 const ENV_SWITCH = "OMP_DELEGATE_GATE"
@@ -18,15 +18,6 @@ const LOCAL_ONLY = new Set(LOCAL_ONLY_TOOLS)
 
 // Tools through which a subagent could reach the off file; their input is searched for its name.
 const OFF_GUARD_TOOLS = new Set(["write", "edit", "ast_edit", "bash", "eval", "tts"])
-
-// A local:// plan target (omp's session-local store, where plan files are written; docs:
-// resolve-tool-runtime.md, tools/write.md). The docs do not say how the resolver treats a leading
-// slash, encoded dots or control characters, so the gate accepts only plain name segments (letters,
-// digits, dot, underscore, hyphen; not starting with a dot) separated by single slashes.
-const LOCAL_TARGET = /^local:\/\/[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/
-function isLocalTarget(path: unknown): path is string {
-  return typeof path === "string" && path.length <= 200 && LOCAL_TARGET.test(path)
-}
 
 // A message to a live subagent: `write` to exactly `agent://<id>` (tools/write.md; omp's agent:// writer in the binary
 // splits the rest of the URL into path, query and fragment, treats `all`, `peers` and a numeric first part as other

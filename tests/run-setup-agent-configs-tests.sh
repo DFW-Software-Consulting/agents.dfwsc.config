@@ -284,5 +284,37 @@ run_omp
 [ "$rc" -eq 0 ] && [ "$cmds" -ef "$osrc/omp/commands" ] \
   && ok "omp repoints a commands link from another checkout" || bad "omp commands repoint"
 
+# private rules for every omp session: linked only when this machine has them; a foreign file stays
+priv="$HOME/.claude/omp/private-all.md"; rule="$oa/rules/jc-private.md"
+
+omp_home
+run_omp
+[ "$rc" -eq 0 ] && [ ! -e "$rule" ] && [ ! -L "$rule" ] \
+  && ok "omp without private rules makes no rule link and succeeds" || bad "omp no private rules"
+
+omp_home; mkdir -p "${priv%/*}"; printf 'private\n' > "$priv"
+run_omp
+[ "$rc" -eq 0 ] && [ -L "$rule" ] && [ "$(readlink "$rule")" = "$priv" ] \
+  && ok "omp links the private rules as rules/jc-private.md" || bad "omp private link"
+run_omp
+[ "$rc" -eq 0 ] && [ "$(readlink "$rule")" = "$priv" ] && [ "$(find "$oa/rules" -mindepth 1 | wc -l)" -eq 1 ] \
+  && ok "rerun leaves the private rules link alone" || bad "omp private rerun"
+
+omp_home; mkdir -p "${priv%/*}" "$oa/rules"; printf 'private\n' > "$priv"; printf 'mine\n' > "$rule"
+run_omp
+[ "$rc" -eq 0 ] && [ ! -L "$rule" ] && [ "$(cat "$rule")" = mine ] && printf '%s' "$out" | grep -qF "Left existing $rule" \
+  && [ "$cmds" -ef "$osrc/omp/commands" ] \
+  && ok "omp keeps a foreign jc-private.md and finishes setup" || bad "omp foreign private file"
+
+omp_home; mkdir -p "${priv%/*}" "$oa/rules"; printf 'private\n' > "$priv"; ln -s "$HOME/elsewhere.md" "$rule"
+run_omp
+[ "$rc" -eq 0 ] && [ "$(readlink "$rule")" = "$HOME/elsewhere.md" ] && printf '%s' "$out" | grep -qF "Left existing $rule" \
+  && ok "omp keeps a foreign jc-private.md link" || bad "omp foreign private link"
+
+omp_home; mkdir -p "${priv%/*}" "$oa"; printf 'private\n' > "$priv"; printf 'mine\n' > "$oa/rules"
+run_omp
+[ "$rc" -eq 0 ] && [ "$(cat "$oa/rules")" = mine ] && [ "$cmds" -ef "$osrc/omp/commands" ] \
+  && ok "omp leaves a rules path that is not a folder and finishes setup" || bad "omp rules not a folder"
+
 echo; echo "passed: $pass  failed: $fail"
 [ "$fail" -eq 0 ]

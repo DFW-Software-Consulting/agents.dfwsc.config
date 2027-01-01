@@ -217,3 +217,27 @@ test("wiring: tool_call allows main git status, blocks main echo > f, passes a s
   assert.equal((await onCall(call({ command: "echo hi > f" }), agent("main"))).block, true)
   unlinkSync(off)
 })
+
+// The one file argument `wc` may take: the reply length is counted from a draft in the session's local:// store.
+test("wc -m counts one local:// draft", () => {
+  for (const command of ["wc -m local://reply-draft.md", "wc -m local://drafts/reply_1.txt"]) {
+    assert.deepEqual(run(command), { block: false }, command)
+  }
+})
+
+test("every wider form of the draft count is refused", () => {
+  for (const command of [
+    "wc -m reply.md", "wc -m /etc/passwd", "wc -m agent://a", "wc -m skill://x/SKILL.md", "wc -m file:///etc/passwd", "wc -m LOCAL://a",
+    "wc -c local://a", "wc -l local://a", "wc local://a", "wc -ml local://a", "wc -m -l local://a", "wc --chars local://a", "wc -m -- local://a",
+    "wc -m local://a local://b", "wc -m local://a b", "wc -m local://a /etc/passwd",
+    "wc -m local://../a", "wc -m local://a/../b", "wc -m local://a/..", "wc -m local:///etc/passwd", "wc -m local://.hidden", "wc -m local://a/", "wc -m local://",
+    "wc -m local://a%2e%2e", "wc -m local://a:1", "wc -m local://a?x=1", "wc -m local://*", "wc -m local://$X", "wc -m local://$(id)", "wc -m local://`id`",
+    "wc -m 'local://a'", "wc  -m local://a", "wc -m local://a ", " wc -m local://a",
+    "wc -m local://a | cat", "wc -m local://a && ls", "wc -m local://a; ls", "ls; wc -m local://a", "wc -m local://a > b", "wc -m < local://a",
+    "wc -m local://a\nls", "wc -m local://a &", `wc -m local://${"a".repeat(200)}`,
+  ]) assert.equal(run(command).block, true, JSON.stringify(command))
+  // the off file's name stays refused, and the other input rules still apply
+  assert.equal(run("wc -m local://delegate-gate.off").block, true)
+  assert.equal(bash({ command: "wc -m local://a", cwd: "/" }).block, true)
+  assert.equal(bash({ command: "wc -m local://a", pty: true }).block, true)
+})

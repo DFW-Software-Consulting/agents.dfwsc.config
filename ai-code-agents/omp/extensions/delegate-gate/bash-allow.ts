@@ -29,6 +29,20 @@
 // Not covered, accepted: a repo config planted in the session's own folder (core.fsmonitor,
 // diff.external, a textconv driver) can still make git run a helper, as in Claude Code.
 
+// A local:// target (omp's session-local store, where plan files and reply drafts are written; docs:
+// resolve-tool-runtime.md, tools/write.md). The docs do not say how the resolver treats a leading
+// slash, encoded dots or control characters, so the gate accepts only plain name segments (letters,
+// digits, dot, underscore, hyphen; not starting with a dot) separated by single slashes.
+const LOCAL_TARGET = /^local:\/\/[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/
+export function isLocalTarget(path: unknown): path is string {
+  return typeof path === "string" && path.length <= 200 && LOCAL_TARGET.test(path)
+}
+
+// The one command with a file argument for `wc`: the length of a reply draft. It is matched as a whole, byte for byte,
+// so nothing can be added to it. omp's shell serves local:// paths to its own in-process `wc`.
+const COUNT_DRAFT = "wc -m "
+const isDraftCount = (command: string) => command.startsWith(COUNT_DRAFT) && isLocalTarget(command.slice(COUNT_DRAFT.length))
+
 const HELPER_KEYS = new Set(["pty", "notify", "name", "ready"])
 const MAX_COMMAND = 1000
 const MAX_COUNT = 100 // git log, rev-list and the gh list commands
@@ -517,6 +531,7 @@ export function badBashInput(input: unknown): string | undefined {
     const t = input.timeout
     if (typeof t !== "number" || !Number.isFinite(t) || t < 1 || t > 60) return `timeout ${q(String(t))} must be a number from 1 to 60`
   }
+  if (isDraftCount(command)) return undefined
   const segs = scan(command)
   if (typeof segs === "string") return `${segs} is not allowed`
   const judged = segs.map((s) => judge(s.words))

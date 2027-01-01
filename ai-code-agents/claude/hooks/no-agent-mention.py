@@ -53,7 +53,8 @@ trouble, files are read exactly as before.
 
 Another program's --file: an unreadable value of the long --file form is not
 denied when every place naming it is a top-level command that is plainly not
-git or gh (see FOREIGN_RUNNERS below). The short -F and anything doubtful are
+git or gh: its name resolves to an executable and the rules at FOREIGN_RUNNERS
+below hold. The short -F and anything doubtful are
 denied as before; a readable file is still read and judged.
 """
 import bisect
@@ -343,7 +344,8 @@ REDEFINE = re.compile(
 PLAIN = re.compile(r"[A-Za-z0-9._/~+][A-Za-z0-9._/~+-]*")
 _CMD_DIRS = []
 # Another program's --file. Its owner must be a command of the line itself whose
-# name is a literal word, on a line whose operators only separate or redirect
+# name is a literal word that resolves to an executable (_program), so an alias
+# or shell function of the user's is in doubt, on a line whose operators only separate or redirect
 # (no parentheses, `&` or doubled redirection), and no word of that command may
 # hold git, commit, gh or an expansion. Commands that run other commands are
 # never taken as the owner (the walker's shells and prefixes, and these).
@@ -356,6 +358,11 @@ FOREIGN_GIT = re.compile(r"git|commit|\bgh\b|[$`]", re.I)
 # here-document body, or a pipe into anything but a read-only command.
 FOREIGN_FEEDERS = re.compile(r"\b(?:xargs|parallel|zargs)\b")
 FOREIGN_EXPANSION = re.compile(r"[$`]|[<>=]\(")
+# A directory change, or a write to one of zsh's lookup tables, can change what
+# a name runs; PATH= and function definitions are caught by REDEFINE and by the
+# operators above.
+FOREIGN_MOVES = {"cd", "chdir", "pushd", "popd", "autoload"}
+FOREIGN_LOOKUP = re.compile(r"(?:path|fpath|cdpath|commands)(?:\+?=|\[)")
 FOREIGN_SEPS = {";", "&&", "||", "|", "|&"}
 FOREIGN_REDIRECTS = {"<", "<<", ">", ">>", ">&", ">|", "&>", "&>>"}
 
@@ -488,6 +495,24 @@ def _real_git(word):
         return bool(found) and os.path.samefile(word, found)
     except OSError:
         return False
+
+
+def _program(name, refused):
+    """Does name certainly run a program that is not git or a command runner? An
+    absolute path to an executable, or a bare name found in the absolute entries
+    of PATH; a relative path or PATH entry is doubt. Only looks, never runs."""
+    if "/" in name:
+        places = [name]
+    else:
+        places = (os.path.join(d, name) if os.path.isabs(d) else ""
+                  for d in os.environ.get("PATH", "").split(os.pathsep))
+    for path in places:
+        if not os.path.isabs(path):
+            return False
+        if os.path.isfile(path) and os.access(path, os.X_OK):
+            real = os.path.basename(os.path.realpath(path))
+            return real not in refused and not FOREIGN_GIT.search(real)
+    return False
 
 
 class _Sources:
@@ -748,11 +773,14 @@ class _Sources:
         if self._hands_on():
             return set()
         runners = self.mod.SHELLS | self.mod.PFX | FOREIGN_RUNNERS
+        if any(w in FOREIGN_MOVES or FOREIGN_LOOKUP.match(w) for seg in self.top_segs for w in seg[2]):
+            return set()
         found, code = {}, []
         for idx, _prev, ws, _hd, occs in self.top_segs:
             lead = _lead(ws)
             own = (occs and lead and self.first_kinds.get(idx[0]) == "w"
                    and FOREIGN_NAME.fullmatch(lead[0]) and os.path.basename(lead[0]) not in runners
+                   and _program(lead[0], runners)
                    and not any(FOREIGN_GIT.search(w) for w in lead))
             skip = set()
             for i, value in file_flags(ws) if own else []:
@@ -762,8 +790,7 @@ class _Sources:
             code += [w for i, w in enumerate(ws) if i not in skip]
         if REDEFINE.search(" ".join(code)):
             return set()  # a name on the line may not mean what it says
-        # a path the line names anywhere else may have been written by it
-        left = {v: n for v, n in found.items() if n == len(self.by_value[v]) == self.cmd.count(v)}
+        left = {v: n for v, n in found.items() if n == len(self.by_value[v])}
         if not left:
             return set()
         out, doubtful = set(), set()

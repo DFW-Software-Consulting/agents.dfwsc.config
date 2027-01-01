@@ -430,6 +430,7 @@ Newest first. Before proposing a fix, search here for the failure's signature; a
 - Fix: one read of the bounded bytes, drained to the end; the 5 lines are cut inside bash.
 - Tried and failed: running fewer suites at a time, on the theory that the time limits had tripped.
 - Guard: "header written in two parts still matches" in `run-handoff-pointer-tests.sh` forces the early close.
+- Same fault elsewhere: `behavior-doc-reminder.sh` matched the command with `printf | grep -q`, so a long commit, push or PR command gave no reminder. `grep` now reads from a process substitution, which leaves the writer's status out. Guard: the "long ..." cases in `run-behavior-doc-reminder-tests.sh`. Left alone, because the value is read and the status is not: `head -1` inside `$(...)` in `behavior-doc-reminder.sh` (`--base`), `completion-gate.sh` (`MODE`) and `brain-task-reminder.sh`.
 - Status: fixed
 - Date: 2027-01-01
 

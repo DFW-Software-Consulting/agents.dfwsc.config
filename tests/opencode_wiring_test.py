@@ -119,7 +119,8 @@ class WiringTests(unittest.TestCase):
         names = ("git-commit", "git-push", "git-pr",
                  "dfwsc-resume", "dfwsc-issues")
         for name in names:
-            claude = (ROOT / "ai-code-agents/claude/skills" / name / "SKILL.md").read_text()
+            source = ".claude/skills" if name.startswith("dfwsc-") else "ai-code-agents/claude/skills"
+            claude = (ROOT / source / name / "SKILL.md").read_text()
             omp = (ROOT / "ai-code-agents/omp/skills" / name / "SKILL.md").read_text()
             self.assertEqual(claude.splitlines()[0], omp.splitlines()[0], name)
             self.assertEqual(claude.splitlines()[2], omp.splitlines()[2], name)

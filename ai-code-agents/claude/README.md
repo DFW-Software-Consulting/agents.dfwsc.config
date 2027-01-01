@@ -86,6 +86,25 @@ built-ins' defaults, so every agent's tier stays explicit. Do NOT set
 | `/smallwins` | Read-only codebase audit — dead code, naming, lint drift |
 | `/wrap` | Inventory open session, git and GitHub items and close them one at a time |
 
+## Plugins
+
+Skills that only belong in some repositories are not linked globally. They are plugins in this repository's marketplace (`.claude-plugin/marketplace.json`):
+
+| Plugin | Contents |
+|---|---|
+| `dfwsc` | DFWSC workflow skills: `/dfwsc:context`, `converge`, `design`, `diagnose`, `frontend`, `impact`, `issues`, `local-ci`, `preflight`, `prototype`, `resolve-conflicts`, `resume`, `review`, `review-fixes`, `ship`, `verify` |
+| `craft-brain` | `/craft-brain:brain-locate`, `brain-story-split`, `brain-task-sync`, `standup-brief`. `brain-task-sync` is run by the `git-workflow` agent where the plugin is enabled |
+
+Both are off until a repository enables them. Add the marketplace once from the checkout that serves your live config, install, then enable per repository:
+
+```bash
+claude plugin marketplace add <checkout>
+claude plugin install dfwsc@dfwsc-agents
+claude plugin install craft-brain@dfwsc-agents
+# inside a repository that should have one of them:
+claude plugin enable craft-brain@dfwsc-agents --scope local
+```
+
 ## Skills
 
 | Skill | What it does |
@@ -96,7 +115,6 @@ built-ins' defaults, so every agent's tier stays explicit. Do NOT set
 | `git-push` | Publish the current branch with upstream tracking; returns `review-missing` when the push gate wants a recorded code review |
 | `git-pr` | Open a pull request from a pushed branch using the PR template |
 | `git-issue` | Create an issue from the issue template |
-| `brain-task-sync` | After a push, note progress on the user's own Brain task; after a PR, and after a push where Craft Stack asks about the Brain task, propose the update and write only once the user approves (advisory; run by the `git-workflow` agent); also keeps the Brain task saved for a branch (`brain-task.sh`), which commits and PRs carry as `Brain-Task: <id>`; `find` mode looks for the task of an unsaved branch, and the repo's Brain project is saved once; a saved task is rechecked, never auto-saved from a trailer, and refused on the default branch |
 | `worktree-hygiene` | Git worktree management scripts |
 | `codebase-research` | Structure map, symbol index, AST scan scripts |
 | `biome-autofix` | Run Biome linter and auto-fix issues |

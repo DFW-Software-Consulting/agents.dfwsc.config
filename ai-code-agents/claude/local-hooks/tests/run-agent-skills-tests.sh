@@ -24,10 +24,14 @@ names="$(awk '
 ' "$agent")"
 [ -n "$names" ] && ok "agent lists skills" || bad "agent has no skills list in frontmatter"
 for n in $names; do
-  f="$skills_dir/$n/SKILL.md"
+  # plugin:skill is a skill of that plugin; a bare name is a global one.
+  case "$n" in
+    *:*) f="$skills_dir/../plugins/${n%%:*}/skills/${n#*:}/SKILL.md"; want="${n#*:}" ;;
+    *) f="$skills_dir/$n/SKILL.md"; want="$n" ;;
+  esac
   if [ ! -f "$f" ]; then bad "$n: no $f"; continue; fi
   fmname="$(awk 'NR==1&&$0=="---"{fm=1;next} fm&&$0=="---"{exit} fm&&/^name:/{sub(/^name:[[:space:]]*/,"");print;exit}' "$f")"
-  [ "$fmname" = "$n" ] && ok "$n: name matches" || bad "$n: frontmatter name is [$fmname]"
+  [ "$fmname" = "$want" ] && ok "$n: name matches" || bad "$n: frontmatter name is [$fmname]"
   if awk 'NR==1&&$0=="---"{fm=1;next} fm&&$0=="---"{exit} fm&&/^disable-model-invocation:[[:space:]]*true/{f=1} END{exit !f}' "$f"; then
     bad "$n: sets disable-model-invocation"
   else ok "$n: preloadable"; fi
@@ -37,7 +41,7 @@ done
 # private configuration, never carry a literal one. Asserts on the lookup
 # wording and on the absence of any backticked 20-letter token on the
 # reference line; no real value is needed here.
-for f in "$skills_dir/brain-locate/SKILL.md" "$skills_dir/../../codex/skills/brain-locate/SKILL.md"; do
+for f in "$skills_dir/../plugins/craft-brain/skills/brain-locate/SKILL.md" "$skills_dir/../../codex/skills/brain-locate/SKILL.md"; do
   label="brain-locate ($(basename "$(dirname "$(dirname "$(dirname "$f")")")"))"
   if [ ! -f "$f" ]; then bad "$label: no $f"; continue; fi
   if grep -E '^Brain project ref' "$f" | grep -qE '`[a-z]{20}`'; then bad "$label: literal project reference on the reference line"

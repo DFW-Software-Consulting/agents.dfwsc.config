@@ -22,7 +22,7 @@
 # (a relative path resolves against the payload cwd, assumed to be where the
 # command started), `env -C`, bash -c bodies, else the payload cwd. It then reads
 # the branch's saved Brain task and the repo's saved project from
-# skills/brain-task-sync/brain-task.sh (local git config only) and adds one
+# plugins/craft-brain/skills/brain-task-sync/brain-task.sh (local git config only) and adds one
 # short line to the agent's context via hookSpecificOutput.additionalContext:
 #   task saved      -> names the id; run brain-task-sync for the push|pr event
 #   project saved   -> no task; run brain-task-sync in find mode, then the event
@@ -72,7 +72,7 @@ off_fresh() {
   [ "$st" = fresh ]
 }
 off_fresh "${CLAUDE_BRAIN_TASK_REMINDER_OFF_FILE:-$HOME/.claude/brain-task-reminder.off}" && exit 0
-helper="$_dir/../skills/brain-task-sync/brain-task.sh"
+helper="$_dir/../plugins/craft-brain/skills/brain-task-sync/brain-task.sh"
 [ -f "$helper" ] && [ -r "$_dir/_brain-task-reminder-check.py" ] || exit 0
 
 hit="$(printf '%s' "$payload" | python3 -I -B "$_dir/_brain-task-reminder-check.py" 2>/dev/null)" || exit 0

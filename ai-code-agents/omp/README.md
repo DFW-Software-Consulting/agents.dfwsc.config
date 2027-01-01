@@ -95,8 +95,9 @@ run through the `dfwsc-hooks` link.
   a hook refuses the update, the `wt-reap --pr <n> --apply` line is printed for your own terminal.
 - A process counts as using the worktree by path, and by device and inode for its current directory,
   root, program and open files, so a sandbox that shows it elsewhere counts. A docker container that
-  mounts the worktree or any folder above it keeps it. A file hard-linked outside the worktree (a
-  package store) counts while anything holds it open.
+  mounts the worktree or any folder above it keeps it. A file hard-linked from a package store does
+  not count for a process that runs or holds it by a name outside the worktree, in the same mount
+  namespace; one in a sandbox still counts.
 - Live settings means links and config text under `~/.omp`, `~/.claude*`, `~/.agents`, `~/.config`
   (systemd user units, git, zsh, fish and OpenCode, plugin code included), `~/.codex`, `~/.hermes`
   (profiles included), `~/.local/bin`, `~/.local/share/dfwsc-stack` and `~/.local/share/systemd/user`,
@@ -130,7 +131,9 @@ Limits:
   the worktree (secret-looking names and repositories excepted).
 - A change made after the last check and before the removal, or after the report and before you run a
   printed command, is not seen.
-- The check takes 10 to 15 seconds per worktree on a large home folder, longer on a cold cache.
+- `/land` runs the check three times per worktree (report, apply, and just before removal). One
+  check takes about 12 seconds on a large home folder and 35 to 60 or more on a loaded machine or a
+  cold cache, so expect 35 to 45 seconds in all, and minutes under load.
 
 ## config.yml and mcp.json are copies
 

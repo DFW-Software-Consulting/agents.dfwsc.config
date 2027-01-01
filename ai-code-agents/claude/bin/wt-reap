@@ -836,6 +836,41 @@ for top, dirs, files in os.walk(wt, onerror=walk_failed):
 ids.discard(None)
 
 
+def mount_points():
+    """Every mount point this check can see, or None when that cannot be read."""
+    try:
+        lines = proc_text("/proc/self/mountinfo").split(b"\n")
+        own = os.stat("/proc/self/ns/mnt")
+    except OSError:
+        return None, None
+    octal = lambda m: bytes([int(m.group(1), 8)])
+    return {os.fsdecode(re.sub(rb"\\([0-7]{3})", octal, f[4])) for f in (x.split() for x in lines) if len(f) > 4}, own
+
+
+mounts, namespace = mount_points()
+
+
+def elsewhere(base, name, st):
+    """True only when a hard-linked file (a shared package store) is held through a name that provably has nothing to
+    do with the worktree. Anything that cannot be resolved is False, which keeps."""
+    if mounts is None or not name or not stat.S_ISREG(st.st_mode) or st.st_nlink < 2 or inside(name) or name in mounts:
+        return False
+    try:
+        # in another mount namespace the same name can stand for another place
+        if not os.path.samestat(os.stat(base + "/ns/mnt"), namespace) or not os.path.samestat(os.lstat(name), st):
+            return False
+        # a bind mount of the worktree, or of a folder in it, shows up as one of its folders above the name
+        above = name
+        while above != os.path.dirname(above):
+            above = os.path.dirname(above)
+            found = os.stat(above)
+            if (found.st_dev, found.st_ino) in ids:
+                return False
+    except OSError:
+        return False
+    return True
+
+
 def inspect(pid):
     """(paths the process holds, its arguments, whether the kernel refused any, whether it holds a file of the worktree)"""
     base = "/proc/" + pid
@@ -853,10 +888,11 @@ def inspect(pid):
         return None
 
     def link(path):
-        used.append(attempt(lambda: os.readlink(path)))
+        name = attempt(lambda: os.readlink(path))
+        used.append(name)
         # stat goes to the object itself, whatever name this process has for it
         st = attempt(lambda: os.stat(path))
-        if st and (st.st_dev, st.st_ino) in ids:
+        if st and (st.st_dev, st.st_ino) in ids and not elsewhere(base, name, st):
             held[0] = True
 
     for what in ("cwd", "root", "exe"):
@@ -1145,7 +1181,9 @@ prim_apply() {
   cur="$(git -C "$MAIN" symbolic-ref -q --short HEAD 2>/dev/null)" && [ "$cur" = "$P_BASE" ] \
     || { prim_block "the primary checkout is no longer on $P_BASE"; return; }
   if git -C "$MAIN" -c merge.autoStash=false merge --ff-only --no-squash --no-autostash --no-overwrite-ignore "$NEW" >"$TMPD/out" 2>&1; then
-    [ "$(git -C "$MAIN" rev-parse --verify -q HEAD)" = "$NEW" ] && PA=updated || prim_block "the primary moved during the update"
+    # the base itself must be there: a branch switched to in that instant would have been moved instead
+    [ "$(git -C "$MAIN" rev-parse --verify -q "refs/heads/$P_BASE")" = "$NEW" ] && PA=updated \
+      || prim_block "the primary changed branch during the update: $P_BASE was not moved, the other branch may have been"
   else
     prim_block "git refused the update: $(head -n 1 "$TMPD/out")"; PCMD=1
   fi

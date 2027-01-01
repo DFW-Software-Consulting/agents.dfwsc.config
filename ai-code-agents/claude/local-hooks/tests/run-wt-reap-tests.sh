@@ -1138,6 +1138,55 @@ else
   echo "skip - pr sandbox cases: bwrap cannot run here"
 fi
 
+# --- a program hard-linked from a shared package store ---------------------------------------------------------
+# linked: the same program, by hard link, in a store, in the worktree and in another project
+linked() {
+  prfx; one 1; O="$tmp/other/node_modules/.bin"; rm -rf "$tmp/other" "$tmp/store"; mkdir -p "$tmp/store" "$O" "$W/node_modules/.bin"
+  cp "$(python3 -c 'import os,sys;print(os.path.realpath(sys.executable))')" "$tmp/store/tool"; ln "$tmp/store/tool" "$O/tool"; ln "$tmp/store/tool" "$W/node_modules/.bin/tool"
+}
+# the program says when it is up: a check made before that would judge nothing
+nap="import time; open('$tmp/up','w').close(); time.sleep(60)"
+up() { for _ in $(seq 200); do [ -e "$tmp/up" ] && return; sleep 0.1; done; t "pr store: the program started" false; }
+running() { rm -f "$tmp/up"; "$@" & spid=$!; case "$*" in *"$nap"*) up ;; *) sleep 0.7 ;; esac; }
+stop() { kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null; }
+linked; running "$O/tool" -c "$nap"; land 1
+t "pr another project running the same store program does not block" has "REMOVABLE $W $B pr=1"; stop
+linked; exec 7<"$O/tool"; running sleep 60; exec 7<&-; land 1
+t "pr another project holding the same store file open does not block" has "REMOVABLE $W $B pr=1"; stop
+linked; running "$W/node_modules/.bin/tool" -c "$nap"; keeps "the shared program run from the worktree" "in use by process $spid"; stop
+linked; running "$O/tool" -c "$nap"; rm "$O/tool"; keeps "the process's name for the shared file is gone" "in use by process $spid"; stop
+if bwrap --dev-bind / / --unshare-pid --proc /proc true 2>/dev/null; then
+  linked; running bwrap --die-with-parent --dev-bind / / --tmpfs /mnt --bind "$fx" /mnt --chdir / /mnt/wts/w1/node_modules/.bin/tool -c "$nap"
+  keeps "the shared program run in a sandbox under another path" "in use by process [0-9]+"; stop
+  linked; ln -sfn "$W/node_modules/.bin" "$tmp/source"   # the sandbox's own arguments must not name the worktree
+  running bwrap --die-with-parent --dev-bind / / --bind "$tmp/source" "$O" --chdir / "$O/tool" -c "$nap"
+  keeps "a sandbox that puts the worktree's folder over the other project's" "in use by process [0-9]+"; stop
+  # the tool and the process in one mount namespace, as with a bind mount on the host
+  # the source is named through a link: bwrap stays visible to the check, and its arguments must not name the worktree
+  bound() { # TARGET SOURCE PROGRAM
+    ln -sfn "$2" "$tmp/source"; rm -f "$tmp/up"
+    out="$(cd "$WR_CWD" && bwrap --die-with-parent --dev-bind / / --bind "$tmp/source" "$1" --unshare-pid --proc /proc \
+      env PATH="$shim:$PATH" WT_REAP_TEST=1 WT_REAP_GH_PATH="$fakebin" bash -c '"$1" -c "$2" </dev/null >/dev/null 2>&1 & for _ in $(seq 200); do [ -e "$0" ] && break; sleep 0.1; done; shift 2; bash "$@"; kill %1' \
+      "$tmp/up" "$3" "$nap" "$script" --repo "$REPO" --pr 1 2>"$tmp/err")"
+  }
+  linked; mkdir -p "$fx/alias"; bound "$fx/alias" "$W/node_modules" "$fx/alias/.bin/tool"
+  t "pr the shared program run through a bind mount of a worktree folder: KEEP" hasre "^KEEP $W $B in use by process"
+  linked; bound "$O/tool" "$W/node_modules/.bin/tool" "$O/tool"
+  t "pr the shared program run through a bind mount of the file itself: KEEP" hasre "^KEEP $W $B in use by process"
+  linked; bound "$tmp/other" "$tmp/other" "$O/tool"
+  t "pr ...and in that same namespace another project's own copy does not block" has "REMOVABLE $W $B pr=1"
+else
+  echo "skip - pr store cases in a sandbox: bwrap cannot run here"
+fi
+
+# a branch switched to in the instant of the update is not reported as an update of the base
+prfx; one 1; main0="$(G rev-parse main)"; cat >"$ghd/race" <<R
+case "\$*" in *" merge --ff-only "*) /usr/bin/git -C "$REPO" switch -qc mywork ;; esac
+R
+land 1 --apply; rm -f "$ghd/race"
+t "pr branch switched during the update: the base did not move" test "$(G rev-parse main)" = "$main0"
+t "pr branch switched during the update: not reported as updated" bash -c 'grep -q "^primary: NOT UPDATED: .*changed branch during the update" <<<"$1" && ! grep -q "^primary: main updated" <<<"$1"' _ "$out"
+
 # --- settings that write a non-ASCII path with escapes -------------------------------------------------------
 accented() { prfx; mkwt "é" feat-1; mergepr 1 feat-1; W="$WTS/é"; B=feat-1; }
 accented; printf '{"mcpServers":{"a":{"command":"%s/srv"}}}' "$W" >"$HOME/.claude.json"; keeps "non-ASCII path in .claude.json" "named in $HOME/.claude.json"; rm -f "$HOME/.claude.json"

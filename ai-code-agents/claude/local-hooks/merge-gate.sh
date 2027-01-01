@@ -44,9 +44,11 @@
 # missing the gate stays ON.
 set -uo pipefail
 export PYTHONDONTWRITEBYTECODE=1
-payload="$(cat)"
-
+# Text goes to grep and jq through process substitution, never a pipe or here-string: under
+# pipefail an early match can read as no match, and a here-string may need a temp file.
 _gate_dir="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" 2>/dev/null && pwd)"
+oversize_words=""
+if source "$_gate_dir/_gate-common.sh" 2>/dev/null; then gate_read; else payload="$(cat)"; fi
 MG_OFF_FILE="${CLAUDE_MERGE_GATE_OFF_FILE:-$HOME/.claude/merge-gate.off}"
 if source "$_gate_dir/_gate-common.sh" 2>/dev/null; then
   mg_off_state() { gate_off_file_state_for "$MG_OFF_FILE"; }
@@ -72,11 +74,19 @@ emit_deny() {  # RULE WHY
   }'
 }
 
-# Raw payload text that could concern a merge, for when the payload cannot be parsed (path fields are not the command).
+if [ -n "$oversize_words" ]; then
+  if gate_has "$oversize_words" 'merge|enqueue|alias|graphql|jsonl|local-hooks|\.omp|_gate-common|_cmd_dirs|\bgh\b|\b(bash|sh|zsh|dash|ksh|source|eval)\b|\.(sh|bash|zsh|py|mjs|js|rb|pl)\b|\./'; then
+    gate_oversize_deny merge-gate
+  fi
+  exit 0
+fi
+
+# Raw payload text that could concern a merge, for when the payload cannot be parsed (path fields are not
+# the command). It needs neither jq, python nor _gate-common.sh.
 raw_merge_text() {
-  local raw; raw="$(printf '%s' "$payload" | sed -E 's/"(transcript_path|cwd|session_id)" *: *"[^"]*"//g')"
-  # Here-strings, not pipes: under pipefail a pipe into grep -q reads an early match in large text as none.
-  grep -qiE 'merge|enqueue|alias|graphql|jsonl|\.omp' <<<"$raw" || grep -qiE 'gh.{0,60}pr.*[$`]' <<<"$raw"
+  local raw; raw="$(printf '%s' "$payload" | sed -E 's/"(transcript_path|cwd|session_id)" *: *"[^"]*"//g')"   # path fields are not the command
+  grep -qiE 'merge|enqueue|alias|graphql|jsonl|\.omp' < <(printf '%s' "$raw" 2>/dev/null) \
+    || grep -qiE 'gh.{0,60}pr.*[$`]' < <(printf '%s' "$raw" 2>/dev/null)
 }
 
 # Without jq or python3 nothing can be parsed: deny merge-related text in the raw payload, allow the rest.
@@ -86,7 +96,7 @@ if ! command -v jq >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1; then
   fi
   exit 0
 fi
-one_document() { jq -es 'length == 1' >/dev/null 2>&1 <<<"$payload"; }
+one_document() { jq -es 'length == 1' >/dev/null 2>&1 < <(printf '%s' "$payload" 2>/dev/null); }
 if ! one_document; then
   # jq refuses a lone high surrogate escape (half an emoji) that python takes. When python reads the input as one
   # document, swap each for U+FFFD, leaving every other byte, and judge as usual.
@@ -97,44 +107,44 @@ json.loads(s)
 keep = r"(\\\\|\\u[dD][89abAB][0-9a-fA-F]{2}\\u[dD][c-fC-F][0-9a-fA-F]{2})"
 s = re.sub(keep + r"|\\u[dD][89abAB][0-9a-fA-F]{2}", lambda m: m.group(1) or "\\ufffd", s)
 sys.stdout.buffer.write(s.encode("utf-8", "surrogateescape"))
-' 2>/dev/null <<<"$payload")" && payload="$repaired"
+' 2>/dev/null < <(printf '%s' "$payload" 2>/dev/null))" && payload="$repaired"
   # Neither can read it (cut off, too deep, or followed by more): deny what could be a merge.
   if ! one_document && raw_merge_text; then
     emit_deny "bad-payload" "the hook input cannot be parsed as one JSON document and holds merge-related text, so it cannot be judged."
     exit 0
   fi
 fi
-jq -e 'type == "object"' >/dev/null 2>&1 <<<"$payload" || exit 0
+jq -e 'type == "object"' >/dev/null 2>&1 < <(printf '%s' "$payload" 2>/dev/null) || exit 0
 
-tool="$(jq -r '.tool_name // empty' <<<"$payload" 2>/dev/null)"
+tool="$(jq -r '.tool_name // empty' < <(printf '%s' "$payload" 2>/dev/null) 2>/dev/null)"
 case "$tool" in
-  Bash) command_str="$(jq -r '.tool_input.command // empty' <<<"$payload" 2>/dev/null)"
+  Bash) command_str="$(jq -r '.tool_input.command // empty' < <(printf '%s' "$payload" 2>/dev/null) 2>/dev/null)"
         [ -n "$command_str" ] || exit 0
         # Shell-side early exit: none of these words, nothing to judge, no python started.
-        printf '%s' "$command_str" | grep -qiE 'merge|enqueue|alias|graphql|jsonl|local-hooks|\.omp|_gate-common|_cmd_dirs|_git-cmd-scan|_bash-write-check|\bgh\b|\b(bash|sh|zsh|dash|ksh|source|eval)\b|\.(sh|bash|zsh|py|mjs|js|rb|pl)\b|\./|(^|[;&|])[[:space:]]*\.[[:space:]]|>|\b(tee|touch|sed|perl|awk|cp|ln|install|rsync|mv|rm|truncate|dd)\b' \
-          || jq -r '.cwd // empty' <<<"$payload" 2>/dev/null | grep -qiE '\.omp|omp/extensions' || exit 0  # cwd inside the omp gate files
+        grep -qiE 'merge|enqueue|alias|graphql|jsonl|local-hooks|\.omp|_gate-common|_cmd_dirs|_git-cmd-scan|_bash-write-check|\bgh\b|\b(bash|sh|zsh|dash|ksh|source|eval)\b|\.(sh|bash|zsh|py|mjs|js|rb|pl)\b|\./|(^|[;&|])[[:space:]]*\.[[:space:]]|>|\b(tee|touch|sed|perl|awk|cp|ln|install|rsync|mv|rm|truncate|dd)\b' < <(printf '%s' "$command_str" 2>/dev/null) \
+          || grep -qiE '\.omp|omp/extensions' < <(jq -r '.cwd // empty' < <(printf '%s' "$payload" 2>/dev/null) 2>/dev/null) || exit 0  # cwd inside the omp gate files
         file_path="" ;;
   Edit|Write|NotebookEdit)
         command_str=""
-        file_path="$(jq -r '.tool_input.file_path // .tool_input.notebook_path // empty' <<<"$payload" 2>/dev/null)"
+        file_path="$(jq -r '.tool_input.file_path // .tool_input.notebook_path // empty' < <(printf '%s' "$payload" 2>/dev/null) 2>/dev/null)"
         [ -n "$file_path" ] || exit 0
         fp_all="$file_path
 $(realpath -m -- "$file_path" 2>/dev/null)"  # the path as written and where it resolves (a symlink alias)
-        printf '%s' "$fp_all" | grep -qiE 'jsonl|merge-gate|local-hooks|\.omp|omp/extensions' \
-          || jq -r '.cwd // empty' <<<"$payload" 2>/dev/null | grep -qiE '\.omp|omp/extensions' || exit 0 ;;  # a relative path resolves against cwd
+        grep -qiE 'jsonl|merge-gate|local-hooks|\.omp|omp/extensions' < <(printf '%s' "$fp_all" 2>/dev/null) \
+          || grep -qiE '\.omp|omp/extensions' < <(jq -r '.cwd // empty' < <(printf '%s' "$payload" 2>/dev/null) 2>/dev/null) || exit 0 ;;  # a relative path resolves against cwd
   *) exit 0 ;;
 esac
 
-cwd="$(jq -r '.cwd // empty' <<<"$payload" 2>/dev/null)"
-session="$(jq -r '.session_id // empty' <<<"$payload" 2>/dev/null)"
-transcript="$(jq -r '.transcript_path // empty' <<<"$payload" 2>/dev/null)"
-hit="$(TOOL="$tool" CMD="$command_str" FILE_PATH="$file_path" CWD="$cwd" SESSION_ID="$session" \
+cwd="$(jq -r '.cwd // empty' < <(printf '%s' "$payload" 2>/dev/null) 2>/dev/null)"
+session="$(jq -r '.session_id // empty' < <(printf '%s' "$payload" 2>/dev/null) 2>/dev/null)"
+transcript="$(jq -r '.transcript_path // empty' < <(printf '%s' "$payload" 2>/dev/null) 2>/dev/null)"
+hit="$(TOOL="$tool" CMD_STDIN=1 FILE_PATH="$file_path" SESSION_ID="$session" \
   TRANSCRIPT="$transcript" GATE_HOME="$HOME" \
-  python3 "$_gate_dir/_merge-gate-check.py" 2>/dev/null <<<"$payload")"
+  python3 "$_gate_dir/_merge-gate-check.py" 2>/dev/null < <(printf '%s\0%s\0%s' "$cwd" "$command_str" "$payload" 2>/dev/null))"
 rc=$?
 if [ "$rc" -ne 0 ]; then
   # The checker could not run at all (missing or broken file): fail closed on merge-looking text only.
-  if printf '%s' "$command_str" | grep -qiE 'merge|enqueue|alias|graphql|jsonl|\.omp|gh.{0,60}pr.*[$`]' || printf '%s' "$file_path" | grep -qiE 'jsonl|merge-gate|\.omp|omp/extensions'; then
+  if grep -qiE 'merge|enqueue|alias|graphql|jsonl|\.omp|gh.{0,60}pr.*[$`]' < <(printf '%s' "$command_str" 2>/dev/null) || grep -qiE 'jsonl|merge-gate|\.omp|omp/extensions' < <(printf '%s' "$file_path" 2>/dev/null); then
     emit_deny "checker-failed" "the merge-gate checker could not run, so this command cannot be judged."
   fi
   exit 0
@@ -142,5 +152,6 @@ fi
 [ -n "$hit" ] || exit 0
 rule="${hit%%$'\t'*}"
 why="${hit#*$'\t'}"
+why="${why:0:4000}"   # jq takes it as an argument, which has a size limit
 emit_deny "$rule" "$why"
 exit 0

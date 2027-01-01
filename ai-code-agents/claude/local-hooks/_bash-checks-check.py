@@ -324,11 +324,7 @@ def find_check_in_bodies(cmd):
     mod = bwc._cmd_dirs()
     if mod is None:
         return None
-    try:
-        _, bodies = mod.trace(cmd, None, bwc.HOME)
-    except Exception:
-        return None
-    for text, _dir in bodies:
+    for text, _dir in bwc.line_bodies(mod, cmd):
         try:
             hit = find_check(text)
         except Exception:
@@ -338,8 +334,30 @@ def find_check_in_bodies(cmd):
     return None
 
 
+def read_command():
+    """The command: stdin when the shell gate sets CMD_STDIN (the system limits the length of one environment string)."""
+    if os.environ.get("CMD_STDIN") == "1":
+        return os.fsdecode(sys.stdin.buffer.read())
+    return os.environ.get("CMD", "")
+
+
+def arm_deadline(concerns, answer):
+    """_deadline.arm, when that module is there."""
+    try:
+        import importlib.util
+        sys.dont_write_bytecode = True   # nothing is left next to the hooks
+        spec = importlib.util.spec_from_file_location(
+            "_deadline", os.path.join(os.path.dirname(os.path.abspath(__file__)), "_deadline.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    except Exception:
+        return
+    mod.arm(concerns, mod.deny_json(answer[0]) if isinstance(answer, tuple) else answer)
+
+
 def main():
-    cmd = os.environ.get("CMD", "")
+    cmd = read_command()
+    arm_deadline(lambda: True, "(command too large to analyse)\n")
     try:
         hit = find_check(cmd)
         if not hit:

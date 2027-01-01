@@ -421,6 +421,8 @@ out="$(printf '%s' "$(bp "git commit -m \"$long 10.8.8.8\"")" | $gate)"
 elapsed=$(( $(date +%s) - start ))
 [ "$elapsed" -le 3 ]; ok "catastrophic PATTERN returns within 3 seconds (${elapsed}s)" $?
 grep -q '"deny"' <<<"$out" && grep -q 'IP address' <<<"$out"; ok "built-in detectors still deny after pattern budget" $?
+out="$(printf '%s' "$(bp "git commit -m \"$long\"")" | $gate)"
+grep -q '"deny"' <<<"$out"; ok "a configured pattern that cannot finish in time denies" $?
 cp "$work/gate.conf.bak2" "$work/gate.conf"
 
 # --- git remote forms: user@ skipped, host still judged ---
@@ -521,6 +523,19 @@ rm -f "$off"
 for v in CLAUDE_DELEGATE_GATE_OFF_FILE CLAUDE_WORKTREE_GATE_OFF_FILE CLAUDE_GIT_GUARD_OFF_FILE CLAUDE_SHARED_DB_GATE_OFF_FILE CLAUDE_ACCEPTANCE_GATE_OFF_FILE; do mkoff "$offd/$v" "1 hour ago"; export "$v=$offd/$v"; done
 check "other gates' fresh off-files do not switch it off" deny "$(bp "$bad_cmd")"
 unset CLAUDE_DELEGATE_GATE_OFF_FILE CLAUDE_WORKTREE_GATE_OFF_FILE CLAUDE_GIT_GUARD_OFF_FILE CLAUDE_SHARED_DB_GATE_OFF_FILE CLAUDE_ACCEPTANCE_GATE_OFF_FILE CLAUDE_PUBLIC_TEXT_GATE_OFF_FILE
+# --- long commands are judged like short ones ---
+source "$here/_large-input.sh"
+large_base="$(bp '')"
+large_gate "long input: private text in a commit message denied" deny "$gate" "$large_base" "$bad_cmd"
+large_gate "long input: no temp files, still denied" deny "without_temp_files $hooks/public-repo-text-gate.sh" "$large_base" "$bad_cmd"
+large_gate "long input: ordinary commit message allowed" allow "$gate" "$large_base" 'git commit -m "tidy wording"'
+source "$here/_cannot-judge.sh"
+large_cwd="$(jq -r .cwd <<<"$large_base")"
+timed_gate "2 MB of git words then a private commit message denied" deny "$hooks/public-repo-text-gate.sh" "$large_cwd" "echo " "git " "; $bad_cmd"
+timed_gate "2 MB of commands then a private commit message denied" deny "$hooks/public-repo-text-gate.sh" "$large_cwd" "" "true; " "$bad_cmd"
+timed_gate "2 MB harmless line allowed" allow "$hooks/public-repo-text-gate.sh" "$large_cwd" "git log --grep " "x " ""
+oversize_cases public-text "$hooks/public-repo-text-gate.sh" "$large_cwd" "git commit -m x" CLAUDE_PUBLIC_TEXT_GATE=off
+
 
 echo; echo "passed: $pass, failed: $fail"
 [ "$fail" -eq 0 ]

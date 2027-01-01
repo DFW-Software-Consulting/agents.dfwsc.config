@@ -16,8 +16,8 @@ const gate = (over) => decideGate({ tool: "bash", input: { command: "ls" }, agen
 const run = (command, over) => gate({ tool: "bash", input: { command }, ...over })
 
 // The lookup agents the refusal may name must exist in agents/ or be omp built-ins.
-const LOOKUP_AGENTS = ["codebase-locator", "Explore", "scout"]
-const BUILT_IN = new Set(["scout"])
+const LOOKUP_AGENTS = ["codebase-locator", "Explore", "scout", "sonic"]
+const BUILT_IN = new Set(["scout", "sonic"])
 const SEARCH_REASON = /codebase-locator/
 
 test("the main tool list has no grep or glob, and still has read, task and the coordination tools", () => {

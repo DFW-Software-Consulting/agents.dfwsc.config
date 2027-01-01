@@ -251,6 +251,45 @@ link_omp() {
   link_path "$repo_root/ai-code-agents/claude" "$agent_dir/dfwsc-hooks"
   link_omp_dir "$omp_src/agents" "$agent_dir/agents"
   link_omp_dir "$omp_src/scripts" "$agent_dir/scripts"
+  link_omp_private_rules "$HOME/.claude/omp/private-all.md" "$agent_dir/rules"
+  # Last, so a refusal here leaves everything above linked.
+  link_omp_commands "$omp_src/commands" "$HOME/.agents/commands"
+}
+
+# The user's private rules for every omp session (subagents too), kept outside this repo. Linked
+# only where the file exists. Anything already at the target that is not this link stays.
+link_omp_private_rules() {
+  local source="$1" rules_dir="$2" target_path="$2/jc-private.md"
+  [ -f "$source" ] || return 0
+  if { [ -e "$rules_dir" ] || [ -L "$rules_dir" ]; } && [ ! -d "$rules_dir" ]; then
+    printf 'Left existing %s as is (not a folder); private rules not linked.\n' "$rules_dir"
+    return 0
+  fi
+  if [ -e "$target_path" ] || [ -L "$target_path" ]; then
+    [ "$source" -ef "$target_path" ] || printf 'Left existing %s as is; private rules not linked.\n' "$target_path"
+    return 0
+  fi
+  mkdir -p "$rules_dir"
+  ln -s "$source" "$target_path"
+}
+
+# Commands only omp should see (Claude Code has its own /ship) go in ~/.agents/commands, which omp
+# reads besides its own commands folder. ~/.agents is shared with other tools, so only a link to
+# this folder, of this checkout or another, is ever replaced.
+link_omp_commands() {
+  local source="$1" target_path="$2"
+  if [ -d "$source" ] && [ -L "$target_path" ] && ! [ "$source" -ef "$target_path" ]; then
+    case "$(readlink "$target_path")" in
+      */ai-code-agents/omp/commands) ;;
+      *)
+        printf 'Refusing to replace existing link: %s\n' "$target_path" >&2
+        printf 'Move it aside manually, then rerun setup if you want this repo linked there.\n' >&2
+        return 1
+        ;;
+    esac
+  fi
+  [ ! -d "$source" ] || mkdir -p "${target_path%/*}"
+  link_omp_dir "$source" "$target_path"
 }
 
 # Filled in by a separate change; skip rather than leave a dangling link.

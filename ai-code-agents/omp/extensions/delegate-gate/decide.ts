@@ -1,7 +1,7 @@
 // Delegation mode for omp: the main agent is the orchestrator. It reasons and delegates, and
 // runs with a deny-by-default tool allow-list; subagents keep all their tools. This file is the
 // pure decision (no omp types, no I/O); index.ts is the thin omp wiring.
-import { badBashInput, SEARCH_HELP } from "./bash-allow.ts"
+import { badBashInput, isLocalTarget, SEARCH_HELP } from "./bash-allow.ts"
 import { OFF_FILE, type OffFile, offSwitchState } from "./off-switch.ts"
 
 const ENV_SWITCH = "OMP_DELEGATE_GATE"
@@ -18,15 +18,6 @@ const LOCAL_ONLY = new Set(LOCAL_ONLY_TOOLS)
 
 // Tools through which a subagent could reach the off file; their input is searched for its name.
 const OFF_GUARD_TOOLS = new Set(["write", "edit", "ast_edit", "bash", "eval", "tts"])
-
-// A local:// plan target (omp's session-local store, where plan files are written; docs:
-// resolve-tool-runtime.md, tools/write.md). The docs do not say how the resolver treats a leading
-// slash, encoded dots or control characters, so the gate accepts only plain name segments (letters,
-// digits, dot, underscore, hyphen; not starting with a dot) separated by single slashes.
-const LOCAL_TARGET = /^local:\/\/[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/
-function isLocalTarget(path: unknown): path is string {
-  return typeof path === "string" && path.length <= 200 && LOCAL_TARGET.test(path)
-}
 
 // A message to a live subagent: `write` to exactly `agent://<id>` (tools/write.md; omp's agent:// writer in the binary
 // splits the rest of the URL into path, query and fragment, treats `all`, `peers` and a numeric first part as other
@@ -282,7 +273,7 @@ export function decideGate(args: {
   if (tool === "read") {
     const bad = badReadInput(input, args.isDirectory)
     if (bad === undefined) return { block: false }
-    detail = `Blocked read target: ${bad}${bad.includes(SEARCH_HELP) ? "" : ". The main agent reads plain file paths and internal schemes only, not the web."}`
+    detail = `Blocked read target: ${bad}${bad.includes(SEARCH_HELP) ? "" : ". Delegate this lookup through the task tool to `scout` or `sonic`, which can read cfg:// and web URLs. Do not retry this read in the main session: delegating it is the next step."}`
   } else if (tool === "bash") {
     // The off file's name is refused first, as in the gate-off state; the allow-list judges the rest.
     const bad = namesOffFile(input) ? `the command names ${OFF_FILE}, the owner's switch` : badBashInput(input)
@@ -301,6 +292,8 @@ export function decideGate(args: {
   const lines = [
     searching
       ? "Delegation gate: the main agent is the orchestrator and does not search."
+      : tool === "read"
+      ? "Delegation gate: the main agent is the orchestrator and delegates lookups."
       : "Delegation gate: the main agent is the orchestrator: its bash is read-only quick checks and it has no edit tools. Hand this to a subagent (task tool, usually the executor agent).",
     detail,
   ]

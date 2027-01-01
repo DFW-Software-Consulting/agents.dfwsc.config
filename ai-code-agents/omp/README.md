@@ -45,15 +45,46 @@ directory selected with `PI_CODING_AGENT_DIR`.
 
 | Target | Source | Notes |
 |--------|--------|-------|
-| `AGENTS.md` | `omp/AGENTS.md` | Imports `~/.claude/CLAUDE.md` with an `@` import, plus a short Claude-to-omp adapter. |
+| `AGENTS.md` | `omp/AGENTS.md` | omp's own rules for the main session. Its only `@` import is `~/.claude/omp/private-main.md` (see Private rules). |
 | `RULES.md` | `omp/RULES.md` | Hard rules. omp drops every `AGENTS.md` for subagents but keeps `RULES.md`, so shared rules live here. |
 | `APPEND_SYSTEM.md` | `omp/APPEND_SYSTEM.md` | Makes the main session the orchestrator (see Orchestrator mode); omp loads it for the main session only. |
 | `mcp.json` | `omp/mcp.json` | Copied once (below). Maintained separately from OpenCode. Private URLs and credentials are not stored in the seed. |
 | `skills` | `omp/skills` | Sanitized copies of shared skills; Claude retains the full skill set. |
 | `commands` | `claude/commands` | Same markdown format. Commands in a subfolder (`ce/`) are not loaded; omp's native scan is not recursive. |
 | `dfwsc-hooks` | `claude` | Managed bridge assets, kept outside OMP's native `hooks` discovery path. |
+| `~/.agents/commands` (not under `agent/`) | `omp/commands` | Commands for omp only, such as `/ship` (below). |
 | `agents`, `extensions` | `omp/agents`, `omp/extensions` | Linked only when the source folder exists. `extensions` (the delegate gate and hook bridge) is linked first, so a refused `skills`, `commands` or `agents` folder of your own still leaves the gates installed; the refusal still fails the run. |
 | `config.yml` | `omp/config.yml` | Copied once, never replaced (below). |
+| `rules/jc-private.md` | `~/.claude/omp/private-all.md` | Linked only when that file exists; anything else already there is kept (below). |
+
+## Private rules
+
+omp does not read `~/.claude/CLAUDE.md`. `AGENTS.md` (main session) and `RULES.md` (every
+session) are omp's own text, written from it. What must not be in this repo lives in two
+files of yours, outside any repo:
+
+| File | Reaches | How |
+|------|---------|-----|
+| `~/.claude/omp/private-main.md` | main session | `@` import in `AGENTS.md`. Without the file omp leaves the path as text. |
+| `~/.claude/omp/private-all.md` | main session and subagents | Setup links it to `~/.omp/agent/rules/jc-private.md`; it needs `alwaysApply: true` frontmatter. Rerun setup after creating it. |
+
+`~/.claude/omp/source.sha256` holds the sha256 of the `CLAUDE.md` those rules were written
+from. The `rules-drift` extension shows one line at the start of an interactive main session
+when the file differs or the record is missing; it never blocks and prints no content. After
+bringing the omp rules up to date, accept the new version:
+
+```sh
+sha256sum ~/.claude/CLAUDE.md | cut -d' ' -f1 > ~/.claude/omp/source.sha256
+```
+
+## /ship
+
+`/ship [--base <branch>] [scope note]` takes the current worktree branch to a reviewed, checked pull
+request: commit, checks, an independent review, push, one PR with one review comment, fixes and the
+check wait. Typing it authorizes those steps for that run only; merging stays with you. The text is
+`omp/commands/ship.md`. It lives in `~/.agents/commands` so Claude Code's own `/ship` is not affected.
+A project's `.omp/commands/ship.md` or `.claude/commands/ship.md` takes precedence over it (omp's `omp://slash-command-internals.md`, "Provider precedence"). Setup
+replaces only its own link there; your own folder or link is refused and left as it is.
 
 ## config.yml and mcp.json are copies
 
@@ -111,11 +142,11 @@ Use a throwaway home so the real `~/.omp` stays untouched:
 
 ```sh
 export HOME="$(mktemp -d)"; ./setup-agent-configs.sh omp
-omp render-system        # rules imported, skills listed
+omp render-system        # omp rules present, skills listed
 omp skill list --json    # each skill name once
 ```
 
-`omp render-system` shows the imported rules after the `# omp global instructions`
+`omp render-system` shows these rules after the `# omp global instructions`
 heading. omp creates its own databases under `~/.omp/agent` the first time it runs.
 
 ## Agents
@@ -151,10 +182,10 @@ omp tries in turn (ChatGPT first, then Claude):
 |---------------|--------|
 | `@sub-small, @claude-small` | Explore, check, codebase-locator |
 | `@sub-work, @claude-work` | backend-architect, codebase-analyzer, context-synthesis, database-optimizer, deployment-engineer, devops-troubleshooter, executor, frontend-developer, general-purpose, git-workflow, performance-engineer, test-automator |
-| `@claude-work` (Claude only) | antipattern-sniffer |
+| `@claude-review, @claude-work` (Claude only) | antipattern-sniffer |
 | `@sub-deep, @claude-opus` | Plan, orchestrator |
 | `task.agentModelOverrides` `@sub-small, @claude-small` | omp's bundled `scout` and `sonic` (set in `config.yml`, so they follow every preset) |
-| `task.agentModelOverrides` `@claude-work, @sub-work` | omp's bundled `reviewer` (own default `@slow`) and `security-reviewer` (no model line, so the parent's model) |
+| `task.agentModelOverrides` `@claude-review, @claude-work, @sub-work` | omp's bundled `reviewer` (own default `@slow`) and `security-reviewer` (no model line, so the parent's model) |
 
 omp's bundled `task` agent uses the `task` role, which the seed sets to `openai-codex/gpt-5.6-luna:high`; an unset non-default role resolves to the parent's model, so `test/config-presets.test.mjs` checks that every bundled agent (scout, sonic, task, reviewer, security-reviewer) lands below `default` in the seed and every preset.
 
@@ -167,14 +198,15 @@ after `/login` for both providers:
 |------|-------|
 | `sub-small` / `sub-work` / `sub-deep` | `opencode-go/subq-savant-1.4-free` (small by role, size unverified) / `openai-codex/gpt-5.6-luna` / `openai-codex/gpt-6.1-sol:high` (chain: `claude-opus-5-5`, then `claude-sonnet-5-5:high`) |
 | `claude-small` / `claude-work` / `claude-deep` / `claude-opus` | `anthropic/claude-haiku-5-5` / `claude-sonnet-5-5` / `claude-sonnet-5-5:high` (no agent uses it now) / `claude-opus-5-5` |
+| `claude-review` | `anthropic/claude-sonnet-5-5` (high-risk review only; Sonnet in every preset) |
 | `default` / `smol` / `slow` | `openai-codex/gpt-6.3-astra` / haiku / opus |
 
 Tier rule (JC, 2026-12-20): every model a subagent can get is at least one tier below the setup's
 `default`, fallback chains included. The exception is `claude-opus` and `sub-deep` (Plan and orchestrator: sub-deep first, claude-opus when it is unavailable), which may
-equal the `default` tier. `sub-deep` is the non-Claude twin of `claude-opus`: gpt-6.1-sol:high in the seed, `codex-sol` and `codex-astra-claude-workers`, and the preset's own `claude-opus` value under the Claude presets. `claude-opus`: in each setup it is the strongest Claude model at or below `default`'s tier (opus where `default` is astra, opus or fable; sonnet:high under `codex-sol`). Tiers, from the fallback chains: small = luna, haiku (and the
+equal the `default` tier, and `claude-review` under `codex-sol` only, so the high-risk reviewers (`antipattern-sniffer`, `reviewer`, `security-reviewer`) run on Sonnet there while `claude-work` stays on Haiku (JC, 2026-12-31). `sub-deep` is the non-Claude twin of `claude-opus`: gpt-6.1-sol:high in the seed, `codex-sol` and `codex-astra-claude-workers`, and the preset's own `claude-opus` value under the Claude presets. `claude-opus`: in each setup it is the strongest Claude model at or below `default`'s tier (opus where `default` is astra, opus or fable; sonnet:high under `codex-sol`). Tiers, from the fallback chains: small = luna, haiku (and the
 OpenCode Go models); middle = sol, terra, sonnet; large = astra, opus; top = fable. `test/config-presets.test.mjs`
 checks it for the seed and every preset over `sub-small`, `sub-work`, `claude-small`, `claude-work`,
-`sub-deep`, `claude-deep`, `claude-opus`, `task` and `smol` (`task` and `smol` are the roles omp's built-in `task` and `sonic` agents use).
+`sub-deep`, `claude-deep`, `claude-opus`, `claude-review`, `task` and `smol` (`task` and `smol` are the roles omp's built-in `task` and `sonic` agents use).
 `plan`, `slow` and `advisor` are not checked: no agent file uses them. `sub-small` is the free OpenCode Go
 model: free for a limited time, a daily request limit, requests retained by the provider but not used for
 training (https://opencode.ai/docs/go/). Never use the `*-contributor` models there: their prompts are used
@@ -217,7 +249,7 @@ unavailable at spawn is automatic. For a rate limit in the middle of a run, the 
 | `claude-opus` | opus-5-5 | haiku / sonnet | sonnet / sonnet |
 | `claude-fable-max` | fable-5-2 (thinking max) | haiku / sonnet | sonnet / sonnet |
 | `claude-fable-codex-workers` | fable-5-2 | subq-savant-1.4-free / gpt-5.6-luna | luna / gpt-5.6-luna |
-| `codex-sol` | gpt-6.2-sol | subq-savant-1.4-free / gpt-5.6-luna (`claude-work`, `claude-deep` = haiku; `claude-opus` = sonnet:high; `sub-deep` = gpt-6.1-sol:high) | gpt-5.6-luna / gpt-5.6-luna |
+| `codex-sol` | gpt-6.2-sol | subq-savant-1.4-free / gpt-5.6-luna (`claude-work`, `claude-deep` = haiku; `claude-review` = sonnet; `claude-opus` = sonnet:high; `sub-deep` = gpt-6.1-sol:high) | gpt-5.6-luna / gpt-5.6-luna |
 | `codex-astra-claude-workers` | gpt-6.3-astra | subq-savant-1.4-free / sonnet | sonnet / sonnet |
 
 A preset is a named set of `modelRoles` plus a `defaultThinkingLevel`. Switch with
@@ -226,7 +258,9 @@ models) or `/modelpreset`. With no flag nothing from `modelPresets` is used.
 
 - In omp 19.6.1 the active preset overlays the configured roles; an explicit `null`
   masks a role. Every preset names the seven managed tiers (`sub-small`, `sub-work`, `sub-deep`,
-  `claude-small`, `claude-work`, `claude-deep`, `claude-opus`) so their routes are deliberate.
+  `claude-small`, `claude-work`, `claude-deep`, `claude-opus`) and `claude-review`, so their routes are deliberate.
+  An existing `config.yml` needs `claude-review` added by hand (top `modelRoles` and each preset) before it
+  gets these agent files: the hook bridge refuses a task call that names an unmapped role.
   The `claude-*` roles stay on Claude in every preset because
   those agents are Claude-pinned; `antipattern-sniffer` keeps
   running on Claude even under `codex-sol`.
@@ -556,9 +590,12 @@ enforces it with a deny-by-default tool list for the main agent (it checks
 Main agent tools: `read`, a read-only `bash` (below), `task`, `wait`, `todo`, `ask`, `recall`,
 `reflect`, `retain`, `context_notes` and `new_context` (list from `decide.ts`).
 The main agent never searches (2026-12-20): no `grep` or `glob` tool, no searching through the shell, and a `read` of a
-directory, a glob or a query is refused. It hands every lookup to a small worker (`codebase-locator`, `Explore`, `scout`,
-`codebase-analyzer`); a refusal says so, names those agents and says not to retry. It does `read` a plain file the user or a worker named, or
-to check a worker's result (APPEND_SYSTEM.md says so and carries one example `task` call that `parent-instructions.test.mjs` runs through the real guards). Subagents keep every search. In `git diff`, `show`, `log`, `blame`, `status`, `rev-list` and `rev-parse` the parent may not pass a pathspec with `*`, `?`, `[` or a leading `:`, a `REV:` or `REV:path` target (read the file instead), `^{...}` or `@{...}`, the empty tree id, a `blame -L` that is not a plain line range, or a `--format` with `%T`, `%t` or `raw` (a tree id). Not covered, known limits: a revision range or two commits with `--name-only`/`--stat` still prints the changed file names (`git diff --name-only <root>..HEAD` lists every tracked file; `git log --name-only` lists names per commit), `git status -uall` lists untracked names, `ls <dir>`, `stat` and `which` still list or probe names (a plain `ls` was kept on purpose), `git log --author` and `gh ... --search` search metadata only, and a `read` of a path that does not exist
+directory, a glob or a query is refused. It hands every lookup, even a single named path, to a small lookup agent (`scout` or `sonic`
+for generic lookup, `codebase-locator` or `Explore` for locating and searching; `check` only runs verification; `codebase-analyzer` is
+a specialist route that needs a `Model reason:`); a refusal says so, names those agents and says not to retry. For matching skills, write full VERBATIM
+text with write-capable `sonic` to a worker-named result file; the main reads that text before acting. The instructions tell it to `read`
+only a worker-named path or full skill text in a result or hand-back, to verify evidence; never read the direct source. The gate itself still allows any plain-file `read` (instruction text, not a hard block)
+(APPEND_SYSTEM.md says so and carries one example `task` call that `parent-instructions.test.mjs` runs through the real guards). Subagents keep every search. In `git diff`, `show`, `log`, `blame`, `status`, `rev-list` and `rev-parse` the parent may not pass a pathspec with `*`, `?`, `[` or a leading `:`, a `REV:` or `REV:path` target (read the file instead), `^{...}` or `@{...}`, the empty tree id, a `blame -L` that is not a plain line range, or a `--format` with `%T`, `%t` or `raw` (a tree id). Not covered, known limits: a revision range or two commits with `--name-only`/`--stat` still prints the changed file names (`git diff --name-only <root>..HEAD` lists every tracked file; `git log --name-only` lists names per commit), `git status -uall` lists untracked names, `ls <dir>`, `stat` and `which` still list or probe names (a plain `ls` was kept on purpose), `git log --author` and `gh ... --search` search metadata only, and a `read` of a path that does not exist
 is resolved by omp with a workspace suffix search, and an archive path (`x.zip:dir`) can list entries. A relative `read` is judged against `ctx.cwd` (the session folder) when omp gives it, else the process folder.
 `read` is limited to plain file paths and omp's internal schemes (`skill`, `local`,
 `agent`, `history`, `help`, `omp`, `proc`, `memory`, `rule`, `attachment`); web URLs
@@ -590,7 +627,7 @@ refused word or key:
   `blame`, with `--no-pager` as the only global option (no `-C`, `-c`, `--git-dir`,
   `--work-tree`, `--exec-path`, `--config-env`). `gh`: `pr view|list|status|checks|diff`, `issue view|list`,
   `run list|view`, `repo view`, `auth status` (no flags at all; `--hostname` would take any host) (no `api`, `alias`, `extension`, `--web`, `--watch`, `-t`, no `pr merge`).
-  Plain readers: `ls pwd stat which date whoami uname`. `head`, `tail` and `wc` only as a later stage of a pipe, with no
+  Plain readers: `ls pwd stat which date whoami uname`. `head`, `tail` and `wc` only as a later stage of a pipe (the one exception is the whole command `wc -m local://<name>`, which counts a reply draft), with no
   file arguments (a device path such as `//dev/zero` would never end; use the `read` tool for files); `head` and `tail`
   take a count of at most 200 (`-n5`, `-n 5`, `-5`) and no follow flags. `git diff` refuses absolute paths and `..` path
   segments (a plain file compare outside the repo); `gh --repo` and `gh repo view` take OWNER/REPO only (no host, no `.` or
@@ -959,6 +996,31 @@ Details that matter:
   continuation and returns the corrected message to the parent (session r11). The script's cap of two and a
   bridge cap of two per subagent end it; an aborted or errored turn, a turn with tool calls, a main session and
   any failure are skipped or let through with a warning.
+- A long report (`report-overflow.ts`, omp only; Claude Code still sends it back). **This changes what the main
+  session sees.** When `handback-gate.sh` faults a report for length and nothing else, the full text is saved to
+  `${XDG_STATE_HOME:-~/.local/state}/dfwsc-handback/s-<session>/report-*.md` (folders 0700, files 0600, outside any
+  repository) and a copy within the limit goes on. The copy is whole pieces of the original, picked by position and
+  never by wording: a first line saying a hook shortened it, with the size, path and the read call for what is left
+  out; the start of the report up to a line boundary; one marker with the left-out line range, count and headings,
+  saying that part was NOT checked for problems and must be read before the work is called done; and everything from
+  the evidence section (the first `Acceptance check` or `Context docs:` line) to the end, unchanged. Bad news in the
+  middle of a report is therefore in the left-out part: the copy does not carry it over.
+  - Sent back as before when that does not fit or there is no evidence section, when the text matches a secret
+    pattern (the commit gate's list, `.dfwsc/hooks/lib/gates/secrets.mjs`, a bearer token, a URL password or a JWT;
+    if the lists cannot be loaded nothing is saved), when omp's `read` would call the file binary (a NUL or bad UTF-8
+    in its first 8192 bytes), when a line imitates the hook's own markers, when saving fails, or when a `yield`'s `data` holds more than one string. After two
+    send-backs a long report passes whole, as before. A report that is long and also fails another check is told
+    about that check only, while a short copy looks possible.
+  - The script judges each report once, on the original; the copy is not judged. When it is delivered, the original
+    is run once more with no length limit so the script records the pass and resets its send-back count.
+  - A `yield`'s `data` is replaced in `tool_call`; a plain final message in `assistant_message`, before omp keeps it
+    (`turn_end` then uses the verdict already given).
+  - The original: after a `yield`, omp's session file still holds it in the tool call. After a plain final message
+    omp keeps only the short copy, so the saved file is the only full one.
+  - Files older than 14 days are removed the next time one is saved.
+  - The marker says when a left-out line is over 768 bytes (`read PATH:raw:N-N` reads it uncut, up to 50 KB) and
+    when one read cannot return the whole range. These are omp 19.8.15's defaults; a lowered
+    `tools.outputMaxColumns` cuts more than the marker says. Not run with a real model.
 - A Stop continuation is not a prompt. omp feeds the continuation text back to `before_agent_start` as the
   prompt; the Stop handler remembers the exact text it returned and the next prompt of that session equal to it
   (once) skips the prompt scripts, so the reminders are not repeated and the completion-gate baseline the Stop

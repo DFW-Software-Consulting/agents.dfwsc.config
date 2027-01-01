@@ -13,7 +13,7 @@ const frontmatter = (f) => /^---\n([\s\S]*?)\n---\n/.exec(read(f))[1]
 const modelOf = (f) => /^model:\s*(.*)$/m.exec(frontmatter(f))?.[1]
 const rolesOf = (f) => (modelOf(f) ?? "").replace(/^"|"$/g, "").split(",").map((r) => r.trim())
 
-const PINNED = { Plan: ["@sub-deep", "@claude-opus"], "antipattern-sniffer": ["@claude-work"], orchestrator: ["@sub-deep", "@claude-opus"] }
+const PINNED = { Plan: ["@sub-deep", "@claude-opus"], "antipattern-sniffer": ["@claude-review", "@claude-work"], orchestrator: ["@sub-deep", "@claude-opus"] }
 const TIER = {
   small: ["Explore", "check", "codebase-locator"],
   deep: [],

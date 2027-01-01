@@ -252,5 +252,69 @@ OMP_STUB_PROVIDERS_EMPTY=1 run_omp
   && printf '%s' "$out" | grep -q "Could not read the current disabledProviders" \
   && ok "empty provider read: treated as unreadable, nothing written" || bad "omp empty provider read"
 
+# omp-only commands: ~/.agents is shared with other tools, so only our own link is ever replaced
+mkdir -p "$osrc/omp/commands"; printf 'ship\n' > "$osrc/omp/commands/ship.md"
+cmds="$HOME/.agents/commands"
+
+omp_home
+run_omp
+[ "$rc" -eq 0 ] && [ -L "$cmds" ] && [ "$cmds" -ef "$osrc/omp/commands" ] \
+  && ok "omp links its own commands into ~/.agents/commands" || bad "omp agents commands link"
+run_omp
+[ "$rc" -eq 0 ] && [ "$cmds" -ef "$osrc/omp/commands" ] && [ "$(find "$HOME/.agents" -mindepth 1 | wc -l)" -eq 1 ] \
+  && ok "rerun leaves the omp commands link alone" || bad "omp agents commands rerun"
+
+omp_home; mkdir -p "$cmds"; printf 'mine\n' > "$cmds/own.md"
+run_omp
+[ "$rc" -ne 0 ] && [ ! -L "$cmds" ] && [ "$(cat "$cmds/own.md")" = mine ] \
+  && [ "$oa/extensions" -ef "$osrc/omp/extensions" ] && [ "$oa/dfwsc-hooks" -ef "$osrc/claude" ] \
+  && printf '%s' "$out" | grep -q "Refusing to replace existing non-symlink path: $cmds" \
+  && ok "omp preserves a foreign ~/.agents/commands folder and links the rest" || bad "omp foreign commands folder"
+
+omp_home; mkdir -p "$HOME/.agents" "$HOME/elsewhere"
+ln -s "$HOME/elsewhere" "$cmds"
+run_omp
+[ "$rc" -ne 0 ] && [ "$(readlink "$cmds")" = "$HOME/elsewhere" ] \
+  && printf '%s' "$out" | grep -q "Refusing to replace existing link: $cmds" \
+  && ok "omp preserves a foreign ~/.agents/commands link" || bad "omp foreign commands link"
+
+omp_home; mkdir -p "$HOME/.agents"
+ln -s "$tmp/old checkout/ai-code-agents/omp/commands" "$cmds"
+run_omp
+[ "$rc" -eq 0 ] && [ "$cmds" -ef "$osrc/omp/commands" ] \
+  && ok "omp repoints a commands link from another checkout" || bad "omp commands repoint"
+
+# private rules for every omp session: linked only when this machine has them; a foreign file stays
+priv="$HOME/.claude/omp/private-all.md"; rule="$oa/rules/jc-private.md"
+
+omp_home
+run_omp
+[ "$rc" -eq 0 ] && [ ! -e "$rule" ] && [ ! -L "$rule" ] \
+  && ok "omp without private rules makes no rule link and succeeds" || bad "omp no private rules"
+
+omp_home; mkdir -p "${priv%/*}"; printf 'private\n' > "$priv"
+run_omp
+[ "$rc" -eq 0 ] && [ -L "$rule" ] && [ "$(readlink "$rule")" = "$priv" ] \
+  && ok "omp links the private rules as rules/jc-private.md" || bad "omp private link"
+run_omp
+[ "$rc" -eq 0 ] && [ "$(readlink "$rule")" = "$priv" ] && [ "$(find "$oa/rules" -mindepth 1 | wc -l)" -eq 1 ] \
+  && ok "rerun leaves the private rules link alone" || bad "omp private rerun"
+
+omp_home; mkdir -p "${priv%/*}" "$oa/rules"; printf 'private\n' > "$priv"; printf 'mine\n' > "$rule"
+run_omp
+[ "$rc" -eq 0 ] && [ ! -L "$rule" ] && [ "$(cat "$rule")" = mine ] && printf '%s' "$out" | grep -qF "Left existing $rule" \
+  && [ "$cmds" -ef "$osrc/omp/commands" ] \
+  && ok "omp keeps a foreign jc-private.md and finishes setup" || bad "omp foreign private file"
+
+omp_home; mkdir -p "${priv%/*}" "$oa/rules"; printf 'private\n' > "$priv"; ln -s "$HOME/elsewhere.md" "$rule"
+run_omp
+[ "$rc" -eq 0 ] && [ "$(readlink "$rule")" = "$HOME/elsewhere.md" ] && printf '%s' "$out" | grep -qF "Left existing $rule" \
+  && ok "omp keeps a foreign jc-private.md link" || bad "omp foreign private link"
+
+omp_home; mkdir -p "${priv%/*}" "$oa"; printf 'private\n' > "$priv"; printf 'mine\n' > "$oa/rules"
+run_omp
+[ "$rc" -eq 0 ] && [ "$(cat "$oa/rules")" = mine ] && [ "$cmds" -ef "$osrc/omp/commands" ] \
+  && ok "omp leaves a rules path that is not a folder and finishes setup" || bad "omp rules not a folder"
+
 echo; echo "passed: $pass  failed: $fail"
 [ "$fail" -eq 0 ]

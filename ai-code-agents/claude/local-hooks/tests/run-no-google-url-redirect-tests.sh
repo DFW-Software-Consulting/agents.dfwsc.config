@@ -95,6 +95,15 @@ out="$(printf '%s' "$(tool_payload mcp__gmail__send_email "$WRAPPED")" | bash "$
 if jq -e '.hookSpecificOutput.hookEventName == "PreToolUse" and .hookSpecificOutput.permissionDecision == "deny" and (.hookSpecificOutput.permissionDecisionReason | test("direct"))' >/dev/null 2>&1 <<<"$out"; then
   pass=$((pass + 1)); echo "ok   - deny output names PreToolUse and a reason about direct links"
 else fail=$((fail + 1)); echo "FAIL - deny output shape: $out"; fi
+# --- long commands are judged like short ones ---
+source "$here/_large-input.sh"
+large_gate "long input: wrapped link in a mail command denied" deny "bash $hook" "$(bash_payload '')" "echo $WRAPPED | mutt a@example.test"
+large_gate "long input: wrapped link in a mail tool denied" deny "bash $hook" '{"tool_name":"mcp__gmail__send_email","tool_input":{}}' "$WRAPPED"
+large_gate "long input: direct link allowed" allow "bash $hook" "$(bash_payload '')" "echo https://example.test | mutt a@example.test"
+source "$here/_cannot-judge.sh"
+timed_gate "2 MB line then a wrapped link denied" deny "$hook" "$PWD" "echo " "x " "; echo $WRAPPED | mutt a@example.test"
+timed_gate "2 MB harmless line allowed" allow "$hook" "$PWD" "echo " "x " ""
+
 
 echo
 echo "passed: $pass  failed: $fail"

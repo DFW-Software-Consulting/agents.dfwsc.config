@@ -625,6 +625,24 @@ before="$(snap)"
 for i in 1 2 3; do printf '%s' "$(push)" | $gate >/dev/null; printf '%s' "$(bp 'gh pr create' "$T/stale")" | $gate >/dev/null; done
 [ "$before" = "$(snap)" ] && ok "HEAD, index, work tree and stamps of every repo unchanged" || bad "repo state changed"
 [ -z "$(find "$hooks" -name __pycache__ -o -name '*.pyc' | head -1)" ] && ok "no bytecode written next to the hooks" || bad "bytecode written"
+# --- long commands are judged like short ones ---
+source "$here/_large-input.sh"
+mode_deny; mkrepo large "true"
+large_base="$(bp '' "$T/large")"
+large_gate "long input: push without a check record denied" deny "$gate" "$large_base" "git push origin feat"
+large_gate "long input: no temp files, still denied" deny "without_temp_files $hooks/checks-gate.sh" "$large_base" "git push origin feat"
+large_gate "long input: read-only git call allowed" allow "$gate" "$large_base" "git status"
+source "$here/_cannot-judge.sh"
+large_cwd="$(jq -r .cwd <<<"$large_base")"
+cannot_judge_cases "$hooks" checks-gate.sh _checks-gate-check.py "$large_cwd" "git push origin feat" "git status" "git log --grep push"
+pad="$(printf 'git status; %.0s' {1..400})"
+check "over the budget with no cwd: a push is still denied" deny "$(jq -n --arg c "${pad}git push origin feat" '{tool_name:"Bash",tool_input:{command:$c}}')"
+check "over the budget with no cwd: no push stays silent" silent "$(jq -n --arg c "${pad}git log" '{tool_name:"Bash",tool_input:{command:$c}}')"
+timed_gate "2 MB of git words then a push denied" deny "$hooks/checks-gate.sh" "$large_cwd" "echo " "git " "; git push origin feat"
+timed_gate "2 MB of commands then a push denied" deny "$hooks/checks-gate.sh" "$large_cwd" "" "true; " "git push origin feat"
+timed_gate "2 MB of git words with no push allowed" allow "$hooks/checks-gate.sh" "$large_cwd" "echo " "git " ""
+oversize_cases checks-gate "$hooks/checks-gate.sh" "$large_cwd" "git push origin feat" CLAUDE_CHECKS_GATE=off
+
 
 echo
 echo "passed: $pass  failed: $fail"

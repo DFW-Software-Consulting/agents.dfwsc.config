@@ -289,6 +289,67 @@ check "api PATCH body=@file, file present" allow "$(ba "gh api -X PATCH repos/o/
 check "api PATCH body=@file, file absent" allow "$(ba "gh api -X PATCH repos/o/r/pulls/5 -F body=@missing.md")"
 check "api GET of a variable endpoint is not a write" allow "$(ba "gh api \"repos/o/r/\$X\"")"
 
+# ---------- gh api: flags read the way gh reads them, encoded paths, later methods ----------
+ga() { check "$1" "$2" "$(ba "$3")"; }
+ga "boolean short flag with = before a merge endpoint" deny "gh api -i=t repos/o/r/pulls/5/$m -X PUT"
+ga "boolean short flag with = before the api word" deny "gh -i=t api repos/o/r/pulls/5/$m -X PUT"
+ga "bundled -iX PUT on a merge endpoint" deny "gh api -iX PUT repos/o/r/pulls/5/$m"
+ga "bundled -iXPUT on a merge endpoint" deny "gh api -iXPUT repos/o/r/pulls/5/$m"
+ga "-XPUT on a merge endpoint" deny "gh api -XPUT repos/o/r/pulls/5/$m"
+ga "-X=PUT on a variable endpoint" deny 'gh api -X=PUT "repos/o/r/pulls/$x"'
+ga "-i=t swallowing a later -XPUT" deny 'gh api -X DELETE "repos/o/r/pulls/$x" -i=t -XPUT'
+ga "-i=t before a GraphQL mutation" deny "gh api -i=t graphql -f query='$GQ_LIT'"
+ga "-F=query= holding a merge mutation" deny "gh api graphql -F=query='$GQ_LIT'"
+ga "-i=t before a variable endpoint write" deny 'gh api -i=t "repos/o/r/pulls/$x" -X PUT'
+ga "a flag gh does not have" deny "gh api --frobnicate repos/o/r/issues"
+ga "-i= with nothing after it" deny "gh api -i= repos/o/r/issues"
+ga "-X GET -X PUT on a variable endpoint" deny 'gh api -X GET -X PUT "repos/o/r/pulls/$x"'
+ga "--method=GET then -XPUT on a variable endpoint" deny 'gh api --method=GET -XPUT "repos/o/r/pulls/$x"'
+ga "--input without fields to a variable endpoint" deny 'gh api "repos/o/r/pulls/$x" --input body.json'
+ga "--input=file to a variable endpoint" deny 'gh api "repos/o/r/pulls/$x" --input=body.json'
+ga "method override header" deny 'gh api -X POST -H "X-HTTP-Method-Override: PUT" repos/o/r/issues'
+ga "method override header, --header= and lower case" deny 'gh api --header=x-http-method-override:PUT repos/o/r/issues -f a=b'
+ga "method override header, -H= form" deny 'gh api -H=X-HTTP-Method-Override:PUT repos/o/r/issues -f a=b'
+ga "dot-dot path to the merge endpoint" deny "gh api -X PUT repos/o/r/pulls/5/x/../$m"
+ga "%2F in the merge path" deny "gh api -X PUT repos/o/r/pulls/5%2F$m"
+ga "percent-encoded letter in the merge path" deny "gh api -X PUT repos/o/r/pulls/5/%6d${m:1}"
+ga "fragment after the merge path" deny "gh api -X PUT 'repos/o/r/pulls/5/$m#x'"
+ga "a variable word in front of the merge endpoint" deny "gh api \"\$F\" repos/o/r/pulls/5/$m"
+ga "variable path before a graphql suffix" deny 'gh api -X PUT "repos/o/r/pulls/$x/graphql"'
+ga "percent-encoded graphql endpoint with a merge mutation" deny "gh api %67raphql -f query='$GQ_LIT'"
+ga "literal comment edit" allow 'gh api -X PATCH repos/o/r/issues/comments/123 -F body=@file'
+ga "literal comment edit with a quoted variable field" allow 'gh api -X PATCH repos/o/r/issues/comments/123 -f body="$TEXT"'
+ga "literal read with boolean flags" allow 'gh api -i --paginate --silent repos/o/r/pulls'
+ga "literal read with attached values" allow "gh api -XGET -q.sha --method=GET -H 'Accept: application/json' repos/o/r/pulls/5"
+ga "gh words other than api keep their own flags" allow 'gh -R o/r pr view 5 --json state'
+
+# ---------- gh api: forms that text-based variable resolution got wrong (all stay denied) ----------
+PM="o/r/pulls/5/$m"
+ga "same-line variable is not resolved" deny 'R=o/r; gh api --method PATCH repos/$R/issues/comments/7 -F body=@b.md'
+ga "quoted DELETE with a variable is not excepted" deny 'gh api -X DELETE "repos/o/r/issues/comments/$id"'
+ga "unquoted empty flag values move the endpoint" deny "R=o/r; gh api -q \$e -t repos/$PM -X PUT -q \$e repos/\$R/issues/1"
+ga "a field value that splits into an endpoint" deny "x='a=b repos/$PM -X PUT -q'; R=o/r; gh api -f \$x repos/\$R/issues/1"
+for w in 'export "$x=V"' 'readonly "$x=V"' "'printf' -v \$x 'V'" 'decl""are "$x=V"' "! e\"\"val \"\$x='V'\"" "r\"\"ead \$x <<< 'V'" \
+         ": \${(P)x::='V'}" "set -A \$x 'V'" 'v=export; $v "$x=V"'; do
+  ga "R rewritten by: $w" deny "R=o/r; x=\$'\\x52'; ${w//V/$PM?}; gh api -X PUT repos/\$R/issues/1"
+done
+for d in '! . ./env' 'time . ./env' 'noglob . ./env'; do
+  ga "R sourced by: $d" deny "R=o/r; $d; gh api -X PUT repos/\$R/issues/1"
+done
+ga "IFS set through a quoted name" deny 'I""FS=/; R=o/r; gh api -X PUT repos/$R/issues/1'
+ga "plain same-line resolution form" deny 'R=o/r; gh api -X PUT repos/$R/issues/1'
+ga "zsh array subscript in a DELETE" deny "set -- $PM -X PUT; gh api -X DELETE \"repos/\$argv[@]\""
+ga "split merge word with -i=t in a DELETE" deny "x=5/${m:0:3}\"\"${m:3}; gh api -X DELETE \"repos/o/r/pulls/\$x\" -i=t -XPUT"
+ga "gh redefined before a DELETE" deny "alias gh=\"gh api -X PUT repos/$PM -q\""$'\n''gh api -X DELETE "repos/o/r/pulls/$x"'
+
+# ---------- gh api: the denial for a variable endpoint says what to write instead ----------
+VM="$(ba 'gh api -X PATCH "repos/$R/issues/comments/123" -F body=@file')"
+reason_has "variable endpoint: nothing indicates a merge" "$VM" "Nothing in the text indicates a merge"
+reason_has "variable endpoint: the accepted form is given" "$VM" "gh api -X PATCH repos/OWNER/REPO/issues/comments/123 -F body=@file"
+reason_has "variable endpoint: where a variable may stay" "$VM" "quoted body field values, such as -f body="
+ga "the form the message suggests is accepted" allow 'gh api -X PATCH repos/OWNER/REPO/issues/comments/123 -F body=@file'
+ga "the field form the message suggests is accepted" allow 'gh api -X PATCH repos/OWNER/REPO/issues/comments/123 -f body="$TEXT"'
+
 # ---------- aliases ----------
 check "alias set" deny "$(ba "gh alias $s mm 'pr $m'")"
 check "alias import" deny "$(ba "gh alias $i aliases.yml")"
@@ -815,6 +876,31 @@ silent "JSON array payload is ignored" "[1,2]"
 silent "other tool (Read) is ignored" "$(jq -nc '{tool_name:"Read",tool_input:{file_path:"/etc/hostname"}}')"
 silent "Bash payload with no command is ignored" "$(jq -nc '{tool_name:"Bash",tool_input:{}}')"
 check "a deny never carries allow or ask (only the three deny keys)" deny "$(bp "gh pr $m 5" "$tr_ok")"
+# --- long commands are judged like short ones ---
+source "$here/_large-input.sh"
+large_none="$(bp '' "$T/f/none/$SID.jsonl")"
+large_gate "long input: unapproved call denied" deny "$gate" "$large_none" "$MM"
+large_gate "long input: approved call allowed" allow "$gate" "$(bp '' "$tr_ok")" "$MM"
+large_gate "long input: read-only gh call allowed" allow "$gate" "$large_none" "gh pr view 5"
+large_gate "long input: no temp files, still denied" deny "without_temp_files $hooks/merge-gate.sh" "$large_none" "$MM"
+large_gate "long input: jq and python missing, still denied" deny "env PATH=$HOME/nojq $(command -v bash) $hooks/merge-gate.sh" "$large_none" "$MM"
+large_gate "very long flag: the denial is still produced" deny "$gate" "$large_none" "$MM --$(head -c 200000 /dev/zero | tr '\0' x)"
+# a line over the analysis budget still reads the scripts its wrapper bodies run
+pad="$(printf 'git status; %.0s' {1..400})"
+check "over the budget: a script holding a merge, run from inside bash -c" deny "$(ba "${pad}bash -c 'bash $T/do.sh'")"
+check "over the budget: a clean script run from inside bash -c" allow "$(ba "${pad}bash -c 'bash $T/clean.sh'")"
+# out of time: what could be a merge is denied, the rest allowed
+out_of_time="env CLAUDE_GATE_DEADLINE=0.000001 bash $hooks/merge-gate.sh"
+saved_gate="$gate"; gate="$out_of_time"
+check "out of time: an approved merge is denied" deny "$(bp "$MM" "$tr_ok")"
+check "out of time: an ordinary command is allowed" allow "$(bp "ls -la" "$tr_ok")"
+gate="$saved_gate"
+source "$here/_cannot-judge.sh"
+timed_gate "2 MB of words then an unapproved merge denied" deny "$hooks/merge-gate.sh" "$T" "echo " "gh " "; $MM"
+timed_gate "2 MB of commands then an unapproved merge denied" deny "$hooks/merge-gate.sh" "$T" "" "true; " "$MM"
+timed_gate "2 MB harmless line allowed" allow "$hooks/merge-gate.sh" "$T" "gh pr view " "x " ""
+oversize_cases merge-gate "$hooks/merge-gate.sh" "$T" "gh pr $m 5" CLAUDE_MERGE_GATE=off
+
 
 # ---------------------------------------------------------------- host_approvals (omp: no transcript path)
 now_ms=$((MERGE_GATE_NOW * 1000))
@@ -912,8 +998,8 @@ check "surrogate: an unapproved merge is judged and denied" deny "$(sur "$(bp "$
 check "surrogate: an escaped backslash before it changes nothing" deny "$(sur "$(bp "$MM --body 'a\\HALF HALF'" "$T/f/none/$SID.jsonl")")" "$NA"
 cut="$(sur "$(bp "$MM --body HALF" "$tr_ok")")"
 check "surrogate: a cut-off merge payload is still unparseable" deny "${cut%???}" "cannot be parsed"
-# large input after an early match: a pipe into grep -q would read the match as a miss
-lines="$(yes '# padding padding padding padding padding padding padding padding' | head -n 2000)"   # about 125 KB
+# long input that cannot be parsed is judged like short input
+lines="$(large_filler 4000)"
 for i in 1 2 3; do
   check "unparseable: a large merge payload with further lines is denied ($i)" deny "$good
 $lines" "cannot be parsed"
@@ -923,6 +1009,10 @@ $lines"
 out="$(printf '%s' "$fallback_large" | PATH="$HOME/nojq" "$bash_bin" "$hooks/merge-gate.sh" 2>&1)"
 if grep -q 'tools-missing' <<<"$out"; then pass=$((pass + 1)); echo "ok   - unparseable: large merge payload denied without jq"
 else fail=$((fail + 1)); echo "FAIL - unparseable: large merge payload denied without jq (output: ${out:0:200})"; fi
+
+large_gate "long input: host-approved call allowed" allow "$gate" "$(hp "[$(item "$PHRASE")]")" "$MM"
+large_gate "long input: unapproved host call denied" deny "$gate" "$(hp "[]")" "$MM"
+cannot_judge_cases "$hooks" merge-gate.sh _merge-gate-check.py "$T" "gh pr $m 5" "gh pr view 5" "echo $m"
 
 echo
 echo "passed: $pass  failed: $fail"

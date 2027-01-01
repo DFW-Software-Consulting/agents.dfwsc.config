@@ -29,6 +29,20 @@
 // Not covered, accepted: a repo config planted in the session's own folder (core.fsmonitor,
 // diff.external, a textconv driver) can still make git run a helper, as in Claude Code.
 
+// A local:// target (omp's session-local store, where plan files and reply drafts are written; docs:
+// resolve-tool-runtime.md, tools/write.md). The docs do not say how the resolver treats a leading
+// slash, encoded dots or control characters, so the gate accepts only plain name segments (letters,
+// digits, dot, underscore, hyphen; not starting with a dot) separated by single slashes.
+const LOCAL_TARGET = /^local:\/\/[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/
+export function isLocalTarget(path: unknown): path is string {
+  return typeof path === "string" && path.length <= 200 && LOCAL_TARGET.test(path)
+}
+
+// The one command with a file argument for `wc`: the length of a reply draft. It is matched as a whole, byte for byte,
+// so nothing can be added to it. omp's shell serves local:// paths to its own in-process `wc`.
+const COUNT_DRAFT = "wc -m "
+const isDraftCount = (command: string) => command.startsWith(COUNT_DRAFT) && isLocalTarget(command.slice(COUNT_DRAFT.length))
+
 const HELPER_KEYS = new Set(["pty", "notify", "name", "ready"])
 const MAX_COMMAND = 1000
 const MAX_COUNT = 100 // git log, rev-list and the gh list commands
@@ -418,11 +432,11 @@ const READERS: Record<string, Spec> = {
 // ---------------------------------------------------------------------------------------------
 // Searching
 
-// Shown in every refusal of a search (shell, grep and glob tools, directory or pattern reads). It names lookup agents that
-// exist (agents/ holds codebase-locator, codebase-analyzer and Explore; scout is omp's built-in) and says not to retry, so
+// Shown in every refusal of a search (shell, grep and glob tools, directory or pattern reads). It names the lookup agents that
+// exist (agents/ holds codebase-locator and Explore; scout and sonic are omp's built-ins) and says not to retry, so
 // the main agent spawns a worker once instead of looping on another way to search.
 export const SEARCH_HELP =
-  "The main agent does not search file names or contents: hand the lookup to a small worker subagent through the task tool, agent `codebase-locator` (where things live), `Explore` or `scout` (broad searches) or `codebase-analyzer` (how code works), and use its answer. Do not retry this search with another tool, flag or shell form; read a file only to check a worker's result or a path the user or a worker named."
+  "The main agent does not search file names or contents: hand every lookup, even a single named path, to a small lookup subagent through the task tool: `scout` or `sonic` (generic lookup), `codebase-locator` or `Explore` (locate or search), and use its answer. Do not retry this search in the main session with another tool, flag or shell form: delegating it is the next step. The gate allows plain-file reads, but read only worker-named skill text/result evidence files and hand-backs; never reread source."
 
 const SEARCH_COMMANDS = new Set(["grep", "egrep", "fgrep", "rgrep", "zgrep", "zegrep", "zfgrep", "bzgrep", "xzgrep", "rg", "ripgrep", "ag", "ack", "ack-grep", "pt", "sift", "ugrep", "ug", "find", "gfind", "fd", "fdfind", "locate", "mlocate", "plocate", "slocate", "tree", "fzf", "ast-grep", "sg", "semgrep", "ctags"])
 const WRAPPERS = new Set(["env", "command", "xargs", "sudo", "doas", "nice", "ionice", "time", "exec", "nohup", "setsid", "builtin", "timeout", "stdbuf", "watch"])
@@ -517,6 +531,7 @@ export function badBashInput(input: unknown): string | undefined {
     const t = input.timeout
     if (typeof t !== "number" || !Number.isFinite(t) || t < 1 || t > 60) return `timeout ${q(String(t))} must be a number from 1 to 60`
   }
+  if (isDraftCount(command)) return undefined
   const segs = scan(command)
   if (typeof segs === "string") return `${segs} is not allowed`
   const judged = segs.map((s) => judge(s.words))

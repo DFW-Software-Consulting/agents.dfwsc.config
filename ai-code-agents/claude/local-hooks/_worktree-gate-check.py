@@ -29,8 +29,8 @@ prints nothing (allow).
 
 A bare repository given as GIT_DIR is denied for a checkout-changing command.
 Documented gaps (all fail open): `bash -c` nesting deeper than 3, aliases,
-xargs/find -exec/ssh wrappers, text fed to a shell (`| bash`) and lines over
-about 128 KB are not followed.
+xargs/find -exec/ssh wrappers and text fed to a shell (`| bash`)
+are not followed.
 
 Env: CMD (the command), CWD (payload cwd, may be empty), GATE_HOME.
 """
@@ -92,8 +92,11 @@ def judged(cmd, cwd, home):
     try:
         entries = cd.walk(cmd, cwd, home=home)
     except cd.Budget:
-        entries = [e for e in cd.cheap_commands(cmd) if e["sub"] in cd.scan.MUTATING and mutating(e)]
-        return [("unknown", "the line has too many commands to analyse", e["sub"]) for e in entries[:1]]
+        for e in cd.cheap_gates(cmd):
+            if (e["kind"] == "git" and e["sub"] in cd.scan.MUTATING and mutating(e)) \
+                    or (e["kind"] == "body" and cd.body_guarded(e, "worktree")):
+                return [("unknown", "the line has too many commands to analyse", e["sub"] or "command")]
+        return []
     for c in entries:
         if c["kind"] == "body":
             if cd.body_guarded(c, "worktree"):
@@ -116,16 +119,35 @@ def judged(cmd, cwd, home):
     return out
 
 
-def read_command():
-    """The command: stdin when the shell gate sets CMD_STDIN (the system limits the length of one environment string)."""
+def read_input():
+    """(command, cwd). With CMD_STDIN=1 the shell gate sends `cwd NUL command` on stdin: the
+    system limits the length of one environment string. Otherwise the CMD and CWD variables."""
     if os.environ.get("CMD_STDIN") == "1":
-        return os.fsdecode(sys.stdin.buffer.read())
-    return os.environ.get("CMD", "")
+        cwd, _nul, cmd = os.fsdecode(sys.stdin.buffer.read()).partition("\0")
+        return cmd, cwd
+    return os.environ.get("CMD", ""), os.environ.get("CWD", "")
+
+
+def arm_deadline(concerns, answer):
+    """_deadline.arm, when that module is there."""
+    try:
+        import importlib.util
+        sys.dont_write_bytecode = True   # nothing is left next to the hooks
+        spec = importlib.util.spec_from_file_location(
+            "_deadline", os.path.join(os.path.dirname(os.path.abspath(__file__)), "_deadline.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    except Exception:
+        return
+    mod.arm(concerns, mod.deny_json(answer[0]) if isinstance(answer, tuple) else answer)
 
 
 def main():
+    cmd, cwd = read_input()
+    arm_deadline(lambda: "git" in cmd and any(w in cmd for w in cd.scan.MUTATING),
+                 "unknown\tthe line is too large to analyse in time\tcommand\n")
     try:
-        for state, what, sub in judged(read_command(), os.environ.get("CWD", ""),
+        for state, what, sub in judged(cmd, cwd,
                                        os.environ.get("GATE_HOME", "")):
             print(f"{state}\t{what}\t{sub}")
     except Exception:

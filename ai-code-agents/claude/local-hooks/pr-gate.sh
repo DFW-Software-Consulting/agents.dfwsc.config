@@ -23,7 +23,8 @@
 # the text whatever the directory; template, placeholder and size rules are
 # skipped (the secret rule also runs in the skipped forms). Without _cmd_dirs.py
 # the previous literal-directory scan runs. Only read-only git queries, inside a small time budget, no network.
-# Fails open: bad input, missing jq/python3/git, an unparseable command, any error.
+# Bad input, missing jq/python3 or a failed checker deny what could be a gh create or edit and
+# allow the rest; missing git or an unparseable command allows.
 #
 # Config (data only, never sourced): ${CLAUDE_GIT_GATES_CONF:-~/.claude/git-gates.conf};
 # see git-gates.conf.example. Escape hatch: CLAUDE_PR_GATE=off.
@@ -32,18 +33,29 @@ export PYTHONDONTWRITEBYTECODE=1
 # Text goes to grep and jq through process substitution, never a pipe or here-string: under
 # pipefail an early match can read as no match, and a here-string may need a temp file.
 payload="$(cat)"
-command -v jq >/dev/null 2>&1 || exit 0
-jq -e 'type == "object"' >/dev/null 2>&1 < <(printf '%s' "$payload" 2>/dev/null) || exit 0
+_gate_dir="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" 2>/dev/null && pwd)"
+source "$_gate_dir/_gate-common.sh" 2>/dev/null
+# What cannot be judged is denied when it could concern this gate, else allowed.
+cannot_judge() {  # WHY TEXT
+  [ "${CLAUDE_PR_GATE:-on}" = "off" ] && exit 0
+  gate_has "$2" gh 'pr|issue' 'create|edit' && gate_fault_deny pr-gate "$1"
+  exit 0
+}
+command -v jq >/dev/null 2>&1 || cannot_judge "jq is missing" "$(gate_raw "$payload")"
+jq -e 'type == "object"' >/dev/null 2>&1 < <(printf '%s' "$payload" 2>/dev/null) \
+  || cannot_judge "the hook payload could not be read" "$(gate_raw "$payload")"
 
-command_str="$(jq -r '.tool_input.command // empty' < <(printf '%s' "$payload" 2>/dev/null) 2>/dev/null)"
+command_str="$(jq -r '.tool_input.command // empty' < <(printf '%s' "$payload" 2>/dev/null) 2>/dev/null)" \
+  || cannot_judge "the hook payload could not be read" "$(gate_raw "$payload")"
 [ -n "$command_str" ] || exit 0
 # Cheap prefilter: needs a `gh` word.
 grep -qw gh < <(printf '%s' "$command_str" 2>/dev/null) || exit 0
-command -v python3 >/dev/null 2>&1 || exit 0
+command -v python3 >/dev/null 2>&1 || cannot_judge "python3 is missing" "$command_str"
 command -v git >/dev/null 2>&1 || exit 0
 [ "${CLAUDE_PR_GATE:-on}" = "off" ] && exit 0
 
-_gate_dir="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" 2>/dev/null && pwd)"
 cwd="$(jq -r '.cwd // empty' < <(printf '%s' "$payload" 2>/dev/null) 2>/dev/null)"
-CMD_STDIN=1 CWD="$cwd" python3 "$_gate_dir/_pr-gate-check.py" 2>/dev/null < <(printf '%s' "$command_str" 2>/dev/null) || true
+out="$(CMD_STDIN=1 python3 "$_gate_dir/_pr-gate-check.py" 2>/dev/null < <(printf '%s\0%s' "$cwd" "$command_str" 2>/dev/null))" \
+  || cannot_judge "the pr-gate checker could not run" "$command_str"
+[ -n "$out" ] && printf '%s\n' "$out"
 exit 0

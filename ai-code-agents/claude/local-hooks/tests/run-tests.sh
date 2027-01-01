@@ -670,6 +670,15 @@ large_base="$(bash_payload '')"
 large_gate "long input: delegation gate denies a file write" deny "$gate" "$large_base" "echo hi > somefile"
 large_gate "long input: delegation gate denies a test run" deny "$gate" "$large_base" "npm test"
 large_gate "long input: delegation gate allows a listing" allow "$gate" "$large_base" "ls -la"
+source "$here/_cannot-judge.sh"
+large_cwd="$(jq -r .cwd <<<"$large_base")"
+pad="$(printf 'git status; %.0s' {1..400})"
+check "over the budget: a write inside a wrapper body denied" deny "$gate" "$(bash_payload "${pad}bash -c 'echo hi > somefile'")"
+check "over the budget: a test run inside a wrapper body denied" deny "$gate" "$(bash_payload "${pad}bash -c 'npm test'")"
+check "over the budget: a listing inside a wrapper body allowed" allow "$gate" "$(bash_payload "${pad}bash -c 'ls'")"
+timed_gate "2 MB of words then a file write denied" deny "$hooks/delegate-gate.sh" "$large_cwd" "echo " "git " "; echo hi > somefile"
+timed_gate "2 MB of commands then a file write denied" deny "$hooks/delegate-gate.sh" "$large_cwd" "" "true; " "echo hi > somefile"
+timed_gate "2 MB harmless line allowed" allow "$hooks/delegate-gate.sh" "$large_cwd" "ls -d " "x " ""
 
 
 echo

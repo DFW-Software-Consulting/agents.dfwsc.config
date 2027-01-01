@@ -48,6 +48,6 @@ case "$command_str" in *git*|*gh*) ;; *) exit 0 ;; esac
 command -v python3 >/dev/null 2>&1 || exit 0
 command -v git >/dev/null 2>&1 || exit 0
 
-out="$(GATE_OFF_NOTE="$off_note" CMD_STDIN=1 CWD="$cwd" python3 -I "$_gate_dir/_public-text-check.py" 2>/dev/null < <(printf '%s' "$command_str" 2>/dev/null))" || exit 0
+out="$(GATE_OFF_NOTE="$off_note" CMD_STDIN=1 python3 -I "$_gate_dir/_public-text-check.py" 2>/dev/null < <(printf '%s\0%s' "$cwd" "$command_str" 2>/dev/null))" || exit 0
 [ -n "$out" ] && printf '%s\n' "$out"
 exit 0

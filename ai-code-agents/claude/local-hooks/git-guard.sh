@@ -20,9 +20,11 @@
 # like, and in text fed to a shell (`x | bash`, a here-string or here-document)
 # are judged too. The rules that need no repository always apply; with an
 # unknown directory the default-branch rule denies a push naming main or
-# master or no destination. A line over the analysis budget keeps only the
-# rules that need no repository. Runs only read-only git queries. Fails open:
-# bad input, missing jq/python3, an unparseable top-level command.
+# master or no destination. A line over the analysis budget is not analysed: every
+# push on it that is not a dry run is denied, as are the rules that need no
+# repository. Runs only read-only git queries. When it cannot judge (bad input,
+# missing jq/python3, failed checker) it denies what could concern it and allows
+# the rest. An unparseable top-level command is allowed.
 # Escape hatch: CLAUDE_GIT_GUARD=off, or touch ~/.claude/git-guard.off (path
 # overridable with CLAUDE_GIT_GUARD_OFF_FILE); the off-file expires after 12
 # hours (see _gate-common.sh). If _gate-common.sh is missing the guard stays ON.
@@ -31,15 +33,6 @@ export PYTHONDONTWRITEBYTECODE=1
 # Text goes to grep and jq through process substitution, never a pipe or here-string: under
 # pipefail an early match can read as no match, and a here-string may need a temp file.
 payload="$(cat)"
-command -v jq >/dev/null 2>&1 || exit 0
-jq -e 'type == "object"' >/dev/null 2>&1 < <(printf '%s' "$payload" 2>/dev/null) || exit 0
-
-command_str="$(jq -r '.tool_input.command // empty' < <(printf '%s' "$payload" 2>/dev/null) 2>/dev/null)"
-[ -n "$command_str" ] || exit 0
-# Cheap prefilter: no `git` word, nothing to judge.
-grep -qw git < <(printf '%s' "$command_str" 2>/dev/null) || exit 0
-command -v python3 >/dev/null 2>&1 || exit 0
-
 _gate_dir="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" 2>/dev/null && pwd)"
 GG_OFF_FILE="${CLAUDE_GIT_GUARD_OFF_FILE:-$HOME/.claude/git-guard.off}"
 if source "$_gate_dir/_gate-common.sh" 2>/dev/null; then
@@ -48,13 +41,31 @@ else
   # Shared file unavailable: behave as guard ON.
   gg_off_state() { echo none; }
 fi
+# What cannot be judged is denied when it could concern this gate, else allowed.
+cannot_judge() {  # WHY TEXT
+  [ "${CLAUDE_GIT_GUARD:-on}" = "off" ] && exit 0
+  [ "$(gg_off_state)" = "fresh" ] && exit 0
+  gate_has "$2" git 'push|--no-verify|hooksPath|HUSKY|SKIP=|commit' && gate_fault_deny git-guard "$1"
+  exit 0
+}
+command -v jq >/dev/null 2>&1 || cannot_judge "jq is missing" "$(gate_raw "$payload")"
+jq -e 'type == "object"' >/dev/null 2>&1 < <(printf '%s' "$payload" 2>/dev/null) \
+  || cannot_judge "the hook payload could not be read" "$(gate_raw "$payload")"
+
+command_str="$(jq -r '.tool_input.command // empty' < <(printf '%s' "$payload" 2>/dev/null) 2>/dev/null)" \
+  || cannot_judge "the hook payload could not be read" "$(gate_raw "$payload")"
+[ -n "$command_str" ] || exit 0
+# Cheap prefilter: no `git` word, nothing to judge.
+grep -qw git < <(printf '%s' "$command_str" 2>/dev/null) || exit 0
+command -v python3 >/dev/null 2>&1 || cannot_judge "python3 is missing" "$command_str"
 [ "${CLAUDE_GIT_GUARD:-on}" = "off" ] && exit 0
 off_state="$(gg_off_state)"
 [ "$off_state" = "fresh" ] && exit 0
 
 cwd="$(jq -r '.cwd // empty' < <(printf '%s' "$payload" 2>/dev/null) 2>/dev/null)"
-hit="$(CMD_STDIN=1 CWD="$cwd" GATE_HOME="$HOME" \
-  python3 "$_gate_dir/_git-guard-check.py" 2>/dev/null < <(printf '%s' "$command_str" 2>/dev/null))" || exit 0
+hit="$(CMD_STDIN=1 GATE_HOME="$HOME" \
+  python3 "$_gate_dir/_git-guard-check.py" 2>/dev/null < <(printf '%s\0%s' "$cwd" "$command_str" 2>/dev/null))" \
+  || cannot_judge "the git-guard checker could not run" "$command_str"
 [ -n "$hit" ] || exit 0
 rule="${hit%%$'\t'*}"
 why="${hit#*$'\t'}"

@@ -509,7 +509,7 @@ def judge_gh(e):
     """(hit or None, True when it is a `gh pr merge`)."""
     pos, flags = parse_gh(e["args"])
     base = e.get("dir") if e.get("state") == "known" else None
-    base = base or os.environ.get("CWD") or None
+    base = base or PAYLOAD_CWD or None
     if pos and (unsure(pos[0]) or (pos[0] in ("pr", "alias") and len(pos) > 1 and unsure(pos[1]))):
         return ("merge-dynamic", "a word that names the gh command (group, subcommand or alias) is a variable, "
                 "substitution or glob, so the gate cannot tell whether this merges; write the command literally."), False
@@ -1141,16 +1141,31 @@ def judge(cmd, cwd, tool, fpath):
     return tripwire_bash(cmd, cwd) or judge_bash(cmd, cwd, 0)
 
 
+def cheap_bodies(entries, cwd, depth=0):
+    """The wrapper bodies of a line that was not analysed, nested ones included (3 deep), as
+    script_hits wants them: a script they run is still read."""
+    out = []
+    for e in entries:
+        if e["kind"] == "body":
+            out.append((e["text"], cwd))
+            if depth < 2:
+                out.extend(cheap_bodies(cd.cheap_gates(e["text"]), cwd, depth + 1))
+    return out
+
+
 def judge_bash(cmd, cwd, depth):
     bodies = []
     try:
         entries = cd.walk(cmd, cwd)
         try:
-            bodies = cd.trace(cmd, cwd)[1]
+            bodies = cd.trace(cmd, cwd, strict=True)[1]
+        except cd.Budget:
+            raise
         except Exception:
             bodies = []
     except cd.Budget:
         entries = cd.cheap_gates(cmd)
+        bodies = cheap_bodies(entries, cwd)
     if CONFIG_ENV.search(cmd) and any(e["kind"] == "gh" for e in entries):
         return ("merge-config", "this line sets GH_CONFIG_DIR or XDG_CONFIG_HOME next to a gh call, so the aliases the "
                 "gate reads may not be the ones gh uses; run gh without redirecting its config.")
@@ -1167,7 +1182,7 @@ def judge_bash(cmd, cwd, depth):
             hit, is_merge = judge_gh(e)
             if not hit and not is_merge and (parse_gh(e["args"])[0][:1] == ["api"] or command_word(e["args"]) == "api"):
                 base = e.get("dir") if e.get("state") == "known" else None
-                hit = judge_api_strict(e["args"], base or os.environ.get("CWD") or None)
+                hit = judge_api_strict(e["args"], base or PAYLOAD_CWD or None)
             if hit:
                 return hit
     w, ran = script_hits(cmd, cwd, bodies)
@@ -1189,19 +1204,42 @@ def judge_bash(cmd, cwd, depth):
     return None
 
 
-def read_command():
-    """The command: stdin when the shell gate sets CMD_STDIN (the system limits the length of one environment string)."""
+PAYLOAD_CWD = ""   # the payload's working directory, set by main()
+
+
+def read_input():
+    """(command, cwd). With CMD_STDIN=1 the shell gate sends `cwd NUL command` on stdin: the
+    system limits the length of one environment string. Otherwise the CMD and CWD variables."""
     if os.environ.get("CMD_STDIN") == "1":
-        return os.fsdecode(sys.stdin.buffer.read())
-    return os.environ.get("CMD", "")
+        cwd, _nul, cmd = os.fsdecode(sys.stdin.buffer.read()).partition("\0")
+        return cmd, cwd
+    return os.environ.get("CMD", ""), os.environ.get("CWD", "")
+
+
+def arm_deadline(concerns, answer):
+    """_deadline.arm, when that module is there."""
+    try:
+        import importlib.util
+        sys.dont_write_bytecode = True   # nothing is left next to the hooks
+        spec = importlib.util.spec_from_file_location(
+            "_deadline", os.path.join(os.path.dirname(os.path.abspath(__file__)), "_deadline.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    except Exception:
+        return
+    mod.arm(concerns, mod.deny_json(answer[0]) if isinstance(answer, tuple) else answer)
 
 
 def main():
-    cmd = read_command()
+    global PAYLOAD_CWD
+    cmd, PAYLOAD_CWD = read_input()
     fpath = os.environ.get("FILE_PATH", "")
     tool = os.environ.get("TOOL", "Bash")
+    arm_deadline(lambda: any(w in (cmd + " " + fpath).lower()
+                             for w in ("merge", "enqueue", "alias", "graphql", ".jsonl", ".omp")),
+                 "too-large\tmerge-gate could not judge this command in time; run it as its own short command.\n")
     try:
-        hit = judge(cmd, os.environ.get("CWD", ""), tool, fpath)
+        hit = judge(cmd, PAYLOAD_CWD, tool, fpath)
     except Exception as ex:
         if MERGE_TEXT.search(cmd) or ".jsonl" in cmd.lower() or ".jsonl" in fpath.lower() \
                 or ".omp" in cmd or ".omp" in fpath:

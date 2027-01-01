@@ -117,7 +117,9 @@ a dry-run notice. Register only after updating the live checkout; see hooks-ship
 - git: worktree-gate, git-guard, checks-gate, commit-gate, pr-gate, context-docs-start, behavior-doc-reminder, run-checks, git-facts, gh-repo. gh: optional visibility lookup in public-repo-text-gate.
 
 ## Design rules (the gate scripts)
-- Fail open: malformed input, a missing tool or an undeterminable state exits 0 with no output (a missing `_gate-common.sh` keeps the gate on).
+- Fail open: malformed input, a missing tool or an undeterminable state exits 0 with no output (a missing `_gate-common.sh` keeps the gate on). Exception: git-guard, commit-gate, checks-gate, pr-gate and merge-gate deny a call that could concern them when jq, python3 or the checker fails (the first four also for an unreadable payload), and allow the rest.
+- Time: a hook that passes the host's timeout does not block the call (Claude Code's default for a command hook is 600 s; the omp bridge gives each script 10 s). A checker therefore answers for itself after 6 s (`_deadline.py`): deny when the command could concern the gate. Keep searches linear in the command's length.
+- A line over the walker's analysis budget is "not analysed", never "no directory": it may only make a decision stricter (git-guard denies every push on it that is not a dry run).
 - Deny output is built with a JSON encoder, not string concatenation.
 - Gates never modify a repository; git is only queried.
 - Long input gets the same answer as short input. Under `pipefail`, never pipe text into a reader that can stop early (`grep -q`, `-m`, `head`, `jq -e`): use `grep -q PATTERN < <(printf '%s' "$text" 2>/dev/null)`. In merge, push, commit and public-text gates feed jq the payload the same way, not by here-string. Give a checker the command on stdin (`CMD_STDIN=1`), never in an environment variable or argument, and cut reason text before `jq --arg`.

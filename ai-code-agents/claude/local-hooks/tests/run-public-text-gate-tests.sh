@@ -421,6 +421,8 @@ out="$(printf '%s' "$(bp "git commit -m \"$long 10.8.8.8\"")" | $gate)"
 elapsed=$(( $(date +%s) - start ))
 [ "$elapsed" -le 3 ]; ok "catastrophic PATTERN returns within 3 seconds (${elapsed}s)" $?
 grep -q '"deny"' <<<"$out" && grep -q 'IP address' <<<"$out"; ok "built-in detectors still deny after pattern budget" $?
+out="$(printf '%s' "$(bp "git commit -m \"$long\"")" | $gate)"
+grep -q '"deny"' <<<"$out"; ok "a configured pattern that cannot finish in time denies" $?
 cp "$work/gate.conf.bak2" "$work/gate.conf"
 
 # --- git remote forms: user@ skipped, host still judged ---
@@ -527,6 +529,11 @@ large_base="$(bp '')"
 large_gate "long input: private text in a commit message denied" deny "$gate" "$large_base" "$bad_cmd"
 large_gate "long input: no temp files, still denied" deny "without_temp_files $hooks/public-repo-text-gate.sh" "$large_base" "$bad_cmd"
 large_gate "long input: ordinary commit message allowed" allow "$gate" "$large_base" 'git commit -m "tidy wording"'
+source "$here/_cannot-judge.sh"
+large_cwd="$(jq -r .cwd <<<"$large_base")"
+timed_gate "2 MB of git words then a private commit message denied" deny "$hooks/public-repo-text-gate.sh" "$large_cwd" "echo " "git " "; $bad_cmd"
+timed_gate "2 MB of commands then a private commit message denied" deny "$hooks/public-repo-text-gate.sh" "$large_cwd" "" "true; " "$bad_cmd"
+timed_gate "2 MB harmless line allowed" allow "$hooks/public-repo-text-gate.sh" "$large_cwd" "git log --grep " "x " ""
 
 
 echo; echo "passed: $pass, failed: $fail"

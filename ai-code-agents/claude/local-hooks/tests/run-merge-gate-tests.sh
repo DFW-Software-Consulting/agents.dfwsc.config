@@ -885,6 +885,20 @@ large_gate "long input: read-only gh call allowed" allow "$gate" "$large_none" "
 large_gate "long input: no temp files, still denied" deny "without_temp_files $hooks/merge-gate.sh" "$large_none" "$MM"
 large_gate "long input: jq and python missing, still denied" deny "env PATH=$HOME/nojq $(command -v bash) $hooks/merge-gate.sh" "$large_none" "$MM"
 large_gate "very long flag: the denial is still produced" deny "$gate" "$large_none" "$MM --$(head -c 200000 /dev/zero | tr '\0' x)"
+# a line over the analysis budget still reads the scripts its wrapper bodies run
+pad="$(printf 'git status; %.0s' {1..400})"
+check "over the budget: a script holding a merge, run from inside bash -c" deny "$(ba "${pad}bash -c 'bash $T/do.sh'")"
+check "over the budget: a clean script run from inside bash -c" allow "$(ba "${pad}bash -c 'bash $T/clean.sh'")"
+# out of time: what could be a merge is denied, the rest allowed
+out_of_time="env CLAUDE_GATE_DEADLINE=0.000001 bash $hooks/merge-gate.sh"
+saved_gate="$gate"; gate="$out_of_time"
+check "out of time: an approved merge is denied" deny "$(bp "$MM" "$tr_ok")"
+check "out of time: an ordinary command is allowed" allow "$(bp "ls -la" "$tr_ok")"
+gate="$saved_gate"
+source "$here/_cannot-judge.sh"
+timed_gate "2 MB of words then an unapproved merge denied" deny "$hooks/merge-gate.sh" "$T" "echo " "gh " "; $MM"
+timed_gate "2 MB of commands then an unapproved merge denied" deny "$hooks/merge-gate.sh" "$T" "" "true; " "$MM"
+timed_gate "2 MB harmless line allowed" allow "$hooks/merge-gate.sh" "$T" "gh pr view " "x " ""
 
 
 echo

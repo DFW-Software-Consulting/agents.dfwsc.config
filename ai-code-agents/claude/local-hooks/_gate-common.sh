@@ -39,3 +39,20 @@ gate_expired_note() {
   [ "$(gate_off_file_state)" = "stale" ] || return 0
   echo "Note: the delegate-gate.off escape hatch expired (older than 12 hours) and is being ignored; touch it again to re-enable direct mode."
 }
+
+# For a gate that cannot judge a call (jq or python3 missing, unreadable payload, failed
+# checker): it denies what could concern it and allows the rest. None of this needs jq or python.
+# gate_has TEXT REGEX...: true when TEXT matches every REGEX (case-insensitive).
+gate_has() {
+  local text="$1" re
+  shift
+  for re in "$@"; do
+    grep -qiE -e "$re" < <(printf '%s' "$text" 2>/dev/null) || return 1
+  done
+}
+# The raw payload without its path fields, which are not the command.
+gate_raw() { sed -E 's/"(transcript_path|cwd|session_id)" *: *"[^"]*"//g' < <(printf '%s' "$1" 2>/dev/null); }
+# gate_fault_deny GATE WHY (both are fixed text written by the gate: no quotes or backslashes).
+gate_fault_deny() {
+  printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s (cannot-judge): %s, so this command cannot be checked. Install or repair what is missing, or run the command yourself with ! at the prompt."}}\n' "$1" "$2"
+}

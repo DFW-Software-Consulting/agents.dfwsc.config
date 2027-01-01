@@ -28,8 +28,7 @@ A line with more than about 300 git/gh/cd/shell words is not walked: a push or
 `gh pr create` anywhere on it counts as an unknown directory, otherwise it is
 silent. Known limits: a line the walker cannot parse is judged as text (a push in it is an unknown directory); a `cd` to a
 missing directory or after `false &&` is followed as if it ran (as on main);
-`bash -c`/`eval` nesting deeper than 3, git aliases and command lines over
-about 128 KB are not followed; word splitting under a changed IFS is not modelled.
+`bash -c`/`eval` nesting deeper than 3, and git aliases are not followed; word splitting under a changed IFS is not modelled.
 
 Review (REVIEW_MODE=off|warn|deny in the config; absent means off, an unrecognised value
 acts as warn): the HEAD commit also needs a recorded, passing code review, read from
@@ -526,7 +525,7 @@ def targets(cmd, cwd):
 # normal mode: wrapper prefixes and substitutions glued to a word are followed.
 
 WORDS_RE = re.compile(r"\b(?:git|gh|cd|pushd|popd|eval|bash|sh|zsh|dash|ksh)\b")
-BODY_RE = re.compile(r"\bgit\b[^;&|]*\bpush\b|\bgh\s+pr\s+create\b")
+BODY_RE = cd.Segmented((r"\bgit\b", r"\bpush\b", None), (r"\bgh\s+pr\s+create\b", None, None))
 
 
 class CannotAnalyse(str):
@@ -538,7 +537,16 @@ def _error_result(cmd, why):
     """The unknown-directory result for a push or `gh pr create` on a line that could not be
     analysed; [] (nothing to judge) when the line holds neither."""
     m = BODY_RE.search(cmd)
-    return [("pr" if m.group(0).startswith("gh") else "push", None, None, CannotAnalyse(why))] if m else []
+    kind = ("pr" if m.group(0).startswith("gh") else "push") if m else None
+    if not kind:   # spellings the text search misses: `git -C 'a;b' push`, `gh -R o/r pr create`
+        for e in cd.cheap_gates(cmd):
+            if e["kind"] == "git" and e["sub"] == "push":
+                kind = "push"
+            elif e["kind"] == "gh" and "pr" in e["args"] and "create" in e["args"]:
+                kind = "pr"
+            if kind:
+                break
+    return [(kind, None, None, CannotAnalyse(why))] if kind else []
 
 
 def analyze(cmd, cwd):
@@ -615,32 +623,48 @@ def resolved_targets(cmd, cwd):
     return known, unknown
 
 
-def read_command():
-    """The command: stdin when the shell gate sets CMD_STDIN (the system limits the length of one environment string)."""
+def read_input():
+    """(command, cwd). With CMD_STDIN=1 the shell gate sends `cwd NUL command` on stdin: the
+    system limits the length of one environment string. Otherwise the CMD and CWD variables."""
     if os.environ.get("CMD_STDIN") == "1":
-        return os.fsdecode(sys.stdin.buffer.read())
-    return os.environ.get("CMD", "")
+        cwd, _nul, cmd = os.fsdecode(sys.stdin.buffer.read()).partition("\0")
+        return cmd, cwd
+    return os.environ.get("CMD", ""), os.environ.get("CWD", "")
+
+
+def arm_deadline(concerns, answer):
+    """_deadline.arm, when that module is there."""
+    try:
+        import importlib.util
+        sys.dont_write_bytecode = True   # nothing is left next to the hooks
+        spec = importlib.util.spec_from_file_location(
+            "_deadline", os.path.join(os.path.dirname(os.path.abspath(__file__)), "_deadline.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    except Exception:
+        return
+    mod.arm(concerns, mod.deny_json(answer[0]) if isinstance(answer, tuple) else answer)
 
 
 def main():
-    cmd, cwd = read_command(), os.environ.get("CWD", "")
+    cmd, cwd = read_input()
+    arm_deadline(lambda: "push" in cmd or "create" in cmd, ("checks-gate",))
     scan.HOME = os.environ.get("GATE_HOME", "")
     seen, unknown = set(), []
     if len(WORDS_RE.findall(cmd)) > cd.MAX_CMDS:
         # Too many commands to analyse (the walker is quadratic): a push or a
         # pull-request creation on the line counts as an unknown directory.
-        m = BODY_RE.search(cmd)
-        if not m:
+        unknown = [(k, w) for k, _d, _c, w in _error_result(cmd, "a line with too many commands to analyse")]
+        if not unknown:
             return
         jobs = []
-        unknown = [("pr" if m.group(0).startswith("gh") else "push",
-                    CannotAnalyse("a line with too many commands to analyse"))]
     else:
         try:
             jobs = targets(cmd, cwd)
-            if cwd:
-                known, unknown = resolved_targets(cmd, cwd)
-                jobs += known
+            known, unknown = resolved_targets(cmd, cwd)
+            if not cwd:   # no directory at all: only a line that could not be analysed counts
+                known, unknown = [], [u for u in unknown if isinstance(u[1], CannotAnalyse)]
+            jobs += known
         except Exception:
             # An error while finding the pushes: a push on the line is an unknown directory.
             jobs = []
@@ -681,5 +705,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except Exception:
-        pass
+    except Exception as ex:
+        sys.exit(f"checks-gate: {type(ex).__name__}")   # the shell gate denies a push when this fails

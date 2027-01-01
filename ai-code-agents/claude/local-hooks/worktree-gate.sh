@@ -99,8 +99,8 @@ if [ "$tool_name" = "Bash" ] || [ -n "$command_str" ]; then
   # Cheap prefilter: no `git` word, nothing to judge.
   grep -qw git < <(printf '%s' "$command_str" 2>/dev/null) || exit 0
   command -v python3 >/dev/null 2>&1 || exit 0
-  hits="$(CMD_STDIN=1 CWD="$cwd" GATE_HOME="$HOME" \
-    python3 -B "$_gate_dir/_worktree-gate-check.py" 2>/dev/null < <(printf '%s' "$command_str" 2>/dev/null))" || exit 0
+  hits="$(CMD_STDIN=1 GATE_HOME="$HOME" \
+    python3 -B "$_gate_dir/_worktree-gate-check.py" 2>/dev/null < <(printf '%s\0%s' "$cwd" "$command_str" 2>/dev/null))" || exit 0
   [ -n "$hits" ] || exit 0
   # `pull` is allowed on purpose (it is not in the scanner's list) so the
   # primary checkout's main can be fast-forwarded.

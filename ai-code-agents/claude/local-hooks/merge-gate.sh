@@ -102,9 +102,9 @@ emit_deny() {  # RULE WHY
 cwd="$(jq -r '.cwd // empty' < <(printf '%s' "$payload" 2>/dev/null) 2>/dev/null)"
 session="$(jq -r '.session_id // empty' < <(printf '%s' "$payload" 2>/dev/null) 2>/dev/null)"
 transcript="$(jq -r '.transcript_path // empty' < <(printf '%s' "$payload" 2>/dev/null) 2>/dev/null)"
-hit="$(TOOL="$tool" CMD_STDIN=1 FILE_PATH="$file_path" CWD="$cwd" SESSION_ID="$session" \
+hit="$(TOOL="$tool" CMD_STDIN=1 FILE_PATH="$file_path" SESSION_ID="$session" \
   TRANSCRIPT="$transcript" GATE_HOME="$HOME" \
-  python3 "$_gate_dir/_merge-gate-check.py" 2>/dev/null < <(printf '%s' "$command_str" 2>/dev/null))"
+  python3 "$_gate_dir/_merge-gate-check.py" 2>/dev/null < <(printf '%s\0%s' "$cwd" "$command_str" 2>/dev/null))"
 rc=$?
 if [ "$rc" -ne 0 ]; then
   # The checker could not run at all (missing or broken file): fail closed on merge-looking text only.

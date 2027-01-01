@@ -21,7 +21,7 @@
 # This gate has its own walker so the shared scanner stays unchanged; the variable
 # handling is meant to move into the shared scanner in a follow-up.
 # Known limits: bash -c/eval nesting over 3 levels (a line the walker cannot parse that holds a push is an unknown directory),
-# git aliases, find -exec/ssh wrappers and lines over ~128 KB are not
+# git aliases and find -exec/ssh wrappers are not
 # followed; a `cd` to a missing directory or after `false &&` is followed as if
 # it ran (as before); word splitting under a changed IFS is not modelled.
 #
@@ -33,23 +33,34 @@
 #   MODE=warn|deny (default warn), DENY_AFTER=YYYY-MM-DD (deny from that date).
 #   REVIEW_MODE=off|warn|deny (default off; its own mode, a deny in either part denies).
 # warn prints a systemMessage plus additionalContext and allows; deny denies.
-# Fails open on any problem. Escape hatch: CLAUDE_CHECKS_GATE=off.
+# Bad input, missing jq/python3 or a failed checker deny what could be a push or a new PR and
+# allow the rest. Escape hatch: CLAUDE_CHECKS_GATE=off.
 set -uo pipefail
 export PYTHONDONTWRITEBYTECODE=1
 # Text goes to grep and jq through process substitution, never a pipe or here-string: under
 # pipefail an early match can read as no match, and a here-string may need a temp file.
 payload="$(cat)"
 [ "${CLAUDE_CHECKS_GATE:-on}" = "off" ] && exit 0
-command -v jq >/dev/null 2>&1 || exit 0
-jq -e 'type == "object"' >/dev/null 2>&1 < <(printf '%s' "$payload" 2>/dev/null) || exit 0
-command_str="$(jq -r '.tool_input.command // empty' < <(printf '%s' "$payload" 2>/dev/null) 2>/dev/null)"
+_gate_dir="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" 2>/dev/null && pwd)"
+source "$_gate_dir/_gate-common.sh" 2>/dev/null
+# What cannot be judged is denied when it could concern this gate, else allowed.
+cannot_judge() {  # WHY TEXT
+  { gate_has "$2" git push || gate_has "$2" 'gh' 'pr' 'create'; } && gate_fault_deny checks-gate "$1"
+  exit 0
+}
+command -v jq >/dev/null 2>&1 || cannot_judge "jq is missing" "$(gate_raw "$payload")"
+jq -e 'type == "object"' >/dev/null 2>&1 < <(printf '%s' "$payload" 2>/dev/null) \
+  || cannot_judge "the hook payload could not be read" "$(gate_raw "$payload")"
+command_str="$(jq -r '.tool_input.command // empty' < <(printf '%s' "$payload" 2>/dev/null) 2>/dev/null)" \
+  || cannot_judge "the hook payload could not be read" "$(gate_raw "$payload")"
 [ -n "$command_str" ] || exit 0
 # Cheap prefilter: neither `git` nor `gh` as a word.
 grep -qwE 'git|gh' < <(printf '%s' "$command_str" 2>/dev/null) || exit 0
-command -v python3 >/dev/null 2>&1 || exit 0
+command -v python3 >/dev/null 2>&1 || cannot_judge "python3 is missing" "$command_str"
 command -v git >/dev/null 2>&1 || exit 0
-_gate_dir="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" 2>/dev/null && pwd)"
 cwd="$(jq -r '.cwd // empty' < <(printf '%s' "$payload" 2>/dev/null) 2>/dev/null)"
-CMD_STDIN=1 CWD="$cwd" GATE_HOME="$HOME" \
-  python3 -B "$_gate_dir/_checks-gate-check.py" 2>/dev/null < <(printf '%s' "$command_str" 2>/dev/null) || exit 0
+out="$(CMD_STDIN=1 GATE_HOME="$HOME" \
+  python3 -B "$_gate_dir/_checks-gate-check.py" 2>/dev/null < <(printf '%s\0%s' "$cwd" "$command_str" 2>/dev/null))" \
+  || cannot_judge "the checks-gate checker could not run" "$command_str"
+[ -n "$out" ] && printf '%s\n' "$out"
 exit 0

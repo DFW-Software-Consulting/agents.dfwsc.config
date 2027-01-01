@@ -69,7 +69,7 @@ or substitution, nesting over MAX_NEST in any frame, or any failure inside the
 lexer) is one "body" entry holding the whole text: the gates judge it with
 BODY_GUARDS, so it fails closed.
 Known limits: `bash -c`/`eval` nesting deeper than 3, aliases,
-find -exec/ssh wrappers, lines over about 128 KB and word splitting under a
+find -exec/ssh wrappers and word splitting under a
 changed IFS are not followed; a command word that is, or starts with, an
 expansion (`$(echo git) push`, `"$cmd" push`, `$x git push`, `$(true)git push`) is
 not a command; the refspec of a push (`git push origin $(echo main)`) is not
@@ -130,10 +130,57 @@ TEMP_VAR = re.compile(r"^\$\{?(\w+)\}?(/[^$`*?]*)?$")
 TEMP_SUB = re.compile(r"^(?:\$\(\s*mktemp(?P<a>(?:\s+-[dq]+)*)\s*\)"
                       r"|`\s*mktemp(?P<b>(?:\s+-[dq]+)*)\s*`)(?P<tail>/[^$`*?]*)?$")
 UNESC = re.compile(r'\\(["\\$`])')
+
+class Segmented:
+    """search() for `head[^;&|]*tail`, in time linear in the text (the single regex rescans
+    the rest of its segment from every head). Each rule is (head, tail or None, unless): a
+    match needs a head, then a tail after it when one is given, in one `;&|`-free segment;
+    with `unless`, no `unless` may follow the last tail (the last head when there is no
+    tail). search() returns the leftmost match, a re.Match-like object, or None."""
+
+    class Hit:
+        def __init__(self, text):
+            self.text = text
+
+        def group(self, _n=0):
+            return self.text
+
+    def __init__(self, *rules):
+        self.rules = [tuple(re.compile(r) if r else None for r in rule) for rule in rules]
+
+    def search(self, text):
+        for seg in SEGMENT.finditer(text):
+            s, best = seg.group(), None
+            for head, tail, unless in self.rules:
+                h = head.search(s)
+                if not h:
+                    continue
+                last = h
+                if unless and not tail:
+                    for last in head.finditer(s):
+                        pass
+                if tail:
+                    last = tail.search(s, h.end())
+                    if last and unless:
+                        for last in tail.finditer(s, h.end()):
+                            pass
+                    if not last:
+                        continue
+                if unless and unless.search(s, last.end()):
+                    continue
+                if best is None or h.start() < best[0]:
+                    best = (h.start(), last.end())
+            if best:
+                return Segmented.Hit(s[best[0]:best[1]])
+        return None
+
+
+SEGMENT = re.compile(r"[^;&|]+")
 # Text of an unparseable wrapper body that makes it a guarded command.
 BODY_GUARDS = {
-    "worktree": re.compile(r"\bgit\b[^;&|]*\b(?:%s)\b" % "|".join(sorted(scan.MUTATING))),
-    "guard": re.compile(r"\bgit\b[^;&|]*(?:\bpush\b|--no-verify|hooksPath)|\b(?:HUSKY|SKIP)=[^;&|]*\bgit\b"),
+    "worktree": Segmented((r"\bgit\b", r"\b(?:%s)\b" % "|".join(sorted(scan.MUTATING)), None)),
+    "guard": Segmented((r"\bgit\b", r"\bpush\b|--no-verify|hooksPath", None),
+                       (r"\b(?:HUSKY|SKIP)=", r"\bgit\b", None)),
 }
 
 
@@ -1343,7 +1390,7 @@ def walk(cmd, cwd, home=None, _depth=0, _why=None, _temp=False, _inherit=None,
     return out
 
 
-def trace(cmd, cwd, home=None):
+def trace(cmd, cwd, home=None, strict=False):
     """(entries, bodies) for a caller that needs more than walk() reports; walk()
     itself returns exactly what it did before. entries: [(entry, env)] for every
     git/gh command (wrapper bodies included), in walk() order, where env is the
@@ -1351,11 +1398,14 @@ def trace(cmd, cwd, home=None):
     certain_env; inside a body, the body's own, plus an eval's outer ones).
     bodies: [(text, dir)] for every followed `bash -c`/`sh -c`/`eval`/`env -S`
     body (3 deep; eval's text carries its outer assignments as a prefix; dir is
-    the path in effect or None). Both are [] when the line is over budget."""
+    the path in effect or None). Both are [] when the line is over budget, unless
+    strict, which raises Budget so the caller can be stricter instead."""
     state = {"start": time.monotonic(), "count": 0, "trace": [], "bodies": []}
     try:
         walk(cmd, cwd, home, _state=state)
     except Budget:
+        if strict:
+            raise
         return [], []
     return state["trace"], state["bodies"]
 
@@ -1448,8 +1498,9 @@ def _cheap_token_lists(cmd, depth=0):
 
 def cheap_commands(cmd):
     """git commands on a line that is too big for walk(): one pass, no
-    directories (every entry's directory is unknown with reason NO_CWD), no
-    wrapper bodies. For the rules that need no directory."""
+    directories (every entry's directory is unknown with reason BUDGET_WHY: not
+    analysed, which is not the same as NO_CWD, no directory at all), no wrapper
+    bodies (cheap_gates reports those)."""
     out = []
     for toks in _cheap_token_lists(cmd):
         for i, (kind, t) in enumerate(toks):
@@ -1458,8 +1509,8 @@ def cheap_commands(cmd):
             ok, idx, _ = prefix_span(toks, i)
             if not ok:
                 continue
-            r = git_target(words_after(toks, i + 1), None, NO_CWD, False, {}, set())
-            out.append(_entry("git", None, NO_CWD, False, sub=r["sub"], args=r["rest"], pre=r["pre"],
+            r = git_target(words_after(toks, i + 1), None, BUDGET_WHY, False, {}, set())
+            out.append(_entry("git", None, BUDGET_WHY, False, sub=r["sub"], args=r["rest"], pre=r["pre"],
                               redirect=r["redirect"], env=prefix_env(toks, idx), config=r["config"]))
     return out
 
@@ -1513,10 +1564,10 @@ def fed_texts(cmd):
 # unknown_denial and body_guarded keys "commit", "pr", "pr_create", "text".
 # ======================================================================
 BODY_GUARDS.update({
-    "commit": re.compile(r"\bgit\b[^;&|]*\bcommit\b(?![^;&|]*--dry-run)"),
-    "pr": re.compile(r"\bgh\b\s+(?:pr|issue)\b[^;&|]*\b(?:create|edit|comment|review)\b"),
-    "pr_create": re.compile(r"\bgh\b\s+pr\s+create\b(?![^;&|]*(?:--web|--fill|--template))"),
-    "text": re.compile(r"\bgit\b[^;&|]*\b(?:commit|tag)\b|\bgh\b\s+(?:pr|issue)\b"),
+    "commit": Segmented((r"\bgit\b", r"\bcommit\b", "--dry-run")),
+    "pr": Segmented((r"\bgh\b\s+(?:pr|issue)\b", r"\b(?:create|edit|comment|review)\b", None)),
+    "pr_create": Segmented((r"\bgh\b\s+pr\s+create\b", None, "--web|--fill|--template")),
+    "text": Segmented((r"\bgit\b", r"\b(?:commit|tag)\b", None), (r"\bgh\b\s+(?:pr|issue)\b", None, None)),
 })
 # merge-gate.sh: any text that can merge a pull request (gh pr merge, the GraphQL merge
 # mutations, the merge endpoints, gh alias set/import). Used for unparseable bodies and

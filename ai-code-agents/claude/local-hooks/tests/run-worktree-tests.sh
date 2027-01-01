@@ -397,6 +397,14 @@ large_base="$(bp '' "$primary")"
 large_gate "long input: commit in the primary checkout denied" deny "$gate" "$large_base" "git commit -m x"
 large_gate "long input: no temp files, still denied" deny "without_temp_files $hooks/worktree-gate.sh" "$large_base" "git commit -m x"
 large_gate "long input: read-only git call allowed" allow "$gate" "$large_base" "git status"
+source "$here/_cannot-judge.sh"
+large_cwd="$(jq -r .cwd <<<"$large_base")"
+pad="$(printf 'git status; %.0s' {1..400})"
+check "over the budget: a commit inside a wrapper body denied" deny "$(bp "${pad}bash -c 'git commit -m x'" "$primary")"
+check "over the budget: a read-only wrapper body allowed" allow "$(bp "${pad}bash -c 'git log -1'" "$primary")"
+timed_gate "2 MB of git words then a commit denied" deny "$hooks/worktree-gate.sh" "$large_cwd" "echo " "git " "; git commit -m x"
+timed_gate "2 MB of commands then a commit denied" deny "$hooks/worktree-gate.sh" "$large_cwd" "" "true; " "git commit -m x"
+timed_gate "2 MB harmless line allowed" allow "$hooks/worktree-gate.sh" "$large_cwd" "git log --grep " "x " ""
 
 
 echo

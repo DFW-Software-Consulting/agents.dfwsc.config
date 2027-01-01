@@ -945,8 +945,9 @@ Details that matter:
   the evidence section (the first `Acceptance check` or `Context docs:` line) to the end, unchanged. Bad news in the
   middle of a report is therefore in the left-out part: the copy does not carry it over.
   - Sent back as before when that does not fit or there is no evidence section, when the text matches a secret
-    pattern (the commit gate's list, `.dfwsc/hooks/lib/gates/secrets.mjs`, or a bearer token; if that list cannot be
-    loaded nothing is saved), when saving fails, or when a `yield`'s `data` holds more than one string. After two
+    pattern (the commit gate's list, `.dfwsc/hooks/lib/gates/secrets.mjs`, a bearer token, a URL password or a JWT;
+    if the lists cannot be loaded nothing is saved), when omp's `read` would call the file binary (a NUL or bad UTF-8
+    in its first 8192 bytes), when a line imitates the hook's own markers, when saving fails, or when a `yield`'s `data` holds more than one string. After two
     send-backs a long report passes whole, as before. A report that is long and also fails another check is told
     about that check only, while a short copy looks possible.
   - The script judges each report once, on the original; the copy is not judged. When it is delivered, the original
@@ -956,7 +957,9 @@ Details that matter:
   - The original: after a `yield`, omp's session file still holds it in the tool call. After a plain final message
     omp keeps only the short copy, so the saved file is the only full one.
   - Files older than 14 days are removed the next time one is saved.
-  - Limits: a file with very long lines may be cut by the read tool; not run with a real model.
+  - The marker says when a left-out line is over 768 bytes (`read PATH:raw:N-N` reads it uncut, up to 50 KB) and
+    when one read cannot return the whole range. These are omp 19.8.15's defaults; a lowered
+    `tools.outputMaxColumns` cuts more than the marker says. Not run with a real model.
 - A Stop continuation is not a prompt. omp feeds the continuation text back to `before_agent_start` as the
   prompt; the Stop handler remembers the exact text it returned and the next prompt of that session equal to it
   (once) skips the prompt scripts, so the reminders are not repeated and the completion-gate baseline the Stop

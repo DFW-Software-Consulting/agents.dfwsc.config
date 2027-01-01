@@ -935,16 +935,24 @@ Details that matter:
   continuation and returns the corrected message to the parent (session r11). The script's cap of two and a
   bridge cap of two per subagent end it; an aborted or errored turn, a turn with tool calls, a main session and
   any failure are skipped or let through with a warning.
-- A long report (`report-overflow.ts`, omp only; Claude Code still sends it back). When `handback-gate.sh` faults
-  a report for length and nothing else (it is asked a second time with no limit, so every other check ran on the full
-  original), the full text is saved to `${XDG_STATE_HOME:-~/.local/state}/dfwsc-handback/s-<session>/report-*.md`
-  (folders 0700, files 0600, outside any repository) and a copy within the limit goes on. It starts with a line
-  saying a hook shortened it, with the size and path, and keeps verbatim the `Acceptance check` section, the
-  `Context docs:` line, not met, not verified, blocked, denied, failed and open-question lines, and as much of the
-  start as fits. The report is sent back as before when those do not fit, when the text matches the commit gate's
-  secret patterns, when saving fails, or when a `yield`'s `data` holds more than one string. A report that is long
-  and also fails another check is told about that check only.
-  - A `yield`'s `data` is replaced in `tool_call`; a plain final message in `assistant_message`, before omp keeps it.
+- A long report (`report-overflow.ts`, omp only; Claude Code still sends it back). **This changes what the main
+  session sees.** When `handback-gate.sh` faults a report for length and nothing else, the full text is saved to
+  `${XDG_STATE_HOME:-~/.local/state}/dfwsc-handback/s-<session>/report-*.md` (folders 0700, files 0600, outside any
+  repository) and a copy within the limit goes on. The copy is whole pieces of the original, picked by position and
+  never by wording: a first line saying a hook shortened it, with the size, path and the read call for what is left
+  out; the start of the report up to a line boundary; one marker with the left-out line range, count and headings,
+  saying that part was NOT checked for problems and must be read before the work is called done; and everything from
+  the evidence section (the first `Acceptance check` or `Context docs:` line) to the end, unchanged. Bad news in the
+  middle of a report is therefore in the left-out part: the copy does not carry it over.
+  - Sent back as before when that does not fit or there is no evidence section, when the text matches a secret
+    pattern (the commit gate's list, `.dfwsc/hooks/lib/gates/secrets.mjs`, or a bearer token; if that list cannot be
+    loaded nothing is saved), when saving fails, or when a `yield`'s `data` holds more than one string. After two
+    send-backs a long report passes whole, as before. A report that is long and also fails another check is told
+    about that check only, while a short copy looks possible.
+  - The script judges each report once, on the original; the copy is not judged. When it is delivered, the original
+    is run once more with no length limit so the script records the pass and resets its send-back count.
+  - A `yield`'s `data` is replaced in `tool_call`; a plain final message in `assistant_message`, before omp keeps it
+    (`turn_end` then uses the verdict already given).
   - The original: after a `yield`, omp's session file still holds it in the tool call. After a plain final message
     omp keeps only the short copy, so the saved file is the only full one.
   - Files older than 14 days are removed the next time one is saved.

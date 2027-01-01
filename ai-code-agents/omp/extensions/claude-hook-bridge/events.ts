@@ -12,12 +12,10 @@
 //   SubagentStop / SubagentHandback       tool_call of the subagent's `yield`   the yield is refused, the subagent can fix its report
 //                                         turn_end of a subagent with a plain   a hidden follow-up turn carries the reason
 //                                         final message (no `yield`)
-import { mkdtempSync, rmSync } from "node:fs"
-import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { scriptsFor, type GateKind } from "./manifest.ts"
 import { buildEventPayload, type BridgeAgent } from "./payload.ts"
-import { LENGTH_COMPLAINT, NO_LIMIT, ompLimitText, saveAndShorten, singleString } from "./report-overflow.ts"
+import { canShorten, LENGTH_COMPLAINT, lengthOnly, NO_LIMIT, ompLimitText, saveAndShorten, singleString, type Report } from "./report-overflow.ts"
 import { defaultClaudeDir, type BridgeResult, type ChainOptions, type ChainStep } from "./run.ts"
 
 // Below omp's 30 s limit on an extension handler, one deadline per event.
@@ -95,6 +93,8 @@ export function makeLifecycle(deps: LifecycleDeps) {
   const ownContinuation = new Map<string, string>()
   // Send-backs of a subagent's plain final message, per `<session>-<agent id>`.
   const finalSendBacks = new Map<string, number>()
+  // The verdict `assistant_message` already got for a subagent's final message, for the `turn_end` that follows.
+  const judged = new Map<string, { of: unknown; reason?: string }>()
 
   // The session manager's id is the one every event shares. session_stop's own session_id can be a provider
   // session id, and the reply-cap approval written on the prompt is read at the end of the turn by id.
@@ -202,59 +202,34 @@ export function makeLifecycle(deps: LifecycleDeps) {
   }
 
 
-  const handbackPayload = (ctx: any, text: string, extra: Record<string, unknown> = {}) => {
+  // Ask the hand-back script about a subagent's report, once and on the report as written. Returns the refusal
+  // `reason`, or the `short` copy to deliver in its place, or neither when it passes whole (or anything fails:
+  // advisory, so the warning is shown and the report goes through). A report is shortened only when `mayShorten` and
+  // the length is all the script faults. One that is long and also fails another check is not told about the length
+  // while a short copy looks possible.
+  async function judgeReport(ctx: any, text: string, mayShorten: boolean): Promise<{ reason?: string; short?: string }> {
     const agent = agentOf(ctx)
     const sid = sessionId(ctx)
-    return buildEventPayload({ event: "PreToolUse", sessionId: sid, agent: { ...agent, id: `${sid}-${agent?.id ?? "agent"}` }, extra: { tool_name: "SubagentHandback", tool_input: { message: text }, ...extra } })
-  }
-
-  // Ask the script without touching its send-back count: its state goes to a folder that is thrown away.
-  async function probeReport(ctx: any, text: string, env?: Record<string, string>): Promise<BridgeResult> {
-    const state = mkdtempSync(join(tmpdir(), "handback-probe-"))
-    try {
-      return await run(ctx, stepsOf("handback", handbackPayload(ctx, text, { scratchpad_dir: state })), env ? { env: { ...(deps.scriptEnv ?? process.env), ...env } } : {})
-    } finally {
-      rmSync(state, { recursive: true, force: true })
-    }
-  }
-
-  // The short copy of a report whose only fault is its length, with the full text saved; otherwise undefined.
-  // A failure here must not skip the real check, so it only means "no short copy".
-  async function shortCopy(ctx: any, text: string): Promise<string | undefined> {
-    try {
-      return await makeShortCopy(ctx, text)
-    } catch (error) {
-      failed(ctx, "shortening the report", error)
-      return undefined
-    }
-  }
-
-  async function makeShortCopy(ctx: any, text: string): Promise<string | undefined> {
-    const first = await probeReport(ctx, text)
-    const limit = LENGTH_COMPLAINT.exec(first.reason ?? "")?.[1]
-    if (!first.block || !limit) return undefined
-    const evidence = await probeReport(ctx, text, { CLAUDE_HANDBACK_MAX_CHARS: NO_LIMIT })
-    if (evidence.block || evidence.warnings.length > 0) return undefined
-    const env = deps.scriptEnv ?? process.env
-    const hooksDir = join(resolve(deps.claudeDir ?? defaultClaudeDir(env)), "local-hooks")
-    return saveAndShorten({ text, limit: Number(limit), hooksDir, env, sessionId: sessionId(ctx), agentId: String(agentOf(ctx)?.id ?? "agent") })
-  }
-
-  // Ask the hand-back script about a subagent's report. Returns the refusal reason, or undefined when it passes (or
-  // anything fails: advisory, so the warning is shown and the report goes through). A report that is long and also
-  // fails another check is told about that check only: once it passes, its length no longer sends it back.
-  async function judgeReport(ctx: any, text: string, canShorten: boolean): Promise<string | undefined> {
-    const r = await run(ctx, stepsOf("handback", handbackPayload(ctx, text)))
+    const payload = buildEventPayload({ event: "PreToolUse", sessionId: sid, agent: { ...agent, id: `${sid}-${agent?.id ?? "agent"}` }, extra: { tool_name: "SubagentHandback", tool_input: { message: text } } })
+    const r = await run(ctx, stepsOf("handback", payload))
     report(ctx, r)
-    if (!r.block) return undefined
+    if (!r.block) return {}
     const reason = r.reason ?? "[claude-hook-bridge] the hand-back check refused this report"
-    if (!canShorten || !LENGTH_COMPLAINT.test(reason)) return reason
+    const limit = LENGTH_COMPLAINT.exec(reason)?.[1]
+    if (!limit || !mayShorten) return { reason }
     try {
-      const evidence = await probeReport(ctx, text, { CLAUDE_HANDBACK_MAX_CHARS: NO_LIMIT })
-      return evidence.block ? reason.replace(LENGTH_COMPLAINT, "") : reason
+      const env = deps.scriptEnv ?? process.env
+      const saved: Report = { text, limit: Number(limit), env, claudeDir: resolve(deps.claudeDir ?? defaultClaudeDir(env)), sessionId: sid, agentId: String(agent?.id ?? "agent") }
+      if (!lengthOnly(reason)) return { reason: (await canShorten(saved)) ? reason.replace(LENGTH_COMPLAINT, "") : reason }
+      const short = await saveAndShorten(saved)
+      if (short === undefined) return { reason }
+      // The refusal above was counted. The same original with no length limit records the pass, as for any accepted
+      // report; the short copy itself is never judged.
+      await run(ctx, stepsOf("handback", payload), { env: { ...env, CLAUDE_HANDBACK_MAX_CHARS: NO_LIMIT } })
+      return { short }
     } catch (error) {
       failed(ctx, "shortening the report", error)
-      return reason
+      return { reason }
     }
   }
 
@@ -271,9 +246,7 @@ export function makeLifecycle(deps: LifecycleDeps) {
       const text = reportText(input.data)
       if (!text.trim()) return undefined
       const only = singleString(input.data)
-      const short = only ? await shortCopy(ctx, text) : undefined
-      // The short copy is judged for real, which records the pass as it would for any accepted report.
-      const reason = await judgeReport(ctx, short ?? text, !!only)
+      const { reason, short } = await judgeReport(ctx, text, !!only)
       if (reason) return { block: true, reason }
       return short !== undefined && only ? { input: { ...input, data: only.replace(short) } } : undefined
     } catch (error) {
@@ -296,7 +269,9 @@ export function makeLifecycle(deps: LifecycleDeps) {
       const key = `${sessionId(ctx)}-${agentOf(ctx)?.id ?? "agent"}`
       const used = finalSendBacks.get(key) ?? 0
       if (used >= FINAL_MESSAGE_SEND_BACKS) return undefined
-      const reason = await judgeReport(ctx, text, true)
+      const seen = judged.get(key)
+      judged.delete(key)
+      const reason = seen && seen.of === (event.message.timestamp ?? text) ? seen.reason : (await judgeReport(ctx, text, false)).reason
       if (!reason) return undefined
       finalSendBacks.set(key, used + 1)
       send(reason)
@@ -322,7 +297,11 @@ export function makeLifecycle(deps: LifecycleDeps) {
       const message = event?.message
       const text = finalText(message)
       if (!text || !Array.isArray(message.content)) return undefined
-      const short = await shortCopy(ctx, text)
+      const key = `${sessionId(ctx)}-${agentOf(ctx)?.id ?? "agent"}`
+      // Past the send-back cap nothing is judged, and the report goes through whole.
+      if ((finalSendBacks.get(key) ?? 0) >= FINAL_MESSAGE_SEND_BACKS) return undefined
+      const { reason, short } = await judgeReport(ctx, text, true)
+      judged.set(key, { of: (message as any).timestamp ?? short ?? text, reason })
       if (short === undefined) return undefined
       let placed = false
       return {

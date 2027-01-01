@@ -12,6 +12,10 @@ set -euo pipefail
 root="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 cd "$root"
 
+# Listed first, so a git that fails partway fails here instead of yielding a short list.
+files="$(git ls-files -co --exclude-standard | LC_ALL=C sort)" \
+  || { echo "list-suites: git could not list the files under $root" >&2; exit 1; }
+
 entries=()
 seen_dirs=" "
 while IFS= read -r f; do
@@ -32,7 +36,7 @@ while IFS= read -r f; do
       [ "$dir" = "tests" ] || continue
       entries+=("${base%_test.py}-py|python|$f") ;;
   esac
-done < <(git ls-files -co --exclude-standard | LC_ALL=C sort)
+done <<<"$files"
 
 if [ "${#entries[@]}" -eq 0 ]; then
   echo "list-suites: no test suites found under $root" >&2; exit 1

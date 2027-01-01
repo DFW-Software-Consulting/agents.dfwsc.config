@@ -425,3 +425,36 @@ Newest first. Before proposing a fix, search here for the failure's signature; a
 - Guard: `run-wt-reap-tests.sh`, "half-removed nested worktree (.git gone)".
 - Status: fixed
 - Date: 2026-12-31
+
+## Local run-checks passed and CI failed on a suite it never ran
+- Signature: `run-checks.sh` reports `passed`, then a CI job such as `repo-hygiene` or `opencode_wiring-py` fails on the same commit.
+- Cause: `.claude/git-checks` ran `run-tests.sh`, which calls only some of the suites `tests/ci/list-suites.sh` finds for CI.
+- Fix: `.claude/git-checks` runs `tests/ci/run-all.py`, which takes its list from `list-suites.sh`.
+- Guard: `tests/run-all-suites-tests.sh`.
+- Status: fixed
+- Date: 2027-01-01
+
+## handoff-pointer goes silent for a note of 5 or more header lines
+- Signature: `FAIL - header shape: l4` with `rc=0 out= err=` in `run-handoff-pointer-tests.sh`, when many suites run at once; the suite alone passes.
+- Cause: `handoff-pointer.sh` read the header with `head -c | head -n 5` under `set -o pipefail`. When the second `head` exits after its 5th line while the first is still writing, the pipeline fails and a valid note is skipped without a word. The hook's 2 s and 1 s time limits were not involved.
+- Fix: one read of the bounded bytes, drained to the end; the 5 lines are cut inside bash.
+- Tried and failed: running fewer suites at a time, on the theory that the time limits had tripped.
+- Guard: "header written in two parts still matches" in `run-handoff-pointer-tests.sh` forces the early close.
+- Same fault elsewhere: `behavior-doc-reminder.sh` matched the command with `printf | grep -q`, so a long commit, push or PR command gave no reminder. `grep` now reads from a process substitution, which leaves the writer's status out. Guard: the "long ..." cases in `run-behavior-doc-reminder-tests.sh`. Left alone, because the value is read and the status is not: `head -1` inside `$(...)` in `behavior-doc-reminder.sh` (`--base`), `completion-gate.sh` (`MODE`) and `brain-task-reminder.sh`.
+- Status: fixed
+- Date: 2027-01-01
+
+## omp git-guard test fails in a checkout whose default branch is not main
+- Signature: `not ok ... existing git-guard hook sees the bypass for one hour and ignores it afterward`, `actual: ''`, in a clone made from a feature branch.
+- Cause: the test ran the hook in the checkout under test and expected a push to `main` to be denied. The hook reads the default branch from `origin/HEAD`, which in such a clone names the feature branch.
+- Fix: the test builds its own repository whose `origin/HEAD` is `main`.
+- Status: fixed
+- Date: 2027-01-01
+
+## handoff-pointer "jq hidden" case fails now and then with rc=141
+- Signature: `FAIL - jq hidden` with `rc=141 out=` and a trace ending `command -v jq`, `exit 0`.
+- Cause: the test, not the hook. The hook stops at its jq guard without reading stdin, and the test fed it with `printf | bash` under `pipefail`, so a broken pipe in `printf` became the result.
+- Fix: the payload comes from a process substitution, so the exit code is the hook's.
+- Guard: the payload is padded past a pipe's buffer, which makes a pipe fail every time.
+- Status: fixed
+- Date: 2027-01-01

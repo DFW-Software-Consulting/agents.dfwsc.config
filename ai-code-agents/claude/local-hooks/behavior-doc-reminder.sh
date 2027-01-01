@@ -12,9 +12,11 @@ cmd=$(printf '%s' "$input" | jq -r '.tool_input.command // empty')
 [ -z "$cmd" ] && exit 0
 
 has_commit=0; has_push=0; has_pr=0
-printf '%s' "$cmd" | grep -qE '\bgit[[:space:]]+commit\b' && has_commit=1
-printf '%s' "$cmd" | grep -qE '\bgit[[:space:]]+push\b' && has_push=1
-printf '%s' "$cmd" | grep -qE '\bgh[[:space:]]+pr[[:space:]]+create\b' && has_pr=1
+# Not a pipe: grep -q stops at the first match, and under pipefail the writer's broken
+# pipe would then read as no match.
+grep -qE '\bgit[[:space:]]+commit\b' < <(printf '%s' "$cmd" 2>/dev/null) && has_commit=1
+grep -qE '\bgit[[:space:]]+push\b' < <(printf '%s' "$cmd" 2>/dev/null) && has_push=1
+grep -qE '\bgh[[:space:]]+pr[[:space:]]+create\b' < <(printf '%s' "$cmd" 2>/dev/null) && has_pr=1
 
 [ "$has_commit" -eq 0 ] && [ "$has_push" -eq 0 ] && [ "$has_pr" -eq 0 ] && exit 0
 

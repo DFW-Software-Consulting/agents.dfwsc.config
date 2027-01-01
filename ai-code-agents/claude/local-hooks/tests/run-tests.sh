@@ -3,6 +3,7 @@
 # Runs against the scripts in this repo, never the live copies. Uses a temporary
 # HOME so the real ~/.claude/delegate-gate.off is never read or touched.
 # Usage: local-hooks/tests/run-tests.sh   (set TMPDIR to pick the temp location)
+# Also runs some other suites; SUITES_RUN_SEPARATELY=1 (set by tests/ci/run-all.py) skips them.
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 hooks="$(cd "$here/.." && pwd)"
@@ -660,6 +661,7 @@ diff_out="$(python3 "$here/no-agent-mention-diff.py" 2>&1)"; diff_rc=$?
 if [ "$diff_rc" -eq 0 ]; then pass=$((pass + 1)); echo "ok   - differential: $(grep '^corpus:' <<<"$diff_out")"
 else fail=$((fail + 1)); echo "FAIL - differential against the pinned baseline hook"; grep -E 'FAIL|passed|^ ' <<<"$diff_out" | sed 's/^/       /'; fi
 
+if [ "${SUITES_RUN_SEPARATELY:-}" != 1 ]; then
 # the completion gate suite (its own script; counted here as one result)
 cg_out="$(bash "$here/run-completion-gate-tests.sh" 2>&1)"; cg_rc=$?
 if [ "$cg_rc" -eq 0 ]; then pass=$((pass + 1)); echo "ok   - completion-gate suite: $(grep '^passed:' <<<"$cg_out")"
@@ -680,6 +682,7 @@ bt_out="$(bash "$here/run-brain-task-sync-tests.sh" 2>&1)"; bt_rc=$?
 if [ "$bt_rc" -eq 0 ]; then pass=$((pass + 1)); echo "ok   - brain-task-sync suite: $(tail -1 <<<"$bt_out")"
 else fail=$((fail + 1)); echo "FAIL - brain-task-sync suite"; grep -E '^FAIL|passed' <<<"$bt_out" | sed 's/^/       /'; fi
 
+fi # nested suites
 # --- fallbacks say so on standard error, never on the hook's output ---
 # check_err NAME SCRIPT PAYLOAD STDOUT-EXPECT(exact) STDERR-REGEX (empty regex: stderr must be empty)
 check_err() {
@@ -705,6 +708,7 @@ check_err "working walker: delegate gate is silent on stderr" "$gate" "$(bash_pa
 rm -rf "$iso"
 
 
+if [ "${SUITES_RUN_SEPARATELY:-}" != 1 ]; then
 # the brain-task-reminder hook suite (its own script; counted here as one result)
 btr_out="$(bash "$here/run-brain-task-reminder-tests.sh" 2>&1)"; btr_rc=$?
 if [ "$btr_rc" -eq 0 ]; then pass=$((pass + 1)); echo "ok   - brain-task-reminder suite: $(tail -1 <<<"$btr_out")"
@@ -773,6 +777,7 @@ else fail=$((fail + 1)); echo "FAIL - craft update check suite"; grep -E '^FAIL|
 md_out="$(bash "$here/run-message-display-cap-tests.sh" 2>&1)"; md_rc=$?
 if [ "$md_rc" -eq 0 ]; then pass=$((pass + 1)); echo "ok   - message-display-cap suite: $(tail -1 <<<"$md_out")"
 else fail=$((fail + 1)); echo "FAIL - message-display-cap suite"; grep -E '^FAIL|passed' <<<"$md_out" | sed 's/^/       /'; fi
+fi # nested suites
 # --- long commands are judged like short ones ---
 source "$here/_large-input.sh"
 large_base="$(bash_payload '')"
@@ -813,9 +818,11 @@ rm -rf "$huge"
 
 
 echo
+if [ "${SUITES_RUN_SEPARATELY:-}" != 1 ]; then
 setup_out="$(bash "$here/../../../../tests/run-setup-agent-configs-tests.sh" 2>&1)"; setup_rc=$?
 if [ "$setup_rc" -eq 0 ]; then pass=$((pass + 1)); echo "ok   - setup migration suite: $(tail -1 <<<"$setup_out")"
 else fail=$((fail + 1)); echo "FAIL - setup migration suite"; grep -E '^FAIL|passed' <<<"$setup_out"; fi
 
+fi # nested suites
 echo "passed: $pass  failed: $fail"
 [ "$fail" -eq 0 ]

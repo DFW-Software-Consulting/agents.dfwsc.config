@@ -183,8 +183,9 @@ for tool in bash head find sort grep wc date git timeout cat tr mkfifo sleep; do
   tp="$(command -v "$tool")" && ln -sf "$tp" "$nojq/$tool"
 done
 [ ! -e "$nojq/jq" ] || bad "jq dir setup" "jq present"
-pl="$(payload "$R")"; xt="$root/xtrace"; : > "$xt"
-out="$(printf '%s' "$pl" | BASH_XTRACEFD=3 PATH="$nojq" "$nojq/bash" -x "$hook" 2>"$errf" 3>"$xt")"; rc=$?
+# padded past a pipe's buffer: the hook exits without reading, so a writer on a pipe always breaks
+pl="$(payload "$R")$(printf '%200000s' '')"; xt="$root/xtrace"; : > "$xt"
+out="$(BASH_XTRACEFD=3 PATH="$nojq" "$nojq/bash" -x "$hook" < <(printf '%s' "$pl") 2>"$errf" 3>"$xt")"; rc=$?
 # the guard must stop the hook before it reads the payload; without it the next jq call fails and
 # the result is the same silence, so the trace is what proves the guard ran first
 if [ "$rc" -eq 0 ] && [ -z "$out" ] && [ ! -s "$errf" ] && grep -q 'command -v jq' "$xt" && ! grep -q 'head -c' "$xt"; then ok "jq hidden from PATH (other tools present): silent, stops at the jq guard"; else bad "jq hidden" "rc=$rc out=$out trace=$(head -c 300 "$xt")"; fi
@@ -243,6 +244,19 @@ setup; mkrepo "$R"
 run "$(payload "$R")"; silent "token cut by the 4096-byte limit does not match its prefix"
 { printf '%*s' $((4096 - ${#R} - 1)) ''; printf '%s\n' "$R"; } > "$HD/$NAME1"; touch -d '2 hours ago' "$HD/$NAME1"
 run "$(payload "$R")"; pointer "token ending before the 4096-byte limit still matches" "$(expect_ctx x 2 "$NAME1")"
+
+# a header read that is still writing after its 5th line: an early-closing reader would fail it
+setup; mkrepo "$R"
+{ printf '# t\n\nx\nWorking in %s\nbody\nline six\n' "$R"; } > "$HD/$NAME1"; touch -d '2 hours ago' "$HD/$NAME1"
+slow="$root/slowhead"; mkdir -p "$slow"; realhead="$(command -v head)"; realtail="$(command -v tail)"
+printf '#!/usr/bin/env bash\nif [ "$1" = -c ] && [ "${3:-}" = -- ]; then %q -n 5 -- "$4"; sleep 0.3; exec %q -n +6 -- "$4"; fi\nexec %q "$@"\n' "$realhead" "$realtail" "$realhead" > "$slow/head"; chmod +x "$slow/head"
+out="$(printf '%s' "$(payload "$R")" | PATH="$slow:$PATH" bash "$hook" 2>"$errf")"; rc=$?
+pointer "header written in two parts still matches" "$(expect_ctx x 2 "$NAME1")"
+# a NUL byte disqualifies a note only inside the 5 header lines
+setup; mkrepo "$R"; printf '# t\nIn %s\n3\n4\n5\n\0\n' "$R" > "$HD/$NAME1"; touch -d '2 hours ago' "$HD/$NAME1"
+run "$(payload "$R")"; pointer "NUL after the 5th line: still matches" "$(expect_ctx x 2 "$NAME1")"
+setup; mkrepo "$R"; printf '# t\nIn %s\n3\n4\n5\0\n' "$R" > "$HD/$NAME1"; touch -d '2 hours ago' "$HD/$NAME1"
+run "$(payload "$R")"; silent "NUL on the 5th line: skipped"
 
 # ---- speed
 setup; mkrepo "$root/work/big"

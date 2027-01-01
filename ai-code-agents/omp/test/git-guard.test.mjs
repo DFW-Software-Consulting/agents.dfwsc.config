@@ -1,6 +1,6 @@
 // Focused tests for the native /git-guard command and its shared Claude hook file.
 import assert from "node:assert/strict"
-import { mkdtempSync, readFileSync, utimesSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync, utimesSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, dirname } from "node:path"
 import { spawnSync } from "node:child_process"
@@ -34,12 +34,16 @@ function mainRepo() {
 }
 
 function hook(path, command = "git push origin main") {
-  const payload = JSON.stringify({ cwd: mainRepo(), tool_input: { command } })
-  return spawnSync("bash", [join(root, "..", "claude", "local-hooks", "git-guard.sh")], {
-    input: payload,
-    encoding: "utf8",
-    env: { ...process.env, HOME: dirname(dirname(path)), CLAUDE_GIT_GUARD_OFF_FILE: path },
-  })
+  const repo = mainRepo()
+  try {
+    return spawnSync("bash", [join(root, "..", "claude", "local-hooks", "git-guard.sh")], {
+      input: JSON.stringify({ cwd: repo, tool_input: { command } }),
+      encoding: "utf8",
+      env: { ...process.env, HOME: dirname(dirname(path)), CLAUDE_GIT_GUARD_OFF_FILE: path },
+    })
+  } finally {
+    rmSync(repo, { recursive: true, force: true })
+  }
 }
 
 test("registers /git-guard and supports off, status, restart, and on", () => {

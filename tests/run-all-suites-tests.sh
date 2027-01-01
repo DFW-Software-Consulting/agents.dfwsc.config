@@ -83,6 +83,36 @@ if [ "$(id -u)" != 0 ]; then
   chmod 644 "$r/a/run-alpha-tests.sh"
 fi
 
+# a listing that dies partway must not pass with the suites it got to
+r="$(newrepo)"; put "$r" a/run-alpha-tests.sh "$good"; put "$r" b/run-beta-tests.sh "$good"
+mkdir "$tmp/deadgit"; printf '#!/usr/bin/env bash\nfor a in "$@"; do [ "$a" = ls-files ] && { echo a/run-alpha-tests.sh; exit 128; }; done\nexec %q "$@"\n' "$(command -v git)" > "$tmp/deadgit/git"; chmod +x "$tmp/deadgit/git"
+PATH="$tmp/deadgit:$PATH" bash "$r/tests/ci/list-suites.sh" > "$tmp/out" 2>&1; check "list-suites: a git listing that fails partway exits non-zero" 1 "$?"
+PATH="$tmp/deadgit:$PATH" python3 "$r/tests/ci/run-all.py" > "$tmp/out" 2>&1; check "runner: and the run fails" 1 "$?"
+
+# a suite that hits the time limit is named
+# slow REPO NAME SECONDS: a suite that records its start and its child's pid, then sleeps.
+slow() { put "$1" "$2/run-$2-tests.sh" "echo $2 >> '$1.started'; sleep $3 & echo \$! >> '$1.pids'; wait \$!; echo 'passed: 1  failed: 0'"; }
+alive() { local p n=0; while read -r p; do kill -0 "$p" 2>/dev/null && n=$((n + 1)); done < "$1"; echo "$n"; }
+r="$(newrepo)"; slow "$r" slowone 8; put "$r" a/run-alpha-tests.sh "$good"
+CLAUDE_CHECKS_TIMEOUT=5 python3 "$r/tests/ci/run-all.py" > "$tmp/out" 2>&1; check "runner: a run past the time limit fails" 1 "$?"
+has "runner: and names the suite that was still running, with its time" "TIMEOUT - slowone (after "
+check "runner: and stops that suite" 0 "$(alive "$r.pids")"
+put "$r" c/run-own-tests.sh 'exit 124'; rm -r "$r/slowone"; all "$r"
+has "runner: a suite that exits 124 is reported as timed out" "FAIL - own (timed out, exit 124, "
+
+# Ctrl-C or a TERM: nothing new starts and the running suite is stopped
+for sig in INT TERM; do
+  r="$(newrepo)"; slow "$r" one 5; slow "$r" three 5; slow "$r" two 5
+  # a background job of a script ignores SIGINT, so the wrapper puts the default back
+  CHECK_SUITES_JOBS=1 python3 -c 'import os, signal, sys; signal.signal(signal.SIGINT, signal.default_int_handler); signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp("python3", ["python3", sys.argv[1]])' "$r/tests/ci/run-all.py" > "$tmp/out" 2>&1 &
+  runner=$!
+  for _ in $(seq 100); do [ -s "$r.pids" ] && break; sleep 0.1; done
+  kill -s "$sig" "$runner"; wait "$runner"; rc=$?
+  [ "$rc" -ne 0 ] && ok "runner: SIG$sig exits non-zero" || bad "runner: SIG$sig exit" "$rc"
+  check "runner: SIG$sig starts no queued suite" 1 "$(wc -l < "$r.started" | tr -d ' ')"
+  check "runner: SIG$sig stops the running suite" 0 "$(alive "$r.pids")"
+done
+
 # a tool CI has and this machine lacks
 r="$(newrepo)"; put "$r" a/run-alpha-tests.sh "$good"
 mkdir "$tmp/bin"; for t in bash git node python3 gh; do ln -s "$(command -v "$t")" "$tmp/bin/$t"; done

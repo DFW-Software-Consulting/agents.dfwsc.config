@@ -466,6 +466,110 @@ git checkout -- m.txt; git commit -F m.txt")"
 check "crediting --trailer denied" deny "$mention" "$(pr 'git commit -m "fix parser" --trailer "Co-authored-by: Claude <x@y.z>"')"
 check "crediting here-document body on a commit line denied" deny "$mention" "$(pr "$(hd 'cat > notes.md' 'Generated with Claude Code')
 git commit -m docs")"
+# another program's --file: not a commit message file when its owner is plainly not git or gh:
+# a name that resolves to an executable on the hook's PATH (harmless stubs; none may ever run)
+for n in sometool tool log; do printf '#!/bin/sh\n: > "%s"\n' "$HOME/stub-ran" > "$stubbin/$n"; chmod +x "$stubbin/$n"; done
+printf 'data\n' > "$stubbin/plainfile"; ln -s "$(command -v git)" "$stubbin/zz"
+mention_tool="env PATH=$stubbin:$PATH python3 $pyhook"
+for c in 'sometool start --file missing.json; git add a.md; git commit -q -m "Update docs"' \
+  'git status --short; sometool start --file missing.json; echo "committed state"' \
+  'git commit -m ok && sometool --file=missing.json 2>/dev/null' $'git commit -m ok\nsometool start --file missing.json | tail -3' \
+  "$stubbin/sometool start --file missing.json; git commit -m ok" 'echo hi > m.txt; sometool --file m.txt; git commit -m ok'; do
+  check "another program's --file allowed: $c" allow "$mention_tool" "$(pr "$c")"
+done
+for c in 'git commit --file /nonexistent/m.txt' \
+  'sometool start --file missing.json; git commit -F /nonexistent/m.txt' \
+  "sometool start --file missing.json; git commit -F $HOME/body-bad.md" \
+  "sometool --file $HOME/body-bad.md; git commit -m ok" \
+  'sometool --file missing.json; git commit --file missing.json' \
+  'git commit -m ok; sometool -F missing.json' \
+  'echo commit | xargs -I{} git {} --file /nonexistent/m.txt' \
+  'echo commit | xargs tool --file /nonexistent/m.txt; git status' \
+  'git add a; sudo sometool --file /nonexistent/m.txt; git commit -m ok' \
+  'sh -s -- --file /nonexistent/m.txt; git commit -m ok' \
+  'f() { git commit "$@"; }; f --file /nonexistent/m.txt' \
+  'alias nosuchalias-g=git; nosuchalias-g ci --file /nonexistent/m.txt; echo commit' \
+  'echo git; G=gi; ${G}t commit -m ok; ${G}t ci --file /nonexistent/m.txt' \
+  'git commit -m ok; tool $SUB --file /nonexistent/m.txt' \
+  'git commit >>| log --file /nonexistent/m.txt' \
+  'git commit -m ok &| log --file /nonexistent/m.txt' \
+  'git commit -m x *(N) log --file /nonexistent/m.txt' \
+  'git commit -m x $[ 1 | 2 ] --file /nonexistent/m.txt' \
+  'gh api x --file /nonexistent/m.txt; git commit -m ok' \
+  'echo hi > m.txt; nosuchalias-g ci --file m.txt; git log --grep commit' \
+  'echo hi > ./m.txt; nosuchalias-g ci --file m.txt; git log --grep commit' \
+  'echo --file /nonexistent/m.txt | xargs git commit' \
+  'echo --file /nonexistent/m.txt | parallel git commit' \
+  'echo --file /nonexistent/m.txt > a; xargs -a a git commit' \
+  'echo --file /nonexistent/m.txt > a; /usr/bin/x""args -a a git commit' \
+  'echo --file /nonexistent/m.txt | sh; echo git commit' \
+  '{ echo --file /nonexistent/m.txt; } | python3 run.py git commit' \
+  $'echo --file /nonexistent/m.txt |\npython3 run.py; echo git commit' \
+  'echo --file /nonexistent/m.txt | while read -r a b; do git commit "$a" "$b"; done' \
+  'set -- --file /nonexistent/m.txt; git commit "$@"' \
+  'for x in --file /nonexistent/m.txt; do git commit $x; done' \
+  'echo --file=/nonexistent/m.txt; git commit $_' \
+  'echo --file /nonexistent/m.txt > >(sh run); echo git commit' \
+  'echo hi > m.txt; nosuchalias-g ci --file ./m.txt; git log --grep commit' \
+  'echo hi > m.txt; nosuchalias-g ci --file sub/m.txt; git log --grep commit' \
+  'echo hi > m.txt; nosuchalias-g ci --file .//m.txt; git log --grep commit' \
+  'nosuchtool-xyz start --file missing.json; git add a.md; git commit -q -m "Update docs"' \
+  'git status --short; nosuchtool-xyz start --file missing.json; echo "committed state"' \
+  './sometool start --file missing.json; git commit -m ok' \
+  'bin/sometool start --file missing.json; git commit -m ok' \
+  "$stubbin/plainfile --file missing.json; git commit -m ok" \
+  'zz ci --file /nonexistent/m.txt; echo git commit' \
+  'pushd /tmp; sometool --file missing.json; git commit -m ok' \
+  'PATH=/tmp/x; sometool --file missing.json; git commit -m ok' \
+  'path=/tmp/x; sometool --file missing.json; git commit -m ok' \
+  'commands[sometool]=/tmp/x; sometool --file missing.json; git commit -m ok' \
+  'autoload sometool; sometool --file missing.json; git commit -m ok' \
+  'function sometool { :; }; sometool --file missing.json; git commit -m ok'; do
+  check "--file still denied: $c" deny "$mention_tool" "$(pr "$c")"
+done
+check "a relative PATH entry before the tool keeps it in doubt" deny "env PATH=.:$stubbin:$PATH python3 $pyhook" "$(pr 'sometool --file missing.json; git commit -m ok')"
+# one plain `cd /abs/path` first on the line cannot change what a bare name runs
+for c in 'cd /tmp && sometool --file missing.json; git commit -m ok' \
+  'cd /tmp/config-x && sometool --file=missing.json; git commit -m ok' $'cd /tmp\nsometool --file missing.json\ngit commit -m ok' \
+  "cd $proj/sub && sometool --file missing.json; git commit --file ok.txt"; do
+  check "after a plain cd, another program's --file allowed: $c" allow "$mention_tool" "$(prc "$c" "$proj")"
+done
+for c in 'cd /tmp && sometool --file missing.json; git commit -F /nonexistent/m.txt' \
+  "cd $proj/sub && sometool --file missing.json; git commit --file missing.txt" \
+  "cd $proj/sub && sometool --file missing.json; git commit --file bad.txt" \
+  "cd $proj/sub && sometool --file m.json; git commit --file m.json" \
+  'cd /tmp && nosuchalias-g ci --file missing.json; git log --grep commit' \
+  'cd /tmp && ./sometool --file missing.json; git commit -m ok' \
+  "cd /tmp && $stubbin/sometool --file missing.json; git commit -m ok" \
+  'cd sub && sometool --file missing.json; git commit -m ok' \
+  'cd ~ && sometool --file missing.json; git commit -m ok' \
+  'cd "$D" && sometool --file missing.json; git commit -m ok' \
+  'cd $(pwd) && sometool --file missing.json; git commit -m ok' \
+  'cd -P /tmp && sometool --file missing.json; git commit -m ok' \
+  'cd -- /tmp && sometool --file missing.json; git commit -m ok' \
+  'cd /tmp /var && sometool --file missing.json; git commit -m ok' \
+  'cd && sometool --file missing.json; git commit -m ok' \
+  'cd /tmp || sometool --file missing.json; git commit -m ok' \
+  'cd /tmp | cat; sometool --file missing.json; git commit -m ok' \
+  'true && cd /tmp && sometool --file missing.json; git commit -m ok' \
+  'cd /tmp && cd /var && sometool --file missing.json; git commit -m ok' \
+  'cd /tmp && sometool --file missing.json; cd /var; git commit -m ok' \
+  'builtin cd /tmp && sometool --file missing.json; git commit -m ok' \
+  'cd /tmp && popd; sometool --file missing.json; git commit -m ok' \
+  'CDPATH=/x; cd /tmp && sometool --file missing.json; git commit -m ok' \
+  'cd /tmp && CDPATH=/x sometool --file missing.json; git commit -m ok' \
+  'cd() { :; }; cd /tmp && sometool --file missing.json; git commit -m ok' \
+  'function cd { :; }; cd /tmp && sometool --file missing.json; git commit -m ok' \
+  'alias cd=pushd; cd /tmp && sometool --file missing.json; git commit -m ok' \
+  'chpwd_functions+=x; cd /tmp && sometool --file missing.json; git commit -m ok' \
+  'cd /tmp && PATH=/tmp/x; sometool --file missing.json; git commit -m ok'; do
+  check "--file still denied: $c" deny "$mention_tool" "$(prc "$c" "$proj")"
+done
+for p in "$stubbin:$PATH:." "$stubbin:$PATH:" "$stubbin::$PATH" "$stubbin:rel:$PATH"; do
+  check "after a cd, an empty or relative PATH entry keeps it in doubt: ${p#"$stubbin":}" deny "env PATH=$p python3 $pyhook" "$(pr 'cd /tmp && sometool --file missing.json; git commit -m ok')"
+done
+check "a real commit after a cd reads the file there, as before" deny "$mention_tool" "$(prc "cd $proj/sub && git commit --file bad.txt" "$proj")"
+check_out "resolving a name never runs the program" '[ ! -e "$HOME/stub-ran" ]'
 # lines that may redefine what a command runs: no new rule applies
 for pre in "eval 'f() { :; }'; " 'alias g=git; ' 'f() { :; }; ' 'hash -p /bin/true awk; ' '. ./defs.sh; ' 'source defs.sh; ' \
   'export PATH=/tmp/x:/usr/bin; ' 'PATH=/tmp/x:/usr/bin; ' 'command -v git; ' 'builtin true; ' 'exec 3>&-; ' 'enable -n echo; ' \

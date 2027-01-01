@@ -262,6 +262,16 @@ Newest first. Before proposing a fix, search here for the failure's signature; a
 - Not fixed here: another program's `-F` on a line holding both words; a line that `shlex` cannot split (an apostrophe in a here-document body) is still allowed unjudged, as before; a heredoc commit after commands outside the short list (`sed -i`, `python3 - <<EOF`, a build) still asks for `-m`.
 - Date: 2026-11-17
 
+## Another program's `--file` on a line holding git and commit denied as "unreadable message file" (no-agent-mention.py)
+- Signature: "Cannot verify the commit-message file 'missing.json;'" for `sometool start --file missing.json; git add a; git commit -m x`, or for a line with no commit that only holds both words (`git status; sometool --file missing.json; echo "committed"`). The `;` in the name comes from the flat scan's `shlex` split; a spaced `;` was denied too.
+- Cause: the flat scan reads every `--file` on the line as a commit message file, whatever command takes it.
+- Fix: `_Sources.foreign` drops an unreadable long `--file` value from the deny when every place naming it is a top-level command that is plainly not git or gh (rules at `FOREIGN_RUNNERS` in the hook). Anything doubtful is denied as before. The short `-F` is unchanged (`gh api -F`, `awk -F`). Readable files are still judged. The lines judged and the words scanned did not change.
+- Tried and failed: telling from the line's text whether an unknown owner is a git alias given a file written on the line. Denying a path "named twice" was beaten by another spelling of it (`./`, a directory prefix, a doubled slash). The text cannot show what a name runs; the owner must now resolve to an executable (`_program`), and the count rule is gone.
+- Review round, same change: the first version allowed a file written earlier on the line and used through a git alias, and words handed to git by `xargs`, a pipe, a loop or `set --`; a value is now excused only when nothing on the line can pass words on.
+- Guard: `run-tests.sh` ("another program's --file allowed", "--file still denied").
+- Status: fixed
+- Date: 2027-01-01
+
 ## A substitution glued to a word, or a quoted `<<`, hid the git command from every gate (`_cmd_dirs.py`)
 - Signature: `git -C $(pwd)/a push origin main`, `git -C $(pwd)/a commit ...`, `sudo -u $(id -un)x git push`, `timeout $(echo 5)s git push`, `git 2>&1 push origin main`, `echo "$(git push origin main)"` and a here-document body holding `$(git push ...)` were allowed by git-guard, worktree-gate, commit-gate and pr-gate while the quoted spelling of the same command was denied. A quoted `<<`, as in `echo "x<<EOF"` or `git commit -m "use <<END in docs"`, started a phantom here-document that hid the following lines (`git push origin main` on the next line was allowed); so did a shift in `(( x = 1 << 3 ))`.
 - Cause: the tokenizer splits `$( )` into `$`, `(`, words and `)`, so text glued after the closing parenthesis became a new word (`/a`) and the subcommand was lost. `words_after` stopped at any operator, `strip_heredocs` was a line regex that ignores quoting, and double-quoted text was opaque, so commands inside `"$(...)"` were never walked. The earlier text rewrite (`_embed`) was a second, partial lexer that gave up on any unbalanced quote and rewrote per word, which also hid secrets and public-text terms inside the rewritten substitution.

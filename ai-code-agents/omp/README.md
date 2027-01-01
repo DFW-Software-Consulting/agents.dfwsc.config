@@ -100,7 +100,7 @@ run through the `dfwsc-hooks` link.
   namespace; one in a sandbox still counts.
 - Live settings means links and config text under `~/.omp`, `~/.claude*`, `~/.agents`, `~/.config`
   (systemd user units, git, zsh, fish and OpenCode, plugin code included), `~/.codex`, `~/.hermes`
-  (profiles included), `~/.local/bin`, `~/.local/share/dfwsc-stack` and `~/.local/share/systemd/user`,
+  (profiles included), `~/.local/bin`, the local agent tooling folder under `~/.local/share` and `~/.local/share/systemd/user`,
   the shell startup files, `~/.gitconfig`, the primary's `.git/config` and hooks, `core.hooksPath` and
   your crontab. The account's own home is searched too when `HOME` differs, as are the folders
   `XDG_CONFIG_HOME` and `XDG_DATA_HOME` point at. Files are read whatever their extension. Only the path is reported, never the text.

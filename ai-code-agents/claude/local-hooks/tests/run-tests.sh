@@ -466,6 +466,33 @@ git checkout -- m.txt; git commit -F m.txt")"
 check "crediting --trailer denied" deny "$mention" "$(pr 'git commit -m "fix parser" --trailer "Co-authored-by: Claude <x@y.z>"')"
 check "crediting here-document body on a commit line denied" deny "$mention" "$(pr "$(hd 'cat > notes.md' 'Generated with Claude Code')
 git commit -m docs")"
+# another program's --file: not a commit message file when its owner is plainly not git or gh
+for c in 'sometool start --file missing.json; git add a.md; git commit -q -m "Update docs"' \
+  'git status --short; sometool start --file missing.json; echo "committed state"' \
+  'git commit -m ok && sometool --file=missing.json 2>/dev/null' $'git commit -m ok\nsometool start --file missing.json | tail -3'; do
+  check "another program's --file allowed: $c" allow "$mention" "$(pr "$c")"
+done
+for c in 'git commit --file /nonexistent/m.txt' \
+  'sometool start --file missing.json; git commit -F /nonexistent/m.txt' \
+  "sometool start --file missing.json; git commit -F $HOME/body-bad.md" \
+  "sometool --file $HOME/body-bad.md; git commit -m ok" \
+  'sometool --file missing.json; git commit --file missing.json' \
+  'git commit -m ok; sometool -F missing.json' \
+  'echo commit | xargs -I{} git {} --file /nonexistent/m.txt' \
+  'echo commit | xargs tool --file /nonexistent/m.txt; git status' \
+  'git add a; sudo sometool --file /nonexistent/m.txt; git commit -m ok' \
+  'sh -s -- --file /nonexistent/m.txt; git commit -m ok' \
+  'f() { git commit "$@"; }; f --file /nonexistent/m.txt' \
+  'alias g=git; g ci --file /nonexistent/m.txt; echo commit' \
+  'echo git; G=gi; ${G}t commit -m ok; ${G}t ci --file /nonexistent/m.txt' \
+  'git commit -m ok; tool $SUB --file /nonexistent/m.txt' \
+  'git commit >>| log --file /nonexistent/m.txt' \
+  'git commit -m ok &| log --file /nonexistent/m.txt' \
+  'git commit -m x *(N) log --file /nonexistent/m.txt' \
+  'git commit -m x $[ 1 | 2 ] --file /nonexistent/m.txt' \
+  'gh api x --file /nonexistent/m.txt; git commit -m ok'; do
+  check "--file still denied: $c" deny "$mention" "$(pr "$c")"
+done
 # lines that may redefine what a command runs: no new rule applies
 for pre in "eval 'f() { :; }'; " 'alias g=git; ' 'f() { :; }; ' 'hash -p /bin/true awk; ' '. ./defs.sh; ' 'source defs.sh; ' \
   'export PATH=/tmp/x:/usr/bin; ' 'PATH=/tmp/x:/usr/bin; ' 'command -v git; ' 'builtin true; ' 'exec 3>&-; ' 'enable -n echo; ' \

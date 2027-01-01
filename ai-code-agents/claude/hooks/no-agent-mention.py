@@ -50,6 +50,11 @@ message (REDEFINE), when an earlier command is not on a short read-only list,
 or past MAX_LINE / MAX_VALUES. Every here-document body on a judged line and
 every --trailer value is judged as well. Without the walker, or on any
 trouble, files are read exactly as before.
+
+Another program's --file: an unreadable value of the long --file form is not
+denied when every place naming it is a top-level command that is plainly not
+git or gh (see FOREIGN_RUNNERS below). The short -F and anything doubtful are
+denied as before; a readable file is still read and judged.
 """
 import bisect
 import json
@@ -306,7 +311,8 @@ def _read(q, is_commit, shown):
 #      `git commit -F f`, on a line of nothing but that, `git add` and
 #      `git commit`, joined by `;`, `&&` or new lines (the body is judged).
 # Every -F counts as the commit's, whatever program it follows: another
-# program's -F on a line holding both words is still denied, as before. None of
+# program's -F on a line holding both words is still denied, as before (only its
+# long --file can be told apart, see FOREIGN_RUNNERS below). None of
 # the three applies (files are read exactly as before) when a command before
 # the commit may change what a name runs or how git builds the message
 # (REDEFINE), when an earlier command is not a cd, git add, git status, a cat
@@ -336,6 +342,17 @@ REDEFINE = re.compile(
 # A directory word that is certainly one plain path: no leading dash, space, quote, glob, = or :.
 PLAIN = re.compile(r"[A-Za-z0-9._/~+][A-Za-z0-9._/~+-]*")
 _CMD_DIRS = []
+# Another program's --file. Its owner must be a command of the line itself whose
+# name is a literal word, on a line whose operators only separate or redirect
+# (no parentheses, `&` or doubled redirection), and no word of that command may
+# hold git, commit, gh or an expansion. Commands that run other commands are
+# never taken as the owner (the walker's shells and prefixes, and these).
+FOREIGN_RUNNERS = {"eval", "source", ".", "xargs", "find", "ssh", "parallel", "watch", "su", "flock",
+                   "script", "trap", "chronic", "unshare", "nsenter", "strace", "fish", "csh", "tcsh"}
+FOREIGN_NAME = re.compile(r"[A-Za-z0-9_./~+][A-Za-z0-9_./~+-]*")
+FOREIGN_GIT = re.compile(r"git|commit|\bgh\b|[$`]", re.I)
+FOREIGN_SEPS = {";", "&&", "||", "|", "|&"}
+FOREIGN_REDIRECTS = {"<", "<<", ">", ">>", ">&", ">|", "&>", "&>>"}
 
 
 class _Unclear(Exception):
@@ -571,6 +588,8 @@ class _Sources:
         for d in docs:
             self._analyze(d["body"], depth + 1)
         if depth == 0:
+            self.ops = [(i, w) for i, (k, w) in enumerate(toks) if k == "o"]
+            self.first_kinds = {idx[0]: toks[idx[0]][0] for idx, _p in segs if idx}
             self._settle(toks)
             self._written(toks)
 
@@ -710,6 +729,47 @@ class _Sources:
         # c: the name itself must be readable, and named nowhere else on the line
         return glued and readable(o["value"]) and self.cmd.count(o["value"]) == len(self.by_value[o["value"]])
 
+    def foreign(self, flat):
+        """The flat values that are certainly another program's --file: every
+        place naming one is such a command, and there are no more flat entries
+        than places. Linear like explains."""
+        ops = self.ops
+        if any(w not in FOREIGN_SEPS and w not in FOREIGN_REDIRECTS for _i, w in ops):
+            return set()
+        if any(w in ("|", "|&") and i - 1 == j for (j, _w), (i, w) in zip(ops, ops[1:])):
+            return set()  # `>>|` and the like: not a pipe into a new command
+        if "$[" in self.cmd or any(FILE_OPTION.search(x) for x in self.opaque):
+            return set()  # `$[a|b]` holds an operator the lexer does not see as quoted
+        runners = self.mod.SHELLS | self.mod.PFX | FOREIGN_RUNNERS
+        found, code = {}, []
+        for idx, _prev, ws, _hd, occs in self.top_segs:
+            lead = _lead(ws)
+            own = (occs and lead and self.first_kinds.get(idx[0]) == "w"
+                   and FOREIGN_NAME.fullmatch(lead[0]) and os.path.basename(lead[0]) not in runners
+                   and not any(FOREIGN_GIT.search(w) for w in lead))
+            skip = set()
+            for i, value in file_flags(ws) if own else []:
+                if ws[i] == "--file" or ws[i].startswith("--file="):
+                    found[value] = found.get(value, 0) + 1
+                    skip.add(i + 1 if ws[i] == "--file" else i)
+            code += [w for i, w in enumerate(ws) if i not in skip]
+        if REDEFINE.search(" ".join(code)):
+            return set()  # a name on the line may not mean what it says
+        left = {v: n for v, n in found.items() if n == len(self.by_value[v])}
+        if not left:
+            return set()
+        out, doubtful = set(), set()
+        for v in flat:
+            keys = [v] if v in self.by_value else []
+            keys += [v[:i] for i in range(1, len(v)) if v[i] in GLUE and v[:i] in self.by_value]
+            use = next((w for w in keys if left.get(w, 0) > 0), None)
+            if use is None or any(w not in left for w in keys):
+                doubtful.add(v)
+            else:
+                left[use] -= 1
+                out.add(v)
+        return out - doubtful
+
     def explains(self, flat, readable):
         """Is every unreadable flat value accounted for by places that are each
         provably fine (a, c, e)? flat: the values in flat-scan order. Linear in
@@ -781,12 +841,18 @@ def message_reader(cmd, toks):
             return None
         src = _Sources(mod, cmd)
         _SOURCE_TEXTS.extend(src.texts(lambda w: optional_file_contents(w) if readable(w) else ""))
-        if not pending or REDEFINE.search(src.code()) or not src.explains(pending, readable):
+        if not pending:
+            return None
+        foreign = src.foreign(pending)
+        rest = [p for p in pending if p not in foreign]
+        if rest and (REDEFINE.search(src.code()) or not src.explains(rest, readable)):
             return None
     except Exception:
         return None  # any trouble: read the files exactly as before
 
     def read(p):
+        if not rest and p not in foreign:
+            return file_contents(p)
         if p in STDIN_NAMES:
             return ""  # the here-document body is judged with _SOURCE_TEXTS
         return optional_file_contents(p)

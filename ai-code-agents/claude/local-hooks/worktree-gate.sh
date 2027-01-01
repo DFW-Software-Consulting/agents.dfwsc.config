@@ -30,12 +30,13 @@
 # (path overridable with CLAUDE_WORKTREE_GATE_OFF_FILE); the off-file expires
 # after 12 hours (see _gate-common.sh).
 set -uo pipefail
-payload="$(cat)"
-command -v jq >/dev/null 2>&1 || exit 0
-command -v git >/dev/null 2>&1 || exit 0
-jq -e 'type == "object"' >/dev/null 2>&1 <<<"$payload" || exit 0
-
+# Text goes to grep and jq through process substitution, never a pipe or here-string: under
+# pipefail an early match can read as no match, and a here-string may need a temp file.
 _gate_dir="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" 2>/dev/null && pwd)"
+source "$_gate_dir/_gate-common.sh" 2>/dev/null
+oversize_words=""
+if declare -F gate_read >/dev/null; then gate_read; else payload="$(cat)"; fi
+
 WT_OFF_FILE="${CLAUDE_WORKTREE_GATE_OFF_FILE:-$HOME/.claude/worktree-gate.off}"
 if source "$_gate_dir/_gate-common.sh" 2>/dev/null; then
   wt_off_state() { gate_off_file_state_for "$WT_OFF_FILE"; }
@@ -46,11 +47,20 @@ fi
 [ "${CLAUDE_WORKTREE_GATE:-on}" = "off" ] && exit 0
 off_state="$(wt_off_state)"
 [ "$off_state" = "fresh" ] && exit 0
+if [ -n "$oversize_words" ]; then
+  if gate_has "$oversize_words" '\bgit\b' '\b(commit|checkout|switch|restore|stash|merge|rebase|reset|cherry-pick|revert|am|apply|clean|add|rm|mv)\b'; then
+    gate_oversize_deny worktree-gate
+  fi
+  exit 0
+fi
+command -v jq >/dev/null 2>&1 || exit 0
+command -v git >/dev/null 2>&1 || exit 0
+jq -e 'type == "object"' >/dev/null 2>&1 < <(printf '%s' "$payload" 2>/dev/null) || exit 0
 
 deny() {
   local note=""
   [ "$off_state" = "stale" ] && note="Note: the worktree-gate.off escape hatch expired (older than 12 hours) and is being ignored; touch it again to re-enable direct mode."
-  jq -n --arg r "$1" --arg n "$note" '{
+  jq -n --arg r "${1:0:4000}" --arg n "$note" '{
     hookSpecificOutput: {
       hookEventName: "PreToolUse",
       permissionDecision: "deny",
@@ -88,32 +98,41 @@ deny_message() {  # $1 = repo root, $2 = what was blocked
   deny "Worktree gate: $2 is in the primary checkout of $root. All work in a git repo happens in a linked worktree; do not edit, commit, switch branches or stash in the primary checkout. Create one with: git fetch origin && git worktree add -b <branch> $root/worktrees/<slug> origin/$branch (worktrees/ is git-ignored; check with git check-ignore worktrees), then work there. Escape hatch: touch ~/.claude/worktree-gate.off (expires after 12 hours) or launch with CLAUDE_WORKTREE_GATE=off."
 }
 
-tool_name="$(jq -r '.tool_name // empty' <<<"$payload")"
-command_str="$(jq -r '.tool_input.command // empty' <<<"$payload")"
-cwd="$(jq -r '.cwd // empty' <<<"$payload")"
+tool_name="$(jq -r '.tool_name // empty' < <(printf '%s' "$payload" 2>/dev/null))"
+command_str="$(jq -r '.tool_input.command // empty' < <(printf '%s' "$payload" 2>/dev/null))"
+cwd="$(jq -r '.cwd // empty' < <(printf '%s' "$payload" 2>/dev/null))"
 
 if [ "$tool_name" = "Bash" ] || [ -n "$command_str" ]; then
   [ -n "$command_str" ] || exit 0
   # Cheap prefilter: no `git` word, nothing to judge.
-  printf '%s' "$command_str" | grep -qw git || exit 0
+  grep -qw git < <(printf '%s' "$command_str" 2>/dev/null) || exit 0
   command -v python3 >/dev/null 2>&1 || exit 0
-  hits="$(CMD="$command_str" CWD="$cwd" GATE_HOME="$HOME" \
-    python3 -B "$_gate_dir/_worktree-gate-check.py" 2>/dev/null)" || exit 0
+  hits="$(CMD_STDIN=1 GATE_HOME="$HOME" \
+    python3 -B "$_gate_dir/_worktree-gate-check.py" 2>/dev/null < <(printf '%s\0%s' "$cwd" "$command_str" 2>/dev/null))" || exit 0
   [ -n "$hits" ] || exit 0
   # `pull` is allowed on purpose (it is not in the scanner's list) so the
   # primary checkout's main can be fast-forwarded.
+  # Each directory is asked about once, and the whole gate has a deadline: a hook that
+  # overruns the host's limit does not block the call.
+  declare -A allowed=()
   while IFS=$'\t' read -r state dir sub; do
     [ -n "$dir" ] || continue
+    [ -z "${allowed[$dir]:-}" ] || continue
+    if [ "$SECONDS" -ge 4 ]; then
+      deny "Worktree gate: this command runs git in too many places to check in time; run the git steps as their own short commands."
+    fi
     if [ "$state" = "unknown" ]; then
       deny "Worktree gate: could not tell which checkout git $sub runs in ($dir), so it cannot be checked against the primary checkout. Write the directory literally, for example: git -C /absolute/path/of/the/worktree $sub ... or cd /absolute/path/of/the/worktree && git $sub ... (a directory made with mktemp -d on the same line is fine). Escape hatch: touch ~/.claude/worktree-gate.off (expires after 12 hours) or launch with CLAUDE_WORKTREE_GATE=off."
     elif root="$(primary_root "$dir")"; then
       deny_message "$root" "git $sub"
+    else
+      allowed[$dir]=1
     fi
-  done <<<"$hits"
+  done < <(printf '%s\n' "$hits" 2>/dev/null)
   exit 0
 fi
 
-path="$(jq -r '.tool_input.file_path // .tool_input.notebook_path // empty' <<<"$payload")"
+path="$(jq -r '.tool_input.file_path // .tool_input.notebook_path // empty' < <(printf '%s' "$payload" 2>/dev/null))"
 [ -n "$path" ] || exit 0
 case "$path" in
   /*) ;;

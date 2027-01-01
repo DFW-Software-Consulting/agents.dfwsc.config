@@ -36,7 +36,7 @@ the own one. GIT_DIR=<git dir> gh pr create (also env, export, same-line variabl
 (its own HEAD and upstream; GIT_WORK_TREE only gives the template rules their work tree); when it may not
 reach gh (no export, unset, env -u/-i) the directory's repository is judged too; an unresolvable value is
 an unknown directory. Not judged: a cd that would fail or not run is still
-followed; nesting deeper than 3, lines over about 128 KB and text piped into a shell.
+followed; nesting deeper than 3 and text piped into a shell.
 """
 import datetime
 import os
@@ -616,9 +616,10 @@ def walked_hits(cmd, cwd, ptc, cfg):
     bodies = bodies + here_strings(cmd)
     hard, soft, used = [], [], [0]
     for e in cd.gate_entries(cmd, cwd, home=os.environ.get("HOME", "")):
+        over = e["why"] == cd.BUDGET_WHY   # not analysed: nothing but the text can be judged
         if e["kind"] == "body":
             if cd.body_guarded(e, "pr"):
-                if cd.body_guarded(e, "pr_create"):
+                if cd.body_guarded(e, "pr_create") or (over and re.search(r"\bedit\b|\bissue\s+create\b", e["text"])):
                     hard.append(unknown_denial(e["why"]))
                 for kind, first in L.find_secrets(e["text"]):
                     hard.append(f"pr-gate (secret-in-text): the command text contains a {kind} "
@@ -631,6 +632,8 @@ def walked_hits(cmd, cwd, ptc, cfg):
             continue
         if args[0] == "issue" and args[1] != "create":
             continue
+        if over and (args[1] == "edit" or args[0] == "issue"):
+            hard.append(unknown_denial(e["why"]))
         d = e["dir"] if e["state"] == "known" else None
         if d and not os.path.isdir(d):
             d = None
@@ -658,11 +661,34 @@ def walked_hits(cmd, cwd, ptc, cfg):
     return list(dict.fromkeys(hard)), soft
 
 
+def read_input():
+    """(command, cwd). With CMD_STDIN=1 the shell gate sends `cwd NUL command` on stdin: the
+    system limits the length of one environment string. Otherwise the CMD and CWD variables."""
+    if os.environ.get("CMD_STDIN") == "1":
+        cwd, _nul, cmd = os.fsdecode(sys.stdin.buffer.read()).partition("\0")
+        return cmd, cwd
+    return os.environ.get("CMD", ""), os.environ.get("CWD", "")
+
+
+def arm_deadline(concerns, answer):
+    """_deadline.arm, when that module is there."""
+    try:
+        import importlib.util
+        sys.dont_write_bytecode = True   # nothing is left next to the hooks
+        spec = importlib.util.spec_from_file_location(
+            "_deadline", os.path.join(os.path.dirname(os.path.abspath(__file__)), "_deadline.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    except Exception:
+        return
+    mod.arm(concerns, mod.deny_json(answer[0]) if isinstance(answer, tuple) else answer)
+
+
 def main():
-    cmd = os.environ.get("CMD", "")
-    cwd = os.environ.get("CWD", "")
+    cmd, cwd = read_input()
     if "gh" not in cmd:
         return
+    arm_deadline(lambda: "create" in cmd or "edit" in cmd, ("pr-gate",))
     ptc = L.load_text_check()
     cfg = L.parse_config()
     notice = ""
@@ -691,5 +717,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except BaseException:
-        pass
+    except BaseException as ex:
+        sys.exit(f"pr-gate: {type(ex).__name__}")   # the shell gate denies a gh create or edit when this fails

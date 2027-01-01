@@ -1,6 +1,27 @@
 # Error log
 
 Newest first. Before proposing a fix, search here for the failure's signature; an entry whose Status is not fixed, or with a `Tried and failed` line, changes the theory before another attempt. Entry fields: Signature (optional, the stable searchable part of the message or symptom), Cause, Fix, Tried and failed (optional, what was attempted that did not work and why), Guard (optional, the test, check or hook that now prevents a repeat), Status (optional: open, fixed or worked around; none means fixed), Date.
+## Gates gave a different answer for a very long command than for a short one
+- Signature: gate decisions for the same command differed with the amount of surrounding text or with machine load; some runs returned no decision where a short command was denied.
+- Cause: under `set -o pipefail`, `printf ... | grep -q` reports failure when grep exits at an early match while printf is still writing, so a match read as no match. Separately, a command passed to a Python checker in an environment variable stops the checker from starting once that one string passes the system limit, and a here-string can need a temp file that may not be writable.
+- Fix: feed grep and jq through process substitution (`grep -q PATTERN < <(printf '%s' "$text" 2>/dev/null)`); send the command and working directory to the checker on stdin (`CMD_STDIN=1`, `read_input()`); cut reason text before passing it to `jq --arg`.
+- Guard: the `large_gate` cases (`tests/_large-input.sh`) in the merge, git-guard, commit, checks, PR, worktree, public-text, no-google-url and delegation gate suites.
+- Date: 2026-12-31
+
+## Work that could not be finished counted as nothing to judge
+- Signature: a gate returned no decision for a line it could not analyse, or when its tools or checker were unavailable.
+- Cause: "not analysed" and "no working directory" shared one value that some rules skip on; regexes that rescan from every match start were quadratic, so a checker could outlive the host's hook timeout, which does not block the call; shell gates exited 0 when jq, python or the checker failed.
+- Fix: an over-budget line is its own state (`BUDGET_WHY`) that only makes a decision stricter; linear searches (`Segmented`); each checker answers for itself after 4 s (`_deadline.py`), oversized commands are denied at once (`gate_read`); shell gates deny what could concern them when they cannot judge (`gate_has`, `gate_fault_deny`).
+- Guard: `tests/_cannot-judge.sh` (`cannot_judge_cases`, `timed_gate`) and the over-budget cases in the gate suites.
+- Date: 2026-12-31
+
+## Text fed to a shell was judged in the session's directory
+- Signature: a push from a linked worktree, fed to a shell after a `cd`, was refused as a default-branch push.
+- Cause: git-guard walked fed text with the payload's cwd and ignored earlier `cd` commands on the line.
+- Fix: judge it where the reading shell stands (`walk_fed` in `_cmd_dirs.py`).
+- Guard: the `fed:` cases in `run-git-guard-tests.sh`.
+- Date: 2026-12-31
+
 ## Prose commit snapshot recipes were ambiguous across approval calls
 - Signature: prose-only snapshot instructions could be interpreted differently for deleted, renamed, untracked, mode, or symlink paths.
 - Cause: a stateless router needs executable, byte-stable fingerprinting across calls; prose omitted enough command and metadata details to guarantee identical bytes.

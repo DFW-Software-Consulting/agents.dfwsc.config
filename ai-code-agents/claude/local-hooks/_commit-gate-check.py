@@ -26,7 +26,7 @@ standard error. On a line over the analysis budget a wrapper body holding a comm
 scanned for secrets. -h/--help/--dry-run skip a commit only in option position (not as the value of -m).
 An explicit git directory of a linked worktree is judged by its work tree (unreadable: unknown).
 Limits (fail open): shell aliases are not parsed; a cd that would fail or not run is still followed; nesting
-deeper than 3, lines over about 128 KB and text piped into a shell are not judged; text fed to a shell (`| bash`)
+deeper than 3 and text piped into a shell are not judged; text fed to a shell (`| bash`)
 is not followed; a same-line `git add` with a non-literal argument is treated like
 `git add -A`; a file with over 2 MB of added text (or an .npmrc over 64 KB) is not
 scanned and the warning says so; skipped files do not use the scan budget. A path
@@ -517,11 +517,34 @@ def walked_commits(cmd, cwd, ptc, cfg, bodies):
     return denials, warns
 
 
+def read_input():
+    """(command, cwd). With CMD_STDIN=1 the shell gate sends `cwd NUL command` on stdin: the
+    system limits the length of one environment string. Otherwise the CMD and CWD variables."""
+    if os.environ.get("CMD_STDIN") == "1":
+        cwd, _nul, cmd = os.fsdecode(sys.stdin.buffer.read()).partition("\0")
+        return cmd, cwd
+    return os.environ.get("CMD", ""), os.environ.get("CWD", "")
+
+
+def arm_deadline(concerns, answer):
+    """_deadline.arm, when that module is there."""
+    try:
+        import importlib.util
+        sys.dont_write_bytecode = True   # nothing is left next to the hooks
+        spec = importlib.util.spec_from_file_location(
+            "_deadline", os.path.join(os.path.dirname(os.path.abspath(__file__)), "_deadline.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    except Exception:
+        return
+    mod.arm(concerns, mod.deny_json(answer[0]) if isinstance(answer, tuple) else answer)
+
+
 def main():
-    cmd = os.environ.get("CMD", "")
-    cwd = os.environ.get("CWD", "")
+    cmd, cwd = read_input()
     if "commit" not in cmd:
         return
+    arm_deadline(lambda: "git" in cmd, ("commit-gate",))
     ptc = L.load_text_check()
     cfg = L.parse_config()
     _, bodies = ptc.split_heredocs(cmd)
@@ -545,5 +568,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except BaseException:
-        pass
+    except BaseException as ex:
+        sys.exit(f"commit-gate: {type(ex).__name__}")   # the shell gate denies a commit when this fails

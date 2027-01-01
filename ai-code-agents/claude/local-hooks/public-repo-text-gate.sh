@@ -23,10 +23,11 @@
 # after 12 hours (see _gate-common.sh). PUBLIC_TEXT_GATE_NO_NETWORK=1 skips the lookup.
 set -uo pipefail
 [ "${CLAUDE_PUBLIC_TEXT_GATE:-on}" = "off" ] && exit 0
-payload="$(cat)"
-command -v jq >/dev/null 2>&1 || exit 0
-jq -e 'type == "object"' >/dev/null 2>&1 <<<"$payload" || exit 0
+# Text goes to grep and jq through process substitution, never a pipe or here-string: under
+# pipefail an early match can read as no match, and a here-string may need a temp file.
 _gate_dir="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" 2>/dev/null && pwd)"
+oversize_words=""
+if { HOME="${HOME-}"; source "$_gate_dir/_gate-common.sh" 2>/dev/null; }; then gate_read; else payload="$(cat)"; fi
 # 12h off-file. If _gate-common.sh cannot be sourced, behave as gate ON.
 off_note=""
 if [ -n "$_gate_dir" ] && { HOME="${HOME-}"; source "$_gate_dir/_gate-common.sh" 2>/dev/null; }; then
@@ -36,9 +37,18 @@ if [ -n "$_gate_dir" ] && { HOME="${HOME-}"; source "$_gate_dir/_gate-common.sh"
   esac
 fi
 
-tool_name="$(jq -r '.tool_name // empty' <<<"$payload")"
-command_str="$(jq -r '.tool_input.command // empty' <<<"$payload")"
-cwd="$(jq -r '.cwd // empty' <<<"$payload")"
+
+if [ -n "$oversize_words" ]; then
+  if gate_has "$oversize_words" '\bgit\b' '\b(commit|tag)\b' || gate_has "$oversize_words" '\bgh\b' '\b(pr|issue)\b' '\b(create|edit|comment|review)\b'; then
+    gate_oversize_deny public-repo-text-gate
+  fi
+  exit 0
+fi
+command -v jq >/dev/null 2>&1 || exit 0
+jq -e 'type == "object"' >/dev/null 2>&1 < <(printf '%s' "$payload" 2>/dev/null) || exit 0
+tool_name="$(jq -r '.tool_name // empty' < <(printf '%s' "$payload" 2>/dev/null))"
+command_str="$(jq -r '.tool_input.command // empty' < <(printf '%s' "$payload" 2>/dev/null))"
+cwd="$(jq -r '.cwd // empty' < <(printf '%s' "$payload" 2>/dev/null))"
 { [ "$tool_name" = "Bash" ] || [ -z "$tool_name" ]; } || exit 0
 [ -n "$command_str" ] || exit 0
 # Cheap prefilter: neither `git` nor `gh` anywhere, nothing to judge.
@@ -46,6 +56,6 @@ case "$command_str" in *git*|*gh*) ;; *) exit 0 ;; esac
 command -v python3 >/dev/null 2>&1 || exit 0
 command -v git >/dev/null 2>&1 || exit 0
 
-out="$(GATE_OFF_NOTE="$off_note" CMD="$command_str" CWD="$cwd" python3 -I "$_gate_dir/_public-text-check.py" 2>/dev/null)" || exit 0
+out="$(GATE_OFF_NOTE="$off_note" CMD_STDIN=1 python3 -I "$_gate_dir/_public-text-check.py" 2>/dev/null < <(printf '%s\0%s' "$cwd" "$command_str" 2>/dev/null))" || exit 0
 [ -n "$out" ] && printf '%s\n' "$out"
 exit 0

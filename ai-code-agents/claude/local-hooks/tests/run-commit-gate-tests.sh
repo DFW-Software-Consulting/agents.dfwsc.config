@@ -691,7 +691,8 @@ rm -f "$off"; rm -rf "$iso"
 silent "empty stdin exits 0 silently" ''
 silent "malformed JSON exits 0 silently" '{not json'
 silent "JSON non-object exits 0 silently" '[1,2]'
-silent "JSON string exits 0 silently" '"git commit -m x"'
+check "a payload that is only a string holding a commit is denied" deny '"git commit -m x"'
+silent "a payload that is only a string without a commit exits 0 silently" '"git status"'
 silent "empty object exits 0 silently" '{}'
 silent "payload with non-string command exits 0 silently" '{"tool_input":{"command":123}}'
 silent "unterminated quote without a commit exits 0 silently" "$(bp "echo 'oops")"
@@ -720,6 +721,21 @@ if [ -z "$(git -C "$T/r$n.git" for-each-ref refs/heads | grep -v main)" ]; then 
 else bad "origin gained refs"; fi
 if [ -z "$(find "$hooks" -name __pycache__ -o -name '*.pyc' | head -1)" ]; then ok "no bytecode written next to the hook"
 else bad "bytecode written in the hooks directory"; fi
+# --- long commands are judged like short ones ---
+source "$here/_large-input.sh"
+newrepo; echo "v=1" > "$R/.env"; git -C "$R" add -f .env
+large_base="$(bp '')"
+large_gate "long input: commit of an env file denied" deny "$gate" "$large_base" 'git commit -m "feat: add settings"'
+large_gate "long input: no temp files, still denied" deny "without_temp_files $hooks/commit-gate.sh" "$large_base" 'git commit -m "feat: add settings"'
+large_gate "long input: read-only git call allowed" allow "$gate" "$large_base" "git status"
+source "$here/_cannot-judge.sh"
+large_cwd="$(jq -r .cwd <<<"$large_base")"
+cannot_judge_cases "$hooks" commit-gate.sh _commit-gate-check.py "$large_cwd" 'git commit -m "feat: add settings"' "git status" "git log --grep commit"
+timed_gate "2 MB of git words then a commit denied" deny "$hooks/commit-gate.sh" "$large_cwd" "echo " "git " '; git commit -m "feat: add settings"'
+timed_gate "2 MB of commands then a commit denied" deny "$hooks/commit-gate.sh" "$large_cwd" "" "true; " 'git commit -m "feat: add settings"'
+timed_gate "2 MB harmless line allowed" allow "$hooks/commit-gate.sh" "$large_cwd" "git log --grep " "x " ""
+oversize_cases commit-gate "$hooks/commit-gate.sh" "$large_cwd" "git commit -m x" CLAUDE_GIT_GUARD=off
+
 
 echo
 echo "passed: $pass  failed: $fail"

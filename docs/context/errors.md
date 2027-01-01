@@ -439,3 +439,11 @@ Newest first. Before proposing a fix, search here for the failure's signature; a
 - Fix: the test builds its own repository whose `origin/HEAD` is `main`.
 - Status: fixed
 - Date: 2027-01-01
+
+## handoff-pointer "jq hidden" case fails now and then with rc=141
+- Signature: `FAIL - jq hidden` with `rc=141 out=` and a trace ending `command -v jq`, `exit 0`.
+- Cause: the test, not the hook. The hook stops at its jq guard without reading stdin, and the test fed it with `printf | bash` under `pipefail`, so a broken pipe in `printf` became the result.
+- Fix: the payload comes from a process substitution, so the exit code is the hook's.
+- Guard: the payload is padded past a pipe's buffer, which makes a pipe fail every time.
+- Status: fixed
+- Date: 2027-01-01

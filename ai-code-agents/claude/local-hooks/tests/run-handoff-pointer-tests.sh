@@ -183,8 +183,9 @@ for tool in bash head find sort grep wc date git timeout cat tr mkfifo sleep; do
   tp="$(command -v "$tool")" && ln -sf "$tp" "$nojq/$tool"
 done
 [ ! -e "$nojq/jq" ] || bad "jq dir setup" "jq present"
-pl="$(payload "$R")"; xt="$root/xtrace"; : > "$xt"
-out="$(printf '%s' "$pl" | BASH_XTRACEFD=3 PATH="$nojq" "$nojq/bash" -x "$hook" 2>"$errf" 3>"$xt")"; rc=$?
+# padded past a pipe's buffer: the hook exits without reading, so a writer on a pipe always breaks
+pl="$(payload "$R")$(printf '%200000s' '')"; xt="$root/xtrace"; : > "$xt"
+out="$(BASH_XTRACEFD=3 PATH="$nojq" "$nojq/bash" -x "$hook" < <(printf '%s' "$pl") 2>"$errf" 3>"$xt")"; rc=$?
 # the guard must stop the hook before it reads the payload; without it the next jq call fails and
 # the result is the same silence, so the trace is what proves the guard ran first
 if [ "$rc" -eq 0 ] && [ -z "$out" ] && [ ! -s "$errf" ] && grep -q 'command -v jq' "$xt" && ! grep -q 'head -c' "$xt"; then ok "jq hidden from PATH (other tools present): silent, stops at the jq guard"; else bad "jq hidden" "rc=$rc out=$out trace=$(head -c 300 "$xt")"; fi

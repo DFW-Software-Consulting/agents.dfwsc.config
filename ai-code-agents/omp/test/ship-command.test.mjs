@@ -43,7 +43,7 @@ test("the commit authorization is stated only when true, and only for this task'
 test("the file never states as fact that the user approved", () => {
   const sentences = read().split(/(?<=[.?!])\s+|\n+/)
   // a claim of approval, or the grant itself, is allowed only behind a condition in the same sentence
-  const claim = /\b(?:(?:the user|they|you) (?:has |have |had )?(?:just |already )?(?:types|typed|ran|approved|authori[sz]e[sd]|confirmed|agreed)|(?<!what )this authori[sz]es|that is (?:one|an) authori[sz]ation|\/ship`? was typed)\b/i
+  const claim = /\b(?:(?:the user|they|you) (?:has |have |had )?(?:just |already )?(?:types|typed|ran|approved|authori[sz]e[sd]|confirmed|agreed)|(?<!what )this authori[sz]es|that is (?:one|an) authori[sz]ation|approved by the user|you have the user's (?:go-ahead|approval)|\/ship`? was typed)\b/i
   for (const sentence of sentences) {
     const at = sentence.search(claim)
     // "a /ship the user typed" names which /ship counts; it does not say that one was typed

@@ -15,17 +15,23 @@ Commands come from the shared walker _cmd_dirs.py (the same one git-guard and
 pr-gate use); there is no second command parser. Deny only; malformed input
 prints nothing. Standard library only. Reads files, runs nothing.
 
+A hook input with no `transcript_path` key (the omp bridge) may carry the
+approvals in `host_approvals` instead (see load_host_approvals); with the key,
+even blank, they are ignored.
+
 A transcript line counts as an approval only when every structural field
 says the person typed it (see load_approvals). These fields are undocumented
 Claude Code internals: when they change, every merge is denied until this file
 is updated.
 
-Env: TOOL, CMD, FILE_PATH, CWD, SESSION_ID, TRANSCRIPT, GATE_HOME (the home
+Stdin (CMD_STDIN=1): see read_input; the hook input is read only to judge an approval.
+Env: TOOL, CMD_STDIN, CMD, FILE_PATH, CWD, SESSION_ID, TRANSCRIPT, GATE_HOME (the home
 directory; ~ and the gh config), plus the gh config variables GH_CONFIG_DIR and
 XDG_CONFIG_HOME. Test seams, honoured only when MERGE_GATE_TEST=1:
 MERGE_GATE_NOW (epoch seconds) and MERGE_GATE_TEST_FAULT=1 (raise).
 """
 import json
+import math
 import os
 import posixpath
 import re
@@ -50,6 +56,9 @@ APPROVAL_SECONDS = 24 * 3600
 FUTURE_SLACK = 5 * 60
 READ_LIMIT = 64 * 1024 * 1024
 FILE_LIMIT = 1024 * 1024
+HOST_MAX_ITEMS = 50
+HOST_MAX_TEXT = 200
+HOST_MAX_BYTES = 16 * 1024
 HOW = ("The person can run the merge themselves with ! at the prompt, "
        "or type the approval phrase (a whole message) and let the agent retry.")
 
@@ -176,24 +185,84 @@ def load_approvals(path, sid):
             continue
         if not isinstance(r, dict) or not typed_by_person(r, sid):
             continue
-        m = PHRASE.fullmatch(r["message"]["content"].strip())
-        ts = parse_ts(r.get("timestamp"))
-        if not m or ts is None or not (t_now - APPROVAL_SECONDS <= ts <= t_now + FUTURE_SLACK):
-            continue
-        key = (f"{m.group(1)}/{m.group(2)}".lower(), int(m.group(3)))
-        if key not in best or (ts, order) >= best[key][:2]:
-            best[key] = (ts, order, m.group(4).lower())
+        add_approval(best, r["message"]["content"], parse_ts(r.get("timestamp")), order, t_now)
     return ("ok" if seen_origin else "format"), best
+
+
+def add_approval(best, text, ts, order, t_now):
+    """Keep text in best when it is a whole approval phrase inside the time window and the newest for its pull request."""
+    m = PHRASE.fullmatch(text.strip())
+    if not m or ts is None or not (t_now - APPROVAL_SECONDS <= ts <= t_now + FUTURE_SLACK):
+        return
+    key = (f"{m.group(1)}/{m.group(2)}".lower(), int(m.group(3)))
+    if key not in best or (ts, order) >= best[key][:2]:
+        best[key] = (ts, order, m.group(4).lower())
+
+
+class Obj(dict):
+    """A JSON object that remembers which keys it repeated (the last one wins, as in jq)."""
+    repeated = frozenset()
+
+
+def pairs(items):
+    o = Obj(items)
+    if len(o) != len(items):
+        seen = set()
+        o.repeated = frozenset(k for k, _ in items if k in seen or seen.add(k))
+    return o
+
+
+_payload = []
+RAW_PAYLOAD = ""   # the whole hook input, set by main()
+
+
+def hook_payload():
+    """The hook input, or None when it cannot be parsed."""
+    if not _payload:
+        try:
+            p = json.loads(os.fsencode(RAW_PAYLOAD).decode("utf-8", "replace"), object_pairs_hook=pairs)
+        except (ValueError, RecursionError):
+            p = None
+        _payload.append(p if isinstance(p, Obj) else None)
+    return _payload[0]
+
+
+def load_host_approvals(items):
+    """best (as load_approvals) from the host's `host_approvals`, a list of {"text": str, "at": epoch ms};
+    None when anything about it is malformed, repeated, too deep or too big."""
+    try:
+        size = len(json.dumps(items, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "replace"))
+        if not isinstance(items, list) or len(items) > HOST_MAX_ITEMS or size > HOST_MAX_BYTES:
+            return None
+        t_now, best = now(), {}
+        for order, item in enumerate(items):
+            if not (isinstance(item, Obj) and not item.repeated and set(item) == {"text", "at"}
+                    and isinstance(item["text"], str) and len(item["text"]) <= HOST_MAX_TEXT
+                    and type(item["at"]) in (int, float) and math.isfinite(item["at"])):
+                return None
+            add_approval(best, item["text"], item["at"] / 1000, order, t_now)
+    except (ValueError, OverflowError, RecursionError):
+        return None
+    return best
 
 
 def approval_hit(repo, pr, head):
     phrase = f"merge {repo}#{pr} {head[:7].lower()}"
     sid = os.environ.get("SESSION_ID", "")
-    path = find_transcript(os.environ.get("TRANSCRIPT", ""), sid)
-    if path is None:
-        return ("no-approval", "the hook input has no session id or transcript path, so the approval cannot be "
-                f"checked. {HOW}")
-    state, best = load_approvals(path, sid)
+    payload = hook_payload()
+    if payload is None or payload.repeated & {"host_approvals", "transcript_path"}:
+        return ("no-approval", f"the hook input cannot be parsed or repeats a key, so the approval cannot be checked. {HOW}")
+    if "transcript_path" not in payload and "host_approvals" in payload:
+        best = load_host_approvals(payload["host_approvals"])
+        if best is None:
+            return ("no-approval", f"the approval list in the hook input is malformed or too big, so the approval cannot be checked. {HOW}")
+        state = "ok"
+    else:
+        path = find_transcript(os.environ.get("TRANSCRIPT", ""), sid)
+        if path is None:
+            return ("no-approval", "the hook input has no session id or transcript path, so the approval cannot be "
+                    f"checked. {HOW}")
+        state, best = load_approvals(path, sid)
     if state == "missing":
         return ("no-approval", f"the session transcript is missing or unreadable, so the approval cannot be checked. {HOW}")
     if state == "format":
@@ -228,7 +297,7 @@ def judge_merge(pos, flags):
     if len(repos) != 1 or not repos[0] or not REPO_RE.fullmatch(repos[0]):
         return ("merge-flags", "write --repo OWNER/REPO literally (exactly once).")
     prs = pos[2:]
-    if len(prs) != 1 or not prs[0].isdigit():
+    if len(prs) != 1 or not re.fullmatch(r"[0-9]+", prs[0]):  # isdigit() also takes other scripts' digits
         return ("merge-flags", "give exactly one literal numeric pull request number.")
     if sum(1 for n in names if n in METHODS) != 1:
         return ("merge-flags", "give exactly one of --merge, --squash or --rebase.")
@@ -1208,12 +1277,14 @@ PAYLOAD_CWD = ""   # the payload's working directory, set by main()
 
 
 def read_input():
-    """(command, cwd). With CMD_STDIN=1 the shell gate sends `cwd NUL command` on stdin: the
-    system limits the length of one environment string. Otherwise the CMD and CWD variables."""
+    """(command, cwd, hook input). With CMD_STDIN=1 the shell gate sends `cwd NUL command NUL hook input`
+    on stdin: the system limits the length of one environment string. Otherwise the CMD and CWD variables,
+    with no hook input, so no approval can be found."""
     if os.environ.get("CMD_STDIN") == "1":
-        cwd, _nul, cmd = os.fsdecode(sys.stdin.buffer.read()).partition("\0")
-        return cmd, cwd
-    return os.environ.get("CMD", ""), os.environ.get("CWD", "")
+        cwd, _nul, rest = os.fsdecode(sys.stdin.buffer.read()).partition("\0")
+        cmd, _nul, payload = rest.partition("\0")
+        return cmd, cwd, payload
+    return os.environ.get("CMD", ""), os.environ.get("CWD", ""), ""
 
 
 def arm_deadline(concerns, answer):
@@ -1231,8 +1302,8 @@ def arm_deadline(concerns, answer):
 
 
 def main():
-    global PAYLOAD_CWD
-    cmd, PAYLOAD_CWD = read_input()
+    global PAYLOAD_CWD, RAW_PAYLOAD
+    cmd, PAYLOAD_CWD, RAW_PAYLOAD = read_input()
     fpath = os.environ.get("FILE_PATH", "")
     tool = os.environ.get("TOOL", "Bash")
     arm_deadline(lambda: any(w in (cmd + " " + fpath).lower()

@@ -20,6 +20,8 @@ export type BridgeOptions = {
   cwd: string
   sessionId: string
   agent?: BridgeAgent
+  // Merge approvals the person typed in this omp session (approvals.ts); only merge-gate.sh gets them.
+  hostApprovals?: { text: string; at: number }[]
   env?: Record<string, string | undefined>
   claudeDir?: string
   scripts?: BridgedScript[]
@@ -134,7 +136,8 @@ export function runScript(interpreter: string, path: string, stdin: string, env:
 export async function runBridge(opts: BridgeOptions): Promise<BridgeResult> {
   const scripts = opts.scripts ?? scriptsFor("bash")
   const payload = buildPayload({ command: opts.command, cwd: typeof opts.cwd === "string" ? opts.cwd : "", sessionId: opts.sessionId, agent: opts.agent })
-  return runChain({ ...opts, noun: "command", steps: scripts.map((script) => ({ script, payloads: [payload] })) })
+  const gatePayload = opts.hostApprovals ? { ...payload, host_approvals: opts.hostApprovals } : payload
+  return runChain({ ...opts, noun: "command", steps: scripts.map((script) => ({ script, payloads: [script.file === "merge-gate.sh" ? gatePayload : payload] })) })
 }
 
 // Runs the steps one by one, every payload of a step through its script. First block wins; one

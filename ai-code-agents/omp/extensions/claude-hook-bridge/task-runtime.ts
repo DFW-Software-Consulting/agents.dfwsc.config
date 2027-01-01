@@ -1,6 +1,7 @@
 // Keep OMP package imports static so the compiled CLI's extension loader can resolve them.
 import { readFileSync, statSync } from "node:fs"
 import { SettingsManager } from "@oh-my-pi/pi-coding-agent"
+import { cfgComposerPredictions } from "@oh-my-pi/pi-coding-agent/modes/settings"
 import { mentionDispatchSelector } from "@oh-my-pi/pi-coding-agent/session/model-mention-syntax"
 import { readModelMentions } from "@oh-my-pi/pi-coding-agent/session/model-mentions"
 import type { SessionEntry } from "@oh-my-pi/pi-coding-agent/session/session-entries"
@@ -20,6 +21,13 @@ function fileSignature(path: string): string {
     return "missing"
   }
 
+}
+
+// The session's effective composer.predictions, for the merge-approval record.
+export async function readPredictions(cwd: string): Promise<boolean> {
+  const settings = SettingsManager.create(cwd)
+  await settings.reloadFromDisk()
+  return cfgComposerPredictions.get(settings)
 }
 
 export async function readTaskRouting(cwd: string, modelMentionEntries?: () => readonly SessionEntry[]): Promise<TaskRouting> {

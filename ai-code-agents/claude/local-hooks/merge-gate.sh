@@ -18,11 +18,16 @@
 # gate does not recognise, a merge is denied (the person can run it with `!`).
 # Edit/Write/NotebookEdit (and plainly named shell writes) to a Claude Code
 # transcript, `*.jsonl` under a `projects/` folder of ~/.claude* , are denied.
+# A hook input with no `transcript_path` (omp's claude-hook-bridge) may instead carry `host_approvals`,
+# [{"text","at"}] of phrases the person typed in that omp session, judged by the same rules. With a
+# `transcript_path` key, even blank, the field is ignored. A merge is denied when the input repeats
+# `host_approvals`, `transcript_path` or a key inside an approval, or when the field is too big or deep.
 # Applies to the main session AND subagents. Deny only: never answers allow or ask.
 #
 # Register on PreToolUse with matcher `Bash` and again with `Edit|Write|NotebookEdit`
 # (one script, so the approval and the gate cannot be registered apart).
-# Fails open on a bad payload. When jq or python3 is missing, or the checker
+# A payload that is not one JSON document to jq or python is denied when its text could concern a merge,
+# and otherwise fails open. When jq or python3 is missing, or the checker
 # cannot run or faults, it denies any command holding merge-related text (and any
 # `gh pr` line holding a $ or a backtick) and allows the rest. A shell-side early
 # exit skips python for a command with none of: merge, enqueue, alias, graphql,
@@ -56,6 +61,18 @@ off_state="$(mg_off_state)"
 note=""
 [ "$off_state" = "stale" ] && note="Note: the merge-gate.off escape hatch expired (older than 12 hours) and is being ignored; touch it again to re-enable."
 
+emit_deny() {  # RULE WHY
+  local tail="If JC explicitly asked for this exact action, he can run the command himself with ! at the prompt, or touch ~/.claude/merge-gate.off (valid 12 hours), or launch with CLAUDE_MERGE_GATE=off."
+  # The omp gate files have a rule of their own: do not point at the merge gate's off-file.
+  [ "$1" = omp-gate-files ] && tail="If JC explicitly asked for an in-place edit, he can make it himself with ! at the prompt or by hand."
+  jq -n --arg r "merge-gate ($1): $2 $tail" --arg n "$note" '{
+    hookSpecificOutput: {
+      hookEventName: "PreToolUse",
+      permissionDecision: "deny",
+      permissionDecisionReason: ($r + (if $n != "" then " " + $n else "" end))
+    }
+  }'
+}
 
 if [ -n "$oversize_words" ]; then
   if gate_has "$oversize_words" 'merge|enqueue|alias|graphql|jsonl|local-hooks|\.omp|_gate-common|_cmd_dirs|\bgh\b|\b(bash|sh|zsh|dash|ksh|source|eval)\b|\.(sh|bash|zsh|py|mjs|js|rb|pl)\b|\./'; then
@@ -64,14 +81,38 @@ if [ -n "$oversize_words" ]; then
   exit 0
 fi
 
+# Raw payload text that could concern a merge, for when the payload cannot be parsed (path fields are not
+# the command). It needs neither jq, python nor _gate-common.sh.
+raw_merge_text() {
+  local raw; raw="$(printf '%s' "$payload" | sed -E 's/"(transcript_path|cwd|session_id)" *: *"[^"]*"//g')"   # path fields are not the command
+  grep -qiE 'merge|enqueue|alias|graphql|jsonl|\.omp' < <(printf '%s' "$raw" 2>/dev/null) \
+    || grep -qiE 'gh.{0,60}pr.*[$`]' < <(printf '%s' "$raw" 2>/dev/null)
+}
+
 # Without jq or python3 nothing can be parsed: deny merge-related text in the raw payload, allow the rest.
 if ! command -v jq >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1; then
-  raw="$(printf '%s' "$payload" | sed -E 's/"(transcript_path|cwd|session_id)" *: *"[^"]*"//g')"   # path fields are not the command
-  if grep -qiE 'merge|enqueue|alias|graphql|jsonl|\.omp' < <(printf '%s' "$raw" 2>/dev/null) \
-     || grep -qiE 'gh.{0,60}pr.*[$`]' < <(printf '%s' "$raw" 2>/dev/null); then
+  if raw_merge_text; then
     printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"merge-gate (tools-missing): jq or python3 is missing, so this command cannot be judged and it holds merge-related text. Install them, or the person can run the command with ! at the prompt."}}'
   fi
   exit 0
+fi
+one_document() { jq -es 'length == 1' >/dev/null 2>&1 < <(printf '%s' "$payload" 2>/dev/null); }
+if ! one_document; then
+  # jq refuses a lone high surrogate escape (half an emoji) that python takes. When python reads the input as one
+  # document, swap each for U+FFFD, leaving every other byte, and judge as usual.
+  repaired="$(python3 -I -c '
+import json, re, sys
+s = sys.stdin.buffer.read().decode("utf-8", "surrogateescape")
+json.loads(s)
+keep = r"(\\\\|\\u[dD][89abAB][0-9a-fA-F]{2}\\u[dD][c-fC-F][0-9a-fA-F]{2})"
+s = re.sub(keep + r"|\\u[dD][89abAB][0-9a-fA-F]{2}", lambda m: m.group(1) or "\\ufffd", s)
+sys.stdout.buffer.write(s.encode("utf-8", "surrogateescape"))
+' 2>/dev/null < <(printf '%s' "$payload" 2>/dev/null))" && payload="$repaired"
+  # Neither can read it (cut off, too deep, or followed by more): deny what could be a merge.
+  if ! one_document && raw_merge_text; then
+    emit_deny "bad-payload" "the hook input cannot be parsed as one JSON document and holds merge-related text, so it cannot be judged."
+    exit 0
+  fi
 fi
 jq -e 'type == "object"' >/dev/null 2>&1 < <(printf '%s' "$payload" 2>/dev/null) || exit 0
 
@@ -94,25 +135,12 @@ $(realpath -m -- "$file_path" 2>/dev/null)"  # the path as written and where it 
   *) exit 0 ;;
 esac
 
-emit_deny() {  # RULE WHY
-  local tail="If JC explicitly asked for this exact action, he can run the command himself with ! at the prompt, or touch ~/.claude/merge-gate.off (valid 12 hours), or launch with CLAUDE_MERGE_GATE=off."
-  # The omp gate files have a rule of their own: do not point at the merge gate's off-file.
-  [ "$1" = omp-gate-files ] && tail="If JC explicitly asked for an in-place edit, he can make it himself with ! at the prompt or by hand."
-  jq -n --arg r "merge-gate ($1): $2 $tail" --arg n "$note" '{
-    hookSpecificOutput: {
-      hookEventName: "PreToolUse",
-      permissionDecision: "deny",
-      permissionDecisionReason: ($r + (if $n != "" then " " + $n else "" end))
-    }
-  }'
-}
-
 cwd="$(jq -r '.cwd // empty' < <(printf '%s' "$payload" 2>/dev/null) 2>/dev/null)"
 session="$(jq -r '.session_id // empty' < <(printf '%s' "$payload" 2>/dev/null) 2>/dev/null)"
 transcript="$(jq -r '.transcript_path // empty' < <(printf '%s' "$payload" 2>/dev/null) 2>/dev/null)"
 hit="$(TOOL="$tool" CMD_STDIN=1 FILE_PATH="$file_path" SESSION_ID="$session" \
   TRANSCRIPT="$transcript" GATE_HOME="$HOME" \
-  python3 "$_gate_dir/_merge-gate-check.py" 2>/dev/null < <(printf '%s\0%s' "$cwd" "$command_str" 2>/dev/null))"
+  python3 "$_gate_dir/_merge-gate-check.py" 2>/dev/null < <(printf '%s\0%s\0%s' "$cwd" "$command_str" "$payload" 2>/dev/null))"
 rc=$?
 if [ "$rc" -ne 0 ]; then
   # The checker could not run at all (missing or broken file): fail closed on merge-looking text only.

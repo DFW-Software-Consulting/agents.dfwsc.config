@@ -902,6 +902,118 @@ timed_gate "2 MB harmless line allowed" allow "$hooks/merge-gate.sh" "$T" "gh pr
 oversize_cases merge-gate "$hooks/merge-gate.sh" "$T" "gh pr $m 5" CLAUDE_MERGE_GATE=off
 
 
+# ---------------------------------------------------------------- host_approvals (omp: no transcript path)
+now_ms=$((MERGE_GATE_NOW * 1000))
+item() { jq -nc --arg t "$1" --argjson at "${2:-$((now_ms - 3600000))}" '{text:$t, at:$at}'; }
+hp() {  # HOST_APPROVALS_JSON [COMMAND] [TRANSCRIPT]: a bridge payload; transcript_path only when given
+  jq -nc --argjson h "$1" --arg c "${2:-$MM}" --arg t "${3:-}" --arg cwd "$T" --arg sid "$SID" \
+    '{hook_event_name:"PreToolUse", tool_name:"Bash", tool_input:{command:$c}, cwd:$cwd, session_id:$sid, host_approvals:$h}
+     + (if $t != "" then {transcript_path:$t} else {} end)'
+}
+NA='no-approval'
+check "host: typed approval allows the merge" allow "$(hp "[$(item "$PHRASE")]")"
+check "host: 23 hours old still counts" allow "$(hp "[$(item "$PHRASE" $((now_ms - 82800000)))]")"
+check "host: empty list denied, with the phrase to type" deny "$(hp '[]')" "type exactly"
+check "host: older than 24 hours denied" deny "$(hp "[$(item "$PHRASE" $((now_ms - 90000000)))]")" "$NA"
+check "host: more than 5 minutes ahead denied" deny "$(hp "[$(item "$PHRASE" $((now_ms + 600000)))]")" "$NA"
+check "host: other head denied" deny "$(hp "[$(item "$m o/r#5 fedcba9")]")" "names head"
+check "host: other pull request denied" deny "$(hp "[$(item "$m o/r#6 0123456")]")" "$NA"
+check "host: other repository denied" deny "$(hp "[$(item "$m o/x#5 0123456")]")" "$NA"
+check "host: phrase inside a longer message denied" deny "$(hp "[$(item "please $PHRASE now")]")" "$NA"
+check "host: a newer phrase voids an older one" deny \
+  "$(hp "[$(item "$PHRASE" $((now_ms - 7200000))),$(item "$m o/r#5 fedcba9")]")" "names head"
+check "host: not a list denied" deny "$(hp "\"$PHRASE\"")" "malformed"
+check "host: null denied" deny "$(hp null)" "malformed"
+check "host: item not an object denied" deny "$(hp "[\"$PHRASE\"]")" "malformed"
+check "host: item without a time denied" deny "$(hp "[{\"text\":\"$PHRASE\"}]")" "malformed"
+check "host: time as a string denied" deny "$(hp "[{\"text\":\"$PHRASE\",\"at\":\"$now_ms\"}]")" "malformed"
+check "host: extra key denied" deny "$(hp "[{\"text\":\"$PHRASE\",\"at\":$now_ms,\"x\":1}]")" "malformed"
+check "host: one bad item voids the list" deny "$(hp "[$(item "$PHRASE"),1]")" "malformed"
+check "host: too many items denied" deny "$(hp "$(jq -nc --argjson i "$(item "$PHRASE")" '[range(51)|$i]')")" "malformed"
+big="$(jq -nc --arg t "$PHRASE" --argjson at "$now_ms" '{host_approvals:[{text:$t,at:$at},{text:("x"*400000),at:$at}]}')"
+nt() { jq -c 'del(.transcript_path)' <<<"$(bp "$1" "")"; }   # a payload with no transcript_path key
+check "host: oversized field denies the merge (and does not break the checker)" deny \
+  "$(jq -c --slurpfile b <(printf '%s' "$big") '. + $b[0]' <<<"$(nt "$MM")")" "malformed or too big"
+check "host: oversized field leaves other gh api denials in place" deny \
+  "$(jq -c --slurpfile b <(printf '%s' "$big") '. + $b[0]' <<<"$(nt "gh api -X PUT repos/o/r/pulls/5/$m")")" "merge-api"
+check "host: inside tool_input it is not read" deny \
+  "$(jq -c --argjson h "[$(item "$PHRASE")]" '.tool_input.host_approvals=$h' <<<"$(nt "$MM")")" "$NA"
+out="$(printf '%s' "$(nt "$MM")" | HOST_APPROVALS="[$(item "$PHRASE")]" $gate 2>&1)"
+if grep -q "$NA" <<<"$out"; then pass=$((pass + 1)); echo "ok   - host: an inherited HOST_APPROVALS variable is ignored"
+else fail=$((fail + 1)); echo "FAIL - host: an inherited HOST_APPROVALS variable is ignored (output: $out)"; fi
+check "host: ignored when a transcript path is present (no phrase there)" deny "$(hp "[$(item "$PHRASE")]" "$MM" "$T/f/none/$SID.jsonl")" "$NA"
+check "host: transcript wins when both approve or disagree" allow "$(hp "[$(item "$m o/r#5 fedcba9")]" "$MM" "$tr_ok")"
+check "host: a malformed field does not disturb a transcript approval" allow "$(hp '"junk"' "$MM" "$tr_ok")"
+for f in none stale otherpr; do
+  a="$(printf '%s' "$(bp "$MM" "$T/f/$f/$SID.jsonl")" | $gate 2>&1)"
+  b="$(printf '%s' "$(hp "[$(item "$PHRASE")]" "$MM" "$T/f/$f/$SID.jsonl")" | $gate 2>&1)"
+  if [ -n "$a" ] && [ "$a" = "$b" ]; then pass=$((pass + 1)); echo "ok   - host: transcript decision unchanged byte for byte ($f)"
+  else fail=$((fail + 1)); echo "FAIL - host: transcript decision unchanged byte for byte ($f): $a / $b"; fi
+done
+
+# transcript_path present but blank: host_approvals is ignored, so the merge is denied
+good="$(hp "[$(item "$PHRASE")]")"
+for v in '""' null false; do
+  check "host: transcript_path $v means no host approval" deny "$(jq -c --argjson v "$v" '.transcript_path=$v' <<<"$good")" "no session id or transcript path"
+done
+# repeated keys (jq and python keep the last one, so these are built as text)
+dk() { check "host: repeated $1 denied" deny "$2" "repeats a key"; }
+key='"host_approvals":'; dk "host_approvals" "${good/$key/$key\"x\",$key}"
+key='"text":'; check "host: repeated text in an item denied" deny "${good/$key/$key\"no\",$key}" "malformed or too big"
+key='"at":'; check "host: repeated at in an item denied" deny "${good/$key/${key}1,$key}" "malformed or too big"
+dk "transcript_path, blank last" "${good%?},\"transcript_path\":\"/x/s.jsonl\",\"transcript_path\":\"\"}"
+key='"transcript_path":'; real="$(bp "$MM" "$tr_ok")"; dk "transcript_path, real last" "${real/$key/$key\"\",$key}"
+# too deep, and payloads that cannot be parsed
+nest() { printf '%*s' "$1" '' | tr ' ' '['; printf '%*s' "$1" '' | tr ' ' ']'; }
+open="${good%\"host_approvals\":*}"
+for n in 300 5000 20000; do
+  check "host: host_approvals nested $n deep denied" deny "$open\"host_approvals\":$(nest $n)}" "malformed or too big|cannot be parsed"
+done
+check "unparseable: a cut-off merge payload is denied" deny "${good%???}" "cannot be parsed"
+check "unparseable: a cut-off transcript merge payload is denied" deny "${real%???}" "cannot be parsed"
+check "unparseable: a second document after a merge is denied" deny "$good $(nt ls)" "cannot be parsed"
+cut="$(bp "ls -la" "$tr_ok")"
+silent "unparseable: a cut-off ordinary payload is ignored" "${cut%???}"
+silent "unparseable: a second ordinary document is ignored" "$(bp ls "$tr_ok") $(bp pwd "$tr_ok")"
+cut="$(bp ls "/x/merge.jsonl" /w/omp-merge)"
+silent "unparseable: cut-off payload whose only merge text is in path fields is ignored" "${cut%???}"
+# a pull request number is ASCII digits only
+for pr in $'\xd9\xa5' $'\xef\xbc\x95' $'\xc2\xb2'; do
+  c="gh pr $m $pr --repo o/r --squash --match-head-commit $H"
+  check "number: non-ASCII $pr denied with a transcript" deny "$(bp "$c" "$tr_ok")" "literal numeric pull request"
+  check "number: non-ASCII $pr denied with host approvals" deny "$(hp "[$(item "$PHRASE")]" "$c")" "literal numeric pull request"
+  check "number: non-ASCII $pr in a phrase is no approval" deny "$(hp "[$(item "$m o/r#$pr 0123456")]")" "$NA"
+done
+# half an emoji: jq refuses a lone high surrogate escape, python takes it, and the call is judged as usual
+lone='\ud83d'
+sur() { printf '%s' "${1//HALF/$lone}"; }
+silent "surrogate: a Write holding one and a merge word is allowed" \
+  "$(sur "$(jq -nc --arg t "$tr_ok" --arg c "$m HALF" '{hook_event_name:"PreToolUse",session_id:"s",transcript_path:$t,cwd:"/tmp",tool_name:"Write",tool_input:{file_path:"/tmp/a.md",content:$c}}')")"
+silent "surrogate: an Edit holding one and a merge word is allowed" \
+  "$(sur "$(jq -nc --arg t "$tr_ok" '{hook_event_name:"PreToolUse",session_id:"s",transcript_path:$t,cwd:"/tmp",tool_name:"Edit",tool_input:{file_path:"/tmp/a.md",old_string:"alias",new_string:"alias HALF"}}')")"
+silent "surrogate: an ordinary Bash call naming alias is allowed" "$(sur "$(bp "echo alias HALF" "$tr_ok")")"
+silent "surrogate: an approved merge is allowed" "$(sur "$(bp "$MM --body HALF" "$tr_ok")")"
+silent "surrogate: a merge approved by the host is allowed" "$(sur "$(hp "[$(item "$PHRASE")]" "$MM --body HALF")")"
+check "surrogate: an unapproved merge is judged and denied" deny "$(sur "$(bp "$MM --body HALF" "$T/f/none/$SID.jsonl")")" "$NA"
+check "surrogate: an escaped backslash before it changes nothing" deny "$(sur "$(bp "$MM --body 'a\\HALF HALF'" "$T/f/none/$SID.jsonl")")" "$NA"
+cut="$(sur "$(bp "$MM --body HALF" "$tr_ok")")"
+check "surrogate: a cut-off merge payload is still unparseable" deny "${cut%???}" "cannot be parsed"
+# long input that cannot be parsed is judged like short input
+lines="$(large_filler 4000)"
+for i in 1 2 3; do
+  check "unparseable: a large merge payload with further lines is denied ($i)" deny "$good
+$lines" "cannot be parsed"
+done
+fallback_large="$(bp "$MM" "$tr_ok")
+$lines"
+out="$(printf '%s' "$fallback_large" | PATH="$HOME/nojq" "$bash_bin" "$hooks/merge-gate.sh" 2>&1)"
+if grep -q 'tools-missing' <<<"$out"; then pass=$((pass + 1)); echo "ok   - unparseable: large merge payload denied without jq"
+else fail=$((fail + 1)); echo "FAIL - unparseable: large merge payload denied without jq (output: ${out:0:200})"; fi
+
+large_gate "long input: host-approved call allowed" allow "$gate" "$(hp "[$(item "$PHRASE")]")" "$MM"
+large_gate "long input: unapproved host call denied" deny "$gate" "$(hp "[]")" "$MM"
+cannot_judge_cases "$hooks" merge-gate.sh _merge-gate-check.py "$T" "gh pr $m 5" "gh pr view 5" "echo $m"
+
 echo
 echo "passed: $pass  failed: $fail"
 [ "$fail" -eq 0 ]

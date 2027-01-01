@@ -12,9 +12,11 @@
 // Code does. A failure in the bridge's own code blocks the call: shell work happens in subagents, so
 // failing open would silently switch every git gate off. Recovery switch the agent cannot reach:
 // start omp with OMP_HOOK_BRIDGE=off in its environment (read once, at load).
+import { isMainThread } from "node:worker_threads"
 import type { SessionEntry } from "@oh-my-pi/pi-coding-agent/session/session-entries"
 import { gateState } from "../delegate-gate/decide.ts"
 import { OFF_FILE, offFilePath, readOffFile } from "../delegate-gate/off-switch.ts"
+import { agentShellMarker, approvalPhrase, makeApprovalStore } from "./approvals.ts"
 import { HANDBACK_TYPE, makeLifecycle, tell } from "./events.ts"
 import { explicitTaskAgentProblem, gatedKinds, planShellPatch, planToolCall } from "./plan.ts"
 import type { TaskRouting } from "./task-routing.ts"
@@ -40,6 +42,10 @@ export type BridgeDeps = {
   claudeDir?: string
   // Injected by the OMP entrypoint; Node tests supply a routing snapshot.
   taskRouting?: (cwd: string, modelMentionEntries?: () => readonly SessionEntry[]) => TaskRouting | Promise<TaskRouting>
+  // Is omp's composer.predictions setting on? Injected like taskRouting; unknown means on.
+  predictions?: (cwd: string) => boolean | Promise<boolean>
+  // Is this copy of the extension on omp's main thread? (default: node:worker_threads; tests set it)
+  mainThread?: boolean
 }
 
 export function makeExtension(deps: BridgeDeps = {}) {
@@ -53,6 +59,24 @@ export function makeExtension(deps: BridgeDeps = {}) {
     const env = deps.env ?? process.env
     const restricted = gateState({ env, offFile: readOffFile(offFilePath(OFF_FILE, env)), now: Date.now() }).restricted
     return scriptsFor("bash").filter((s) => s.file !== "delegate-gate.sh" || (kind !== "sub" && restricted))
+  }
+  // Outside the factory on purpose: omp calls it again for every subagent, and they must see the main session's approvals.
+  // Only on the same thread: from 9 subagents at once omp starts more on worker threads, which load their own copy.
+  const approvals = makeApprovalStore()
+  // Why a typed approval cannot be recorded here, or undefined. `person` goes into the notice only they see;
+  // `agent` into a denial the model reads, so it never says how to get past the agent-shell check.
+  const approvalRefusal = async (cwd: string): Promise<{ person: string; agent: string } | undefined> => {
+    const marker = agentShellMarker(deps.env ?? process.env)
+    if (marker) return {
+      person: `merge approvals are not recorded: this omp was started with ${marker} set, as from an agent's shell; it may be inherited from the terminal or a tmux or herdr server. Start omp from a fresh terminal, or run \`env -u CLAUDECODE -u OMPCODE omp\`.`,
+      agent: "this session cannot record merge approvals; the user has to act.",
+    }
+    let on = true
+    try {
+      on = (await deps.predictions?.(cwd)) !== false
+    } catch {}
+    const predictions = "merge approvals are not recorded while composer predictions are on (ghost text could offer the phrase). Set composer.predictions to false in /settings, then type the phrase again."
+    return on ? { person: predictions, agent: predictions } : undefined
   }
   const lifecycle = makeLifecycle({ off, runEvent: deps.runEvent ?? runChain, scriptEnv: deps.scriptEnv, claudeDir: deps.claudeDir })
   return (pi: Pi) => {
@@ -69,6 +93,21 @@ export function makeExtension(deps: BridgeDeps = {}) {
         if (problem) rawTaskProblems.set(block.id, problem)
       }
       if (ctx?.agent?.kind === "sub") return lifecycle.onAssistantMessage(event, ctx)
+    })
+    // A merge approval: the whole message, typed by the person in the main session's editor. Never alters the input.
+    if (!off) pi.on("input", async (event: any, ctx: any) => {
+      try {
+        const at = Date.now()
+        const text = approvalPhrase(event?.text)
+        if (!text || ctx?.agent?.kind !== "main") return
+        approvals.drop(text)
+        if (event.source !== "interactive" || ctx.mode !== "tui" || !ctx.hasUI || event.images?.length) return
+        const refusal = await approvalRefusal(ctx.cwd)
+        if (refusal) return tell(ctx, `claude-hook-bridge: ${refusal.person}`, "warning")
+        approvals.add(text, at, ctx.sessionManager)
+      } catch (error) {
+        tell(ctx, `claude-hook-bridge warning: the merge approval was not recorded (${error instanceof Error ? error.message : String(error)})`, "warning")
+      }
     })
     // The tool_call handler is registered last on purpose: tests (and any host that keeps only one handler) look it up as the last one.
     pi.on("session_stop", lifecycle.onStop)
@@ -104,7 +143,11 @@ export function makeExtension(deps: BridgeDeps = {}) {
           if (typeof command !== "string" || !command.trim()) {
             return { block: true, reason: "[claude-hook-bridge] this bash call has no string `command` argument, so the git-safety hooks cannot check it. Retry with the command as a non-empty string." }
           }
-          result = await run({ command, cwd, sessionId, agent: ctx?.agent, scripts: bashScripts(ctx?.agent?.kind), ...(deps.scriptEnv ? { env: deps.scriptEnv } : {}), ...(deps.claudeDir ? { claudeDir: deps.claudeDir } : {}) })
+          let hostApprovals: { text: string; at: number }[] = []
+          try {
+            hostApprovals = approvals.forCaller(ctx?.sessionManager, ctx?.agent?.kind)
+          } catch {} // unreadable session: no approval, the gate denies the merge
+          result = await run({ command, cwd, sessionId, agent: ctx?.agent, hostApprovals, scripts: bashScripts(ctx?.agent?.kind), ...(deps.scriptEnv ? { env: deps.scriptEnv } : {}), ...(deps.claudeDir ? { claudeDir: deps.claudeDir } : {}) })
           // `apply_patch` as a shell command edits files with no tool_call of its own: judge the patched paths too.
           const shellPatch = result.block ? undefined : planShellPatch(command, { cwd, home: (deps.scriptEnv ?? process.env).HOME, sessionId, agent: ctx?.agent })
           if (shellPatch?.kind === "block") return { block: true, reason: shellPatch.reason }
@@ -132,7 +175,14 @@ export function makeExtension(deps: BridgeDeps = {}) {
         }
         for (const w of result.warnings) tell(ctx, `claude-hook-bridge warning: ${w}`, "warning")
         for (const n of result.notices) tell(ctx, n, "info")
-        if (result.block) return { block: true, reason: result.reason }
+        if (result.block) {
+          // Say why typing the phrase would not help here.
+          if (!isBash || !result.reason?.includes("merge-gate (no-approval)")) return { block: true, reason: result.reason }
+          // A worker's store is always empty, so "type the phrase" would be the wrong advice: say that first.
+          if (ctx?.agent?.kind === "sub" && !(deps.mainThread ?? isMainThread)) return { block: true, reason: `[claude-hook-bridge] This subagent runs on a worker thread, which cannot see approvals typed in the main session. An approval already typed is still valid and typing it again will not help: run the merge from a subagent while fewer than 9 subagents are running. If none was typed yet, the person types it in the main session.\n${result.reason}` }
+          const why = await approvalRefusal(ctx.cwd)
+          return { block: true, reason: why ? `${result.reason} In omp ${why.agent}` : result.reason }
+        }
         const lines = [...(result.additionalContext ? [result.additionalContext] : []), ...result.warnings.map((w) => `[claude-hook-bridge] warning: ${w}`)]
         return lines.length ? { additionalContext: lines.join("\n") } : undefined
       } catch (error) {

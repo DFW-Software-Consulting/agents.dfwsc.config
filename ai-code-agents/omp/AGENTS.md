@@ -25,7 +25,7 @@ These are JC's rules for the main session. `RULES.md` holds the rules every agen
 
 - Every PR, with no exception (docs, one-line and promote PRs too), gets the `pr-review` skill's one comment on its current head before you call it ready or send a merge link. A local record, CodeRabbit or green CI does not count. After a push, review the new head and update the comment.
 - A "ready" line gives the PR link, review link, verdict and CI result.
-- omp cannot pass the merge gate: give JC the merge command to run.
+- To merge, ask JC to type `merge OWNER/REPO#N <sha7+>` for that head, then have a subagent run it. An omp started from another agent's shell records no approval: give JC the command to run.
 
 ## Codex and OpenCode
 

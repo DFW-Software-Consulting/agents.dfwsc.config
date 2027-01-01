@@ -180,6 +180,13 @@ Newest first. Before proposing a fix, search here for the failure's signature; a
 - Guard: `tests/run-merge-gate-tests.sh` (round-3 cases).
 - Date: 2026-11-27
 
+## Typed merge approval never counted in omp (merge-gate.sh, claude-hook-bridge)
+- Signature: `merge-gate (no-approval): the hook input has no session id or transcript path` on an omp merge, although the phrase was typed.
+- Cause: the bridge sends no `transcript_path`, and an omp session file records nothing that proves a person typed a message.
+- Fix: the bridge keeps the phrase in memory from omp's `input` event and sends it as `host_approvals`; see "Approving a merge" in `ai-code-agents/omp/README.md`. Still denied? Check `composer.predictions` is false, omp was not started from an agent's shell, and the phrase was typed in the main session since the last restart. "This subagent runs on a worker thread": from 9 subagents at once omp uses worker threads with their own copy of the bridge; the approval is still valid, run the merge from a subagent while fewer are running.
+- Guard: `ai-code-agents/omp/test/claude-hook-bridge-merge-approval.test.mjs`, `claude-hook-bridge-merge-approval-host.test.mjs` (needs `omp` and `script`), the `host:` cases in `run-merge-gate-tests.sh`.
+- Date: 2026-12-31
+
 ## Completion-gate suite failed about 1 run in 4 (`worktree created in the turn, no change: passes`)
 - Signature: `FAIL - worktree created in the turn, no change: passes (expected silent, got block)` in `run-completion-gate-tests.sh`, intermittent (5 of 20 idle runs).
 - Cause: the preceding case wrote `echo x >> $wt/a.txt` and ran a Stop check, then the next case took its UserPromptSubmit baseline with no pause. The hook counts a path as touched this turn when its mtime is at or after the baseline time minus a 50 ms slack (`SLACK` in `_completion-gate-check.py`, deliberate), so when the Stop run took under about 50 ms the earlier write counted and the hook blocked. A zero-gap run fails every time; gaps of 45 ms and more pass.

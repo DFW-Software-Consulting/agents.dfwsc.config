@@ -100,7 +100,7 @@ CI jobs: `discover` (list-suites), `suite` (one matrix job per suite, `fail-fast
 - Tests never touch real config (off-files, settings, local config files) and never use the network. Fixtures use fake values; git tests use local bare repositories as `origin`.
 - Every behavior change adds payload cases for both the allow and the deny side, including malformed and empty input (must exit 0 silently).
 - A gate that reads a command also gets `large_gate` cases (`tests/_large-input.sh`): the matching text at the start, middle and end of a long command, each run three times, plus a long command that stays allowed. Build payloads through stdin and files; a long string cannot be a `jq --arg`.
-- The same gates use `tests/_cannot-judge.sh`: `cannot_judge_cases` (missing jq or python3, failing checker, cut-off payload, out of time; `CLAUDE_GATE_DEADLINE` can only shorten the 6 s limit) and `timed_gate` (a line of about 2 MB must be answered in under 8 s).
+- The same gates use `tests/_cannot-judge.sh`: `cannot_judge_cases` (missing jq or python3, failing checker, cut-off payload, out of time; `CLAUDE_GATE_DEADLINE` can only shorten the 4 s limit), `oversize_cases` (commands too large to judge) and `timed_gate` (a line of about 2 MB must be answered in under 8 s).
 
 ## Review method for hook changes
 1. Payload-driven tests of the new behavior.

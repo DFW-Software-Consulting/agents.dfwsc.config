@@ -11,8 +11,15 @@ Newest first. Before proposing a fix, search here for the failure's signature; a
 ## Work that could not be finished counted as nothing to judge
 - Signature: a gate returned no decision for a line it could not analyse, or when its tools or checker were unavailable.
 - Cause: "not analysed" and "no working directory" shared one value that some rules skip on; regexes that rescan from every match start were quadratic, so a checker could outlive the host's hook timeout, which does not block the call; shell gates exited 0 when jq, python or the checker failed.
-- Fix: an over-budget line is its own state (`BUDGET_WHY`) that only makes a decision stricter; linear searches (`Segmented`); each checker answers for itself after 6 s (`_deadline.py`); shell gates deny what could concern them when they cannot judge (`gate_has`, `gate_fault_deny`).
+- Fix: an over-budget line is its own state (`BUDGET_WHY`) that only makes a decision stricter; linear searches (`Segmented`); each checker answers for itself after 4 s (`_deadline.py`), oversized commands are denied at once (`gate_read`); shell gates deny what could concern them when they cannot judge (`gate_has`, `gate_fault_deny`).
 - Guard: `tests/_cannot-judge.sh` (`cannot_judge_cases`, `timed_gate`) and the over-budget cases in the gate suites.
+- Date: 2026-12-31
+
+## Text fed to a shell was judged in the session's directory
+- Signature: a push from a linked worktree, fed to a shell after a `cd`, was refused as a default-branch push.
+- Cause: git-guard walked fed text with the payload's cwd and ignored earlier `cd` commands on the line.
+- Fix: judge it where the reading shell stands (`walk_fed` in `_cmd_dirs.py`).
+- Guard: the `fed:` cases in `run-git-guard-tests.sh`.
 - Date: 2026-12-31
 
 ## Prose commit snapshot recipes were ambiguous across approval calls

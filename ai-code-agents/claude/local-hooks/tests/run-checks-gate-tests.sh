@@ -641,6 +641,7 @@ check "over the budget with no cwd: no push stays silent" silent "$(jq -n --arg 
 timed_gate "2 MB of git words then a push denied" deny "$hooks/checks-gate.sh" "$large_cwd" "echo " "git " "; git push origin feat"
 timed_gate "2 MB of commands then a push denied" deny "$hooks/checks-gate.sh" "$large_cwd" "" "true; " "git push origin feat"
 timed_gate "2 MB of git words with no push allowed" allow "$hooks/checks-gate.sh" "$large_cwd" "echo " "git " ""
+oversize_cases checks-gate "$hooks/checks-gate.sh" "$large_cwd" "git push origin feat" CLAUDE_CHECKS_GATE=off
 
 
 echo

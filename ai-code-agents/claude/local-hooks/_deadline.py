@@ -5,7 +5,7 @@ import json
 import os
 import signal
 
-SECONDS = 6.0
+SECONDS = 4.0
 WHY = ("the command is too large to analyse in time; run the guarded step as its own short command")
 
 

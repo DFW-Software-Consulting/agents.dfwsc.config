@@ -32,15 +32,23 @@ set -uo pipefail
 export PYTHONDONTWRITEBYTECODE=1
 # Text goes to grep and jq through process substitution, never a pipe or here-string: under
 # pipefail an early match can read as no match, and a here-string may need a temp file.
-payload="$(cat)"
 _gate_dir="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" 2>/dev/null && pwd)"
 source "$_gate_dir/_gate-common.sh" 2>/dev/null
+oversize_words=""
+if declare -F gate_read >/dev/null; then gate_read; else payload="$(cat)"; fi
 # What cannot be judged is denied when it could concern this gate, else allowed.
 cannot_judge() {  # WHY TEXT
   [ "${CLAUDE_PR_GATE:-on}" = "off" ] && exit 0
   gate_has "$2" gh 'pr|issue' 'create|edit' && gate_fault_deny pr-gate "$1"
   exit 0
 }
+if [ -n "$oversize_words" ]; then
+  if gate_has "$oversize_words" '\bgh\b' '\b(pr|issue)\b' '\b(create|edit)\b'; then
+    [ "${CLAUDE_PR_GATE:-on}" = "off" ] && exit 0
+    gate_oversize_deny pr-gate
+  fi
+  exit 0
+fi
 command -v jq >/dev/null 2>&1 || cannot_judge "jq is missing" "$(gate_raw "$payload")"
 jq -e 'type == "object"' >/dev/null 2>&1 < <(printf '%s' "$payload" 2>/dev/null) \
   || cannot_judge "the hook payload could not be read" "$(gate_raw "$payload")"

@@ -899,6 +899,7 @@ source "$here/_cannot-judge.sh"
 timed_gate "2 MB of words then an unapproved merge denied" deny "$hooks/merge-gate.sh" "$T" "echo " "gh " "; $MM"
 timed_gate "2 MB of commands then an unapproved merge denied" deny "$hooks/merge-gate.sh" "$T" "" "true; " "$MM"
 timed_gate "2 MB harmless line allowed" allow "$hooks/merge-gate.sh" "$T" "gh pr view " "x " ""
+oversize_cases merge-gate "$hooks/merge-gate.sh" "$T" "gh pr $m 5" CLAUDE_MERGE_GATE=off
 
 
 echo

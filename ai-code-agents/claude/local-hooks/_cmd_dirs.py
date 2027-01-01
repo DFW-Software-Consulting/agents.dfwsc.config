@@ -1377,6 +1377,8 @@ def walk(cmd, cwd, home=None, _depth=0, _why=None, _temp=False, _inherit=None,
             if "trace" in state:
                 state["trace"].append((out[-1], dict(env)))
         elif _depth < MAX_DEPTH:
+            if not _depth and "fed" in state and name in SHELLS and reads_stdin(toks, i, idx):
+                state["fed"].append((d, w, tmp, list(inherit) + _session(toks, i) + prefix_env(toks, idx)))
             body = shell_body(name, args)
             if body:
                 inh = list(inherit) + _session(toks, i) + prefix_env(toks, idx)
@@ -1515,6 +1517,30 @@ def cheap_commands(cmd):
     return out
 
 
+def reads_stdin(toks, i, idx):
+    """True when the shell at toks[i] (idx: its prefix words) takes commands from a pipe,
+    a here-string or a here-document: it is given no script file and no -c body."""
+    redirs = []
+    args = words_after(toks, i + 1, redirs)
+    if any(not a.startswith("-") or re.match(r"-\w*c", a) for a in args):
+        return False
+    s = i - len(idx)
+    return (s > 0 and toks[s - 1] in (("o", "|"), ("o", "|&"))) or any(r.startswith("<<") for r in redirs)
+
+
+def walk_fed(cmd, cwd):
+    """(entries, places): walk() of the line, and for each shell on it that reads its
+    commands from standard input the (dir, why, temp, env) in effect there, which is where
+    those commands run. Raises Budget like walk()."""
+    state = {"start": time.monotonic(), "count": 0, "fed": []}
+    entries = walk(cmd, cwd, _state=state)
+    places = []
+    for place in state["fed"]:
+        if place not in places:
+            places.append(place)
+    return entries, places
+
+
 def fed_texts(cmd):
     """Texts the line feeds to a shell's standard input (`x | bash`, `bash <<<
     'text'`, a here-document into bash/sh) that could hold a command: quoted
@@ -1531,12 +1557,7 @@ def fed_texts(cmd):
         ok, idx, _ = prefix_span(toks, i)
         if not ok:
             continue
-        redirs = []
-        args = words_after(toks, i + 1, redirs)
-        if any(not a.startswith("-") or re.match(r"-\w*c", a) for a in args):
-            continue  # a script file, or a -c body (walk() follows those)
-        s = i - len(idx)
-        if (s > 0 and toks[s - 1] in (("o", "|"), ("o", "|&"))) or any(r.startswith("<<") for r in redirs):
+        if reads_stdin(toks, i, idx):
             fed = True
             break
     if not fed:

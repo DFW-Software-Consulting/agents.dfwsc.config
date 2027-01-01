@@ -445,11 +445,7 @@ def commands(cmd, cwd):
     or here-document) is scanned for commands as well."""
     out = []
 
-    def add(text):
-        try:
-            entries, over = cd.walk(text, cwd), False
-        except cd.Budget:
-            entries, over = cd.cheap_gates(text), True
+    def add(entries, over):
         for e in entries:
             if e["kind"] == "body":
                 if cd.body_guarded(e, "guard"):
@@ -457,9 +453,24 @@ def commands(cmd, cwd):
             elif e["kind"] == "git" and e["sub"]:
                 out.append(dict(_command(e), unanalysed=over))
 
-    add(cmd)
+    places = []
+    try:
+        entries, places = cd.walk_fed(cmd, cwd)
+        over = False
+    except cd.Budget:
+        entries, over = cd.cheap_gates(cmd), True
+    add(entries, over)
     for text in cd.fed_texts(cmd):
-        add(text)   # fed text runs in the same directory
+        if over:
+            add(cd.cheap_gates(text), True)
+            continue
+        # where the shell that reads the text stands; not found: the directory is unknown
+        for d, why, temp, env in places or [(None, "a shell reads its commands where that cannot be told",
+                                             False, [])]:
+            try:
+                add(cd.walk(text, d, _why=why, _temp=temp, _inherit=env), False)
+            except cd.Budget:
+                add(cd.cheap_gates(text), True)
     return out
 
 

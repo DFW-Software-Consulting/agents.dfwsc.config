@@ -391,6 +391,21 @@ out="$(printf '%s' "$(bp 'git commit -m x' "$primary")" | $gate)"
 if jq -e '(.hookSpecificOutput | keys) == ["hookEventName","permissionDecision","permissionDecisionReason"] and .hookSpecificOutput.permissionDecision=="deny"' <<<"$out" >/dev/null; then
   pass=$((pass + 1)); echo "ok   - Bash denial is valid JSON in the PreToolUse deny shape"
 else fail=$((fail + 1)); echo "FAIL - Bash denial shape: $out"; fi
+# --- the shell part answers inside the time limit even when every git query is slow ---
+slowbin="$T/slowbin"; mkdir "$slowbin"
+printf '#!/bin/sh\nsleep 0.2\nexec %s "$@"\n' "$(command -v git)" >"$slowbin/git"; chmod +x "$slowbin/git"
+many=""; same=""
+for i in $(seq 60); do mkdir -p "$wt/d$i"; many+="git -C $wt/d$i commit -m x; "; same+="git -C $wt commit -m x; "; done
+for pair in "deny:$many:many directories, slow git, denied" "allow:$same:one directory many times, slow git, allowed"; do
+  expect="${pair%%:*}"; rest="${pair#*:}"
+  started=$SECONDS
+  out="$(printf '%s' "$(bp "${rest%:*}" "$wt")" | PATH="$slowbin:$PATH" timeout 40 bash "$hooks/worktree-gate.sh" 2>/dev/null)"; rc=$?
+  took=$((SECONDS - started))
+  got=allow; grep -q '"permissionDecision": *"deny"' <<<"$out" && got=deny; [ "$rc" -eq 0 ] || got="rc=$rc"
+  if [ "$got" = "$expect" ] && [ "$took" -lt 8 ]; then pass=$((pass + 1)); echo "ok   - ${rest##*:} (${took}s)"
+  else fail=$((fail + 1)); echo "FAIL - ${rest##*:}: expected $expect, got $got after ${took}s"; fi
+done
+for i in $(seq 60); do rmdir "$wt/d$i"; done
 # --- long commands are judged like short ones ---
 source "$here/_large-input.sh"
 large_base="$(bp '' "$primary")"
@@ -405,6 +420,7 @@ check "over the budget: a read-only wrapper body allowed" allow "$(bp "${pad}bas
 timed_gate "2 MB of git words then a commit denied" deny "$hooks/worktree-gate.sh" "$large_cwd" "echo " "git " "; git commit -m x"
 timed_gate "2 MB of commands then a commit denied" deny "$hooks/worktree-gate.sh" "$large_cwd" "" "true; " "git commit -m x"
 timed_gate "2 MB harmless line allowed" allow "$hooks/worktree-gate.sh" "$large_cwd" "git log --grep " "x " ""
+oversize_cases worktree-gate "$hooks/worktree-gate.sh" "$large_cwd" "git commit -m x" CLAUDE_WORKTREE_GATE=off
 
 
 echo

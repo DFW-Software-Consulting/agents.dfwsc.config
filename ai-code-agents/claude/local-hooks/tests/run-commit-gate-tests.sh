@@ -734,6 +734,7 @@ cannot_judge_cases "$hooks" commit-gate.sh _commit-gate-check.py "$large_cwd" 'g
 timed_gate "2 MB of git words then a commit denied" deny "$hooks/commit-gate.sh" "$large_cwd" "echo " "git " '; git commit -m "feat: add settings"'
 timed_gate "2 MB of commands then a commit denied" deny "$hooks/commit-gate.sh" "$large_cwd" "" "true; " 'git commit -m "feat: add settings"'
 timed_gate "2 MB harmless line allowed" allow "$hooks/commit-gate.sh" "$large_cwd" "git log --grep " "x " ""
+oversize_cases commit-gate "$hooks/commit-gate.sh" "$large_cwd" "git commit -m x" CLAUDE_GIT_GUARD=off
 
 
 echo

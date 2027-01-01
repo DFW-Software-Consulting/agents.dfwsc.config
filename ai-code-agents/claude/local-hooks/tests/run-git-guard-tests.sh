@@ -563,6 +563,33 @@ check "400 git commands and a wrapper body without a push allowed" allow "$(bp "
 check "text fed to a shell is judged in the payload's directory" deny "$(bp "echo 'git push origin trunk' | bash" "$T/rt")"
 check "400 git commands, no push at all allowed" allow "$(bp "${big}git log" "$X")"
 
+# fed text is judged in the directory the line has reached where the shell reads it
+git -C "$T/r" worktree add -q "$T/rwt" feature
+P="$T/r"; W="$T/rwt"   # the primary checkout on main, a linked worktree on a feature branch
+doc() { printf "bash <<'EOF'\n%s\nEOF" "$1"; }
+check "fed: cd to a worktree, push HEAD allowed" allow "$(bp "cd $W && $(doc 'git push -u origin HEAD')" "$P")"
+check "fed: cd to a worktree, bare push allowed" allow "$(bp "cd $W && $(doc 'git push')" "$P")"
+check "fed: cd to the checkout on main, push HEAD denied" deny "$(bp "cd $P && $(doc 'git push origin HEAD')" "$W")"
+check "fed: cd to a worktree, piped push allowed" allow "$(bp "cd $W && echo 'git push origin HEAD' | bash" "$P")"
+check "fed: cd to main, piped push denied" deny "$(bp "cd $P && echo 'git push origin HEAD' | bash" "$W")"
+check "fed: cd to a worktree, here-string push allowed" allow "$(bp "cd $W && bash <<< 'git push origin HEAD'" "$P")"
+check "fed: cd to main, here-string push denied" deny "$(bp "cd $P && bash <<< 'git push origin HEAD'" "$W")"
+check "fed: inside a subshell that moved to a worktree allowed" allow "$(bp "(cd $W && $(doc 'git push origin HEAD')
+)" "$P")"
+check "fed: after a subshell that moved away, main still denied" deny "$(bp "(cd $W); $(doc 'git push origin HEAD')" "$P")"
+check "fed: after a subshell that moved to main, worktree allowed" allow "$(bp "(cd $P); $(doc 'git push origin HEAD')" "$W")"
+check "fed: a cd inside the fed text to a worktree allowed" allow "$(bp "$(doc "cd $W
+git push origin HEAD")" "$P")"
+check "fed: a cd inside the fed text to main denied" deny "$(bp "cd $W && $(doc "cd $P
+git push origin HEAD")" "$W")"
+check "fed: git -C a worktree allowed" allow "$(bp "cd $P && $(doc "git -C $W push origin HEAD")" "$P")"
+check "fed: git -C the checkout on main denied" deny "$(bp "cd $W && $(doc "git -C $P push origin HEAD")" "$W")"
+check "fed: a cd after the fed text does not count (main denied)" deny "$(bp "$(doc 'git push origin HEAD')
+cd $W" "$P")"
+check "fed: a cd after the fed text does not count (worktree allowed)" allow "$(bp "$(doc 'git push origin HEAD')
+cd $P" "$W")"
+check "fed: unknown directory, bare push denied" deny "$(bp "cd \"\$V\" && $(doc 'git push')" "$W")"
+check "fed: unknown directory, named feature push allowed" allow "$(bp "cd \"\$V\" && $(doc 'git push origin feature')" "$W")"
 # --- escape ---
 export CLAUDE_GIT_GUARD=off
 check "CLAUDE_GIT_GUARD=off allows" allow "$(bp 'git push origin main')"
@@ -620,6 +647,7 @@ cannot_judge_cases "$hooks" git-guard.sh _git-guard-check.py "$T/r" "git push or
 timed_gate "2 MB of git words then a push denied" deny "$hooks/git-guard.sh" "$T/r" "echo " "git " "; git push origin main"
 timed_gate "2 MB of commands then a push denied" deny "$hooks/git-guard.sh" "$T/r" "" "true; " "git push origin main"
 timed_gate "2 MB harmless line allowed" allow "$hooks/git-guard.sh" "$T/r" "git log --grep " "x " ""
+oversize_cases git-guard "$hooks/git-guard.sh" "$T/r" "git push origin main" CLAUDE_GIT_GUARD=off
 
 if [ "$before" = "$after" ]; then pass=$((pass + 1)); echo "ok   - HEAD, index and working tree of every test repo unchanged"
 else fail=$((fail + 1)); echo "FAIL - repo state changed"; diff <(echo "$before") <(echo "$after"); fi

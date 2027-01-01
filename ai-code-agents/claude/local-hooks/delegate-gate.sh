@@ -42,19 +42,21 @@
 set -uo pipefail
 # Text goes to grep through process substitution, never a pipe: under
 # pipefail an early match can read as no match.
-payload="$(cat)"
-
 _gate_dir="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" 2>/dev/null && pwd)"
 if ! source "$_gate_dir/_gate-common.sh" 2>/dev/null; then
   # Shared file unavailable: behave as gate ON.
   gate_is_off() { return 1; }
   gate_expired_note() { :; }
 fi
+oversize_words=""
+if declare -F gate_read >/dev/null; then gate_read; else payload="$(cat)"; fi
 gate_is_off && exit 0
 
 agent_id="$(jq -r '.agent_id // empty' <<<"$payload")"
 [ -n "$agent_id" ] && exit 0
 
+WRITE_RE='>|\btee\b|\b(sed|perl|awk|gawk)\b'
+CHECK_RE='(npm|pnpm|yarn|bun) +(t|tst)\b|\bcargo\b|test|build|lint|check|e2e|vitest|jest|cypress|\btsc\b|eslint|biome|prettier|mypy|ruff|clippy|\bvet\b|\bdbt\b|run-checks|run-tests'
 deny() {
   local note; note="$(gate_expired_note)"
   jq -n --arg r "${1:0:4000}" --arg n "$note" '{
@@ -66,6 +68,14 @@ deny() {
   }'
   exit 0
 }
+if [ -n "$oversize_words" ]; then
+  # a subagent is unaffected
+  grep -qx agent_id < <(printf '%s' "$oversize_words" 2>/dev/null) && exit 0
+  if grep -qiE "$WRITE_RE|$CHECK_RE" < <(printf '%s' "$oversize_words" 2>/dev/null); then
+    deny "Delegation gate: the command is too large to check; put the content in a file with the file tool and run a short command that reads it."
+  fi
+  exit 0
+fi
 
 scratch="$(jq -r '.scratchpad_dir // empty' <<<"$payload")"
 
@@ -76,17 +86,20 @@ if [ "$tool_name" = "Bash" ] || [ -n "$command_str" ]; then
   [ -z "$command_str" ] && exit 0
   # Cheap prefilters so ordinary read-only commands skip python startup.
   want_write=0; want_check=0
-  grep -qE '>|\btee\b|\b(sed|perl|awk|gawk)\b' < <(printf '%s' "$command_str" 2>/dev/null) && want_write=1
-  grep -qE '(npm|pnpm|yarn|bun) +(t|tst)\b|\bcargo\b|test|build|lint|check|e2e|vitest|jest|cypress|\btsc\b|eslint|biome|prettier|mypy|ruff|clippy|\bvet\b|\bdbt\b|run-checks|run-tests' < <(printf '%s' "$command_str" 2>/dev/null) && want_check=1
+  grep -qE "$WRITE_RE" < <(printf '%s' "$command_str" 2>/dev/null) && want_write=1
+  grep -qE "$CHECK_RE" < <(printf '%s' "$command_str" 2>/dev/null) && want_check=1
   [ "$want_write" = 0 ] && [ "$want_check" = 0 ] && exit 0
   command -v python3 >/dev/null 2>&1 || exit 0
+  started=$SECONDS
   if [ "$want_write" = 1 ]; then
     target="$(CMD_STDIN=1 GATE_HOME="$HOME" GATE_SCRATCH="$scratch" \
       python3 "$_gate_dir/_bash-write-check.py" < <(printf '%s' "$command_str" 2>/dev/null))" || target=""
     [ -n "$target" ] && deny "Delegation gate: the main session does not write files, including through Bash. Writes go through a subagent (Agent tool, usually executor; pick the smallest model that fits). Escape hatch: touch ~/.claude/delegate-gate.off (expires after 12 hours) or launch with CLAUDE_DELEGATE_GATE=off. Blocked write target: $target"
   fi
   if [ "$want_check" = 1 ] && [ -f "$_gate_dir/_bash-checks-check.py" ]; then
-    blocked_cmd="$(CMD_STDIN=1 GATE_HOME="$HOME" \
+    left=$((4 - (SECONDS - started)))   # the two checkers share one deadline
+    [ "$left" -ge 1 ] || left=1
+    blocked_cmd="$(CMD_STDIN=1 GATE_HOME="$HOME" CLAUDE_GATE_DEADLINE="${CLAUDE_GATE_DEADLINE:-$left}" \
       python3 "$_gate_dir/_bash-checks-check.py" 2>/dev/null < <(printf '%s' "$command_str" 2>/dev/null))" || blocked_cmd=""
     [ -n "$blocked_cmd" ] && deny "Delegation gate: the main session does not run tests, lint, typecheck or builds; their output is long and noisy. Dispatch the check agent (Agent tool, model haiku) to run it and report the result; use executor when a build needs fixes. Escape hatch: touch ~/.claude/delegate-gate.off (expires after 12 hours) or launch with CLAUDE_DELEGATE_GATE=off. Blocked command: $blocked_cmd"
   fi

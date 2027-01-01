@@ -41,9 +41,9 @@ set -uo pipefail
 export PYTHONDONTWRITEBYTECODE=1
 # Text goes to grep and jq through process substitution, never a pipe or here-string: under
 # pipefail an early match can read as no match, and a here-string may need a temp file.
-payload="$(cat)"
-
 _gate_dir="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" 2>/dev/null && pwd)"
+oversize_words=""
+if source "$_gate_dir/_gate-common.sh" 2>/dev/null; then gate_read; else payload="$(cat)"; fi
 MG_OFF_FILE="${CLAUDE_MERGE_GATE_OFF_FILE:-$HOME/.claude/merge-gate.off}"
 if source "$_gate_dir/_gate-common.sh" 2>/dev/null; then
   mg_off_state() { gate_off_file_state_for "$MG_OFF_FILE"; }
@@ -55,6 +55,14 @@ off_state="$(mg_off_state)"
 [ "$off_state" = "fresh" ] && exit 0
 note=""
 [ "$off_state" = "stale" ] && note="Note: the merge-gate.off escape hatch expired (older than 12 hours) and is being ignored; touch it again to re-enable."
+
+
+if [ -n "$oversize_words" ]; then
+  if gate_has "$oversize_words" 'merge|enqueue|alias|graphql|jsonl|local-hooks|\.omp|_gate-common|_cmd_dirs|\bgh\b|\b(bash|sh|zsh|dash|ksh|source|eval)\b|\.(sh|bash|zsh|py|mjs|js|rb|pl)\b|\./'; then
+    gate_oversize_deny merge-gate
+  fi
+  exit 0
+fi
 
 # Without jq or python3 nothing can be parsed: deny merge-related text in the raw payload, allow the rest.
 if ! command -v jq >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1; then

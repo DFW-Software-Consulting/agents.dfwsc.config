@@ -68,3 +68,34 @@ print(json.dumps({"tool_name": "Bash", "cwd": cwd, "tool_input": {"command": com
   else fail=$((fail + 1)); echo "FAIL - $name took ${took}s"; fi
   rm -f "$file"
 }
+
+# oversize_cases NAME GATE CWD GUARDED_TAIL OFF_ASSIGNMENT
+#   A command far above what can be judged in time is denied at once when it could concern the
+#   gate, with advice to use a file; one that could not, and large file content, are not.
+oversize_cases() {
+  local name="$1" gate="$2" cwd="$3" tail="$4" off="$5" dir took
+  dir="$(mktemp -d)"
+  python3 -I -c 'import json, sys
+out, cwd, tail = sys.argv[1:4]
+def put(name, tool, key, value):
+    given = {key: value}
+    if tool == "Write":
+        given["file_path"] = f"{out}/notes.txt"
+    with open(f"{out}/{name}", "w") as f:
+        json.dump({"tool_name": tool, "cwd": cwd, "tool_input": given}, f)
+put("guarded", "Bash", "command", "x " * 4_000_000 + "\n" + tail)
+put("plain", "Bash", "command", "ls " + "x " * 4_000_000)
+put("content", "Write", "content", (tail + "\n") * (8_000_000 // len(tail)))' "$dir" "$cwd" "$tail"
+  took=$SECONDS
+  judge_case "$name: oversized guarded command denied" deny "$dir/guarded" timeout 30 bash "$gate"
+  took=$((SECONDS - took))
+  if [ "$took" -lt 5 ]; then pass=$((pass + 1)); echo "ok   - $name: and at once (${took}s)"
+  else fail=$((fail + 1)); echo "FAIL - $name: the oversize denial took ${took}s"; fi
+  if jq -e '.hookSpecificOutput.permissionDecisionReason | test("too large to check.*in a file")' >/dev/null 2>&1 < <(timeout 30 bash "$gate" <"$dir/guarded"); then
+    pass=$((pass + 1)); echo "ok   - $name: the reason says to use a file"
+  else fail=$((fail + 1)); echo "FAIL - $name: the reason does not say to use a file"; fi
+  judge_case "$name: oversized unrelated command allowed" allow "$dir/plain" timeout 30 bash "$gate"
+  judge_case "$name: large file content allowed" allow "$dir/content" timeout 30 bash "$gate"
+  judge_case "$name: switched off, oversized command allowed" allow "$dir/guarded" env "$off" timeout 30 bash "$gate"
+  rm -rf "$dir"
+}

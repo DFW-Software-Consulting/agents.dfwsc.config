@@ -32,12 +32,11 @@
 set -uo pipefail
 # Text goes to grep and jq through process substitution, never a pipe or here-string: under
 # pipefail an early match can read as no match, and a here-string may need a temp file.
-payload="$(cat)"
-command -v jq >/dev/null 2>&1 || exit 0
-command -v git >/dev/null 2>&1 || exit 0
-jq -e 'type == "object"' >/dev/null 2>&1 < <(printf '%s' "$payload" 2>/dev/null) || exit 0
-
 _gate_dir="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" 2>/dev/null && pwd)"
+source "$_gate_dir/_gate-common.sh" 2>/dev/null
+oversize_words=""
+if declare -F gate_read >/dev/null; then gate_read; else payload="$(cat)"; fi
+
 WT_OFF_FILE="${CLAUDE_WORKTREE_GATE_OFF_FILE:-$HOME/.claude/worktree-gate.off}"
 if source "$_gate_dir/_gate-common.sh" 2>/dev/null; then
   wt_off_state() { gate_off_file_state_for "$WT_OFF_FILE"; }
@@ -48,6 +47,15 @@ fi
 [ "${CLAUDE_WORKTREE_GATE:-on}" = "off" ] && exit 0
 off_state="$(wt_off_state)"
 [ "$off_state" = "fresh" ] && exit 0
+if [ -n "$oversize_words" ]; then
+  if gate_has "$oversize_words" '\bgit\b' '\b(commit|checkout|switch|restore|stash|merge|rebase|reset|cherry-pick|revert|am|apply|clean|add|rm|mv)\b'; then
+    gate_oversize_deny worktree-gate
+  fi
+  exit 0
+fi
+command -v jq >/dev/null 2>&1 || exit 0
+command -v git >/dev/null 2>&1 || exit 0
+jq -e 'type == "object"' >/dev/null 2>&1 < <(printf '%s' "$payload" 2>/dev/null) || exit 0
 
 deny() {
   local note=""
@@ -104,12 +112,21 @@ if [ "$tool_name" = "Bash" ] || [ -n "$command_str" ]; then
   [ -n "$hits" ] || exit 0
   # `pull` is allowed on purpose (it is not in the scanner's list) so the
   # primary checkout's main can be fast-forwarded.
+  # Each directory is asked about once, and the whole gate has a deadline: a hook that
+  # overruns the host's limit does not block the call.
+  declare -A allowed=()
   while IFS=$'\t' read -r state dir sub; do
     [ -n "$dir" ] || continue
+    [ -z "${allowed[$dir]:-}" ] || continue
+    if [ "$SECONDS" -ge 4 ]; then
+      deny "Worktree gate: this command runs git in too many places to check in time; run the git steps as their own short commands."
+    fi
     if [ "$state" = "unknown" ]; then
       deny "Worktree gate: could not tell which checkout git $sub runs in ($dir), so it cannot be checked against the primary checkout. Write the directory literally, for example: git -C /absolute/path/of/the/worktree $sub ... or cd /absolute/path/of/the/worktree && git $sub ... (a directory made with mktemp -d on the same line is fine). Escape hatch: touch ~/.claude/worktree-gate.off (expires after 12 hours) or launch with CLAUDE_WORKTREE_GATE=off."
     elif root="$(primary_root "$dir")"; then
       deny_message "$root" "git $sub"
+    else
+      allowed[$dir]=1
     fi
   done < <(printf '%s\n' "$hits" 2>/dev/null)
   exit 0

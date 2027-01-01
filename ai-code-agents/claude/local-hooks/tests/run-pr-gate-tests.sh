@@ -852,6 +852,7 @@ check "over the budget: gh pr view allowed" allow "$(bp "${pad}gh pr view 3")"
 timed_gate "2 MB of gh words then a secret body denied" deny "$hooks/pr-gate.sh" "$large_cwd" "echo " "gh " "; $(prc "$GHP")"
 timed_gate "2 MB of commands then a secret body denied" deny "$hooks/pr-gate.sh" "$large_cwd" "" "true; " "$(prc "$GHP")"
 timed_gate "2 MB harmless line allowed" allow "$hooks/pr-gate.sh" "$large_cwd" "gh pr view " "x " ""
+oversize_cases pr-gate "$hooks/pr-gate.sh" "$large_cwd" "gh pr create --title t" CLAUDE_PR_GATE=off
 
 
 echo

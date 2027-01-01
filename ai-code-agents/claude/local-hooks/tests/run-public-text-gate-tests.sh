@@ -534,6 +534,7 @@ large_cwd="$(jq -r .cwd <<<"$large_base")"
 timed_gate "2 MB of git words then a private commit message denied" deny "$hooks/public-repo-text-gate.sh" "$large_cwd" "echo " "git " "; $bad_cmd"
 timed_gate "2 MB of commands then a private commit message denied" deny "$hooks/public-repo-text-gate.sh" "$large_cwd" "" "true; " "$bad_cmd"
 timed_gate "2 MB harmless line allowed" allow "$hooks/public-repo-text-gate.sh" "$large_cwd" "git log --grep " "x " ""
+oversize_cases public-text "$hooks/public-repo-text-gate.sh" "$large_cwd" "git commit -m x" CLAUDE_PUBLIC_TEXT_GATE=off
 
 
 echo; echo "passed: $pass, failed: $fail"

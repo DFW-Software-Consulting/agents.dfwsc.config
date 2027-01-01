@@ -75,6 +75,8 @@ Writes go only to `brain.task_events` (note), `brain.task_external_links` (PR li
 
 Event `pr` never writes without `confirmed=yes` (the user approved this specific update in this conversation); without it the skill returns a `proposal` (task, note text, PR link, status change). The git-workflow agent runs `pr` unconfirmed and returns the proposal, since a subagent cannot ask; the Stop hook `brain-pr-ask-gate.sh` makes the main session ask. The owner rule is unchanged.
 
+Where Craft Stack asks about the Brain task, event `push` also writes nothing without `confirmed=yes`: SKILL.md step 6a runs `craft-asks.sh <repo dir>` (`craft=yes|no`, by `CLAUDE_CODE_SESSION_ID`, which a subagent shares with its parent) and on `yes` returns a proposal. With no session id (other hosts) or a failing script the push writes as before. The reminder and the Stop gate are silent in the same conversations; see "The Craft Stack marker" in hooks-overview.md.
+
 `brain-task.sh <dir> project get|set <uuid>|clear` keeps the repository's Brain project id in git config `brain.project-id` (repo-wide, all worktrees, never committed); `collect-evidence.sh` prints `project=<uuid> source=saved`. The skill's project step reads the saved id (still selecting from `brain.projects` so the shared-db gate sees the project lookup), else looks up by `github_repo`: one row is saved and reported with its `github_project_number`; none lists name/slug candidates and saves only after confirmation; several are listed and none saved. The skill never updates `brain.projects`. brain-locate step 7 saves the project it resolved.
 
 ### Rules tightened after review

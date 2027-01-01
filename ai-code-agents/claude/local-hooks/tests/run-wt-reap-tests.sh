@@ -1121,11 +1121,6 @@ prfx; one 1; mkdir -p "$W/node_modules"; git init -q --bare "$W/node_modules/bar
 prfx; one 1; mkdir -p "$W/__pycache__/a/b/c/d/e/f/g"; ownrepo "$W/__pycache__/a/b/c/d/e/f/g/r"; keeps "repository deep in a cache" "nested repository in ignored path"
 prfx; mkwt w1 feat-1; W="$WTS/w1"; B=feat-1; mkdir "$W/vendor"; echo v >"$W/vendor/v"; git -C "$W" add vendor; git -C "$W" commit -q -m v; git -C "$W" push -q; mergepr 1 feat-1; git init -q "$W/vendor"
 keeps "repository inside a tracked folder" "nested repository inside it: vendor"
-prfx; one 1; ghset feat-1 1; mkdir -p "$W/node_modules"; ownrepo "$W/node_modules/lib"; wr --repo "$REPO" --apply
-t "default mode: a repository in node_modules is KEEP" has "KEEP $W $B nested repository in ignored path"
-t "default mode: ...and survives" test -d "$W/node_modules/lib/.git"
-prfx; one 1; ghset feat-1 1; mkdir -p "$W/node_modules"; G worktree add -q -b other "$W/node_modules/other" main; echo d >"$W/node_modules/other/dirty"; wr --repo "$REPO" --apply
-t "default mode: a linked worktree in node_modules survives with its file" test -f "$W/node_modules/other/dirty"
 
 # --- in use under another path ------------------------------------------------------------------------------
 # mounted SOURCE: a container named web mounts SOURCE
@@ -1152,10 +1147,13 @@ accented; mkdir -p "$HOME/.omp/agent"; printf '{"command":"%s\\/srv"}\n' "${W//\
 # --- default mode: what hides in node_modules ----------------------------------------------------------------
 cp "$fakebin/gh" "$tmp/gh.pr"; cp "$tmp/gh.default" "$fakebin/gh"
 dm() { prfx; one 1; ghset feat-1 1; mkdir -p "$W/node_modules"; }
+kept_nested() { t "default mode: $1: KEEP" has "KEEP $W $B nested repository in ignored path"; t "default mode: $1: survives" test -e "$2"; }
 dm; ownrepo "$W/node_modules/lib"; git -C "$W/node_modules/lib" commit -q --allow-empty -m unpushed; wr --repo "$REPO" --apply
-t "default mode: an unpushed repository in node_modules survives" test -d "$W/node_modules/lib/.git"
+kept_nested "an unpushed repository in node_modules" "$W/node_modules/lib/.git"
+dm; G worktree add -q -b other "$W/node_modules/other" main; echo d >"$W/node_modules/other/dirty"; ghnone other; wr --repo "$REPO" --apply
+kept_nested "a dirty linked worktree in node_modules" "$W/node_modules/other/dirty"
 dm; git init -q --bare "$W/node_modules/b"; wr --repo "$REPO" --apply --include-ignored
-t "default mode: a bare repository in node_modules survives --include-ignored" test -d "$W/node_modules/b/objects"
+kept_nested "a bare repository in node_modules, --include-ignored" "$W/node_modules/b/objects"
 dm; mkdir -p "$W/node_modules/x"; echo 1 >"$W/node_modules/x/i.js"; wr --repo "$REPO" --apply
 t "default mode: a plain node_modules is still removed" test ! -e "$W"
 cp "$tmp/gh.pr" "$fakebin/gh"

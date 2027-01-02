@@ -1962,13 +1962,12 @@ test("attach: a session start moves Haiku to the free model, Haiku stays last in
   assert.ok(ctx.notes.some(([m]) => m.includes(`sub-small switched ${HAIKU} -> safe-free`)))
 })
 
-test("attach: the attaching session keeps Haiku; the new model applies from the next start", async () => {
+test("attach: the hook does not remap spawns; omp's config reload applies the new model", async () => {
   const s = setup(ATTACH_CONFIG)
-  // A session that reports no preset at all: still no remap.
   const { pi, ctx } = await startAttach(s, [SAFE()])
   assert.ok(readFileSync(s.configPath, "utf8").includes("sub-small: opencode-go/safe-free"))
   assert.equal(await pi.handlers.before_subagent_spawn(haikuSpawn(), ctx), undefined)
-  assert.ok(ctx.notes.some(([m]) => m.includes("applies from the next start")))
+  assert.ok(ctx.notes.some(([m]) => m.includes("omp reloads the config, so open sessions can use the new model right away")))
 })
 
 test("attach: option absent, or only a training model with allowTrains false, leaves the config byte-identical", async () => {
@@ -2067,6 +2066,16 @@ test("attach: a hand-written chain that is not one line leaves the config byte-i
     `    "opencode-go/safe-free": [ ${HAIKU} ]\n`,
   ]) {
     const config = ATTACH_CONFIG.replace("  fallbackChains:\n", `  fallbackChains:\n${chain}`)
+    const s = setup(config)
+    await startAttach(s, [SAFE()])
+    assert.equal(readFileSync(s.configPath, "utf8"), config)
+  }
+})
+
+test("attach: chain entries not indented as the sync writes them leave the config byte-identical", async () => {
+  for (const indent of ["      ", "   "]) {
+    const config = ATTACH_CONFIG.replace(`\n    ${HAIKU}: [`, `\n${indent}${HAIKU}: [`)
+    assert.notEqual(config, ATTACH_CONFIG)
     const s = setup(config)
     await startAttach(s, [SAFE()])
     assert.equal(readFileSync(s.configPath, "utf8"), config)

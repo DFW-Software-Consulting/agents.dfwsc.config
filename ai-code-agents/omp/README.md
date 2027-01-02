@@ -1190,10 +1190,13 @@ unclear or contradictory; never treated as no-training).
   ordering, lock, backup and notice; `allowTrains` applies unchanged. Presets and any other model in `sub-small` are
   left alone, and nothing is attached with `autoSwitch: false` or when the config has no `task:` and
   `retry.fallbackChains:` blocks (the new model would have no Haiku fallback). The new model's chain ends in Haiku
-  and the small-agent overrides keep `@claude-small` last. The attached model applies from the next start: the
-  attaching session is not remapped and keeps Haiku. A preset's `use --allow-trains|--allow-unknown` choice does not
-  stop the attach and is left as it is. Nothing is attached when a `retry.fallbackChains` entry for a free model is
-  not a one-line `[...]` list (the chain sync would write a duplicate key).
+  and the small-agent overrides keep `@claude-small` last. The hook does not remap spawns after an
+  attach, but omp (checked on 19.9.2) reloads config edits into a running session, so open sessions can move to the
+  free model right away. A project `.omp/config.yml` or `--config` file that sets `sub-small` still wins after the
+  reload. A preset's `use --allow-trains|--allow-unknown` choice does not stop the attach and survives that start, but
+  on a later start the existing rule for known-free preset sources can replace it. Nothing is attached when a
+  `retry.fallbackChains` entry for a free model is not a one-line `[...]` list (the chain sync would write a duplicate
+  key), or when the entries are not indented two spaces under `fallbackChains:` (the result would not be valid YAML).
   If the attached model later stops being free, the next eligible one replaces it. With none, `sub-small` still
   names the old model: its chain is Haiku only and the five small-agent overrides become `@claude-small`, but the
   role itself is not put back on Haiku, so anything else that names `@sub-small` still tries that model first.

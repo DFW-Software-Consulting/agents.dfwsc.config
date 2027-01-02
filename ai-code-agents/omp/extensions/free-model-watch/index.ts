@@ -84,7 +84,7 @@ export function makeExtension(deps: WatchDeps = {}) {
               .map((source) => ({ source, target: byKey.get(`${source.preset ?? ""}:${source.role}`) }))
               .filter(({ source, target }) => target && target.id !== source.id && eligibleSubSmall(state, target.id, mode.allowTrains))
             syncCachedRoutes({ stateDir, configPath })
-            // Only opencode-go sources are remapped now. A model attached from the paid fallback applies from the next start.
+            // Only opencode-go sources are remapped here. For a move off the paid fallback, omp's own config reload applies it.
             const replaced = (r.changed ?? []).filter((change) => change.from.startsWith("opencode-go/"))
             if (r.to && replaced.length) {
               routes = Object.fromEntries(replaced.map((change) => [
@@ -95,7 +95,7 @@ export function makeExtension(deps: WatchDeps = {}) {
               for (const { source, target } of changed)
                 routes[`opencode-go/${source.id}`] = { id: target.id, efforts: state.models[target.id].efforts ?? [] }
             }
-            const later = replaced.length < (r.changed?.length ?? 0) ? " The move off the paid fallback applies from the next start." : ""
+            const later = replaced.length < (r.changed?.length ?? 0) ? " omp reloads the config, so open sessions can use the new model right away." : ""
             if (r.to && r.changed?.length && typeof ctx?.ui?.notify === "function")
               ctx.ui.notify(`Free OpenCode Go models: sub-small switched ${r.from} -> ${r.to} (config backed up to ${r.backup}).${later}`, "info")
           } catch (e) { recordError(stateDir, "refresh", e) }

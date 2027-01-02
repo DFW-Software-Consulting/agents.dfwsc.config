@@ -772,8 +772,17 @@ const oneLineChains = (text, ids) => text.split("\n").every((line) => {
   const id = /^\s+["']?opencode-go\/([^\s:"']+)["']?\s*:/.exec(line)?.[1]
   return !ids.has(id) || /^\s+opencode-go\/[^\s:"']+:\s*\[.*\]\s*$/.test(line)
 })
+// The sync writes new entries two spaces under `fallbackChains:`; beside entries indented otherwise that breaks the YAML.
+const syncIndent = (text) => {
+  const lines = text.split("\n")
+  const start = lines.findIndex((line) => /^\s*fallbackChains:\s*$/.test(line))
+  if (start < 0) return false
+  const first = lines.slice(start + 1).find((line) => line.trim() && !line.trim().startsWith("#"))
+  const indent = (line) => /^\s*/.exec(line)[0].length
+  return !first || indent(first) <= indent(lines[start]) || indent(first) === indent(lines[start]) + 2
+}
 // Attaching needs the route sync to run afterwards, or the new model would have no Haiku fallback chain.
-const canSyncRoutes = (text, state, ids) => /^\s*task:\s*$/m.test(text) && /^\s*fallbackChains:\s*$/m.test(text) &&
+const canSyncRoutes = (text, state, ids) => /^\s*task:\s*$/m.test(text) && syncIndent(text) &&
   oneLineChains(text, ids) && Object.values(state.models ?? {}).every((model) => typeof model?.tools === "boolean" && typeof model?.deprecated === "boolean")
 
 export function refreshSubSmall({ stateDir, configPath, now = Date.now(), allowTrains = false, attach = false, beforeWrite }) {

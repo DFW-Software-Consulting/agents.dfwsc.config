@@ -527,7 +527,8 @@ function processSimple(node, st, stdin, cx) {
   const argv = words.map((w) => w.text)
   const prog = basename(argv[0])
   const args = words.slice(1)
-  const seg = { prog, argv, env, dir: wdir, raw, text: `${raw}\n${argv.join(' ')}`, opaque: false, unresolved: false, git: null }
+  const stdinText = node.redirs.find((r) => r.op === '<<<')?.target?.text ?? node.heredocs.at(-1)?.body ?? null
+  const seg = { prog, argv, env, dir: wdir, raw, text: `${raw}\n${argv.join(' ')}`, stdinText, opaque: false, unresolved: false, git: null }
 
   // Escaped, $'...', globbed or dynamic command words are not modelled.
   if (opaqueWord(cmdWord)) {
@@ -602,7 +603,8 @@ function parse(command, st, depth, out) {
 /**
  * Parse a shell command into segments.
  * Segment: { prog, argv, env, dir (string | null = unresolved), raw, text, opaque, unresolved,
- *            git: { sub, args, configs, targetUnresolved, aliased, dynamicSub } | null }.
+ *            git: { sub, args, configs, targetUnresolved, aliased, dynamicSub } | null,
+ *            stdinText: heredoc or here-string body fed to the command, on modelled commands only }.
  * `unresolved` segments were not fully modelled; gates match `text` against git/gh patterns.
  */
 export function parseShell(command, { cwd = null } = {}) {
@@ -619,8 +621,8 @@ export function isGitSegment(seg, ...subs) {
 
 const GH_VALUE_FLAGS = new Set(['-R', '--repo', '--hostname'])
 
-/** Arguments after `gh [global flags] pr [flags] create`, or null when argv is not that. */
-export function ghPrCreateArgs(argv) {
+/** Arguments after `gh [global flags] pr [flags] <verb>`, or null when argv is not that. */
+export function ghPrArgs(argv, verb) {
   if (!Array.isArray(argv) || basename(String(argv[0] ?? '')) !== 'gh') return null
   let i = 1
   const skipFlags = () => {
@@ -630,8 +632,10 @@ export function ghPrCreateArgs(argv) {
   if (argv[i] !== 'pr') return null
   i += 1
   skipFlags()
-  return argv[i] === 'create' ? argv.slice(i + 1) : null
+  return argv[i] === verb ? argv.slice(i + 1) : null
 }
+
+export const ghPrCreateArgs = (argv) => ghPrArgs(argv, 'create')
 
 /** Is this argv (string[]) a `gh pr create`, global flags such as -R/--repo/--hostname included? */
 export function isGhPrCreate(argv) {

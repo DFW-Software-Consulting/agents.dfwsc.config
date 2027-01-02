@@ -91,7 +91,7 @@ Skills that only belong in some repositories are not linked globally. They are p
 
 | Plugin | Contents |
 |---|---|
-| `dfwsc` | DFWSC workflow skills: `/dfwsc:context`, `converge`, `design`, `diagnose`, `frontend`, `impact`, `issues`, `local-ci`, `preflight`, `prototype`, `resolve-conflicts`, `resume`, `review`, `review-fixes`, `ship`, `verify` |
+| `dfwsc` | DFWSC workflow skills: `/dfwsc:context`, `converge`, `design`, `diagnose`, `frontend`, `greenlight`, `impact`, `issues`, `local-ci`, `preflight`, `prototype`, `recap`, `resolve-conflicts`, `resume`, `review`, `review-fixes`, `ship`, `verify`, `wrap` |
 | `craft-brain` | `/craft-brain:brain-locate`, `brain-story-split`, `brain-task-sync`, `standup-brief`. `brain-task-sync` is run by the `git-workflow` agent where the plugin is enabled |
 
 Both are off until a repository enables them. Add the marketplace once from the checkout that serves your live config, install, then enable per repository:

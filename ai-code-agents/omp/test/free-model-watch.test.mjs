@@ -1884,3 +1884,161 @@ test("a failed refresh never routes or switches from a stale saved eligible cand
   assert.equal(await a.handlers.before_subagent_spawn(stale), undefined)
   assert.equal(await b.handlers.before_subagent_spawn(stale), undefined)
 })
+
+// ---- attachWhenFree: attach a free model to sub-small from the paid Haiku fallback --------------------------------
+const HAIKU = "anthropic/claude-haiku-5-5"
+const ATTACH_CONFIG = `modelRoles:
+  default: anthropic/claude-opus-5-5:high
+  sub-small: ${HAIKU}
+  claude-small: ${HAIKU}
+task:
+  agentModelOverrides:
+    scout: "@sub-small, @claude-small"
+    sonic: "@sub-small, @claude-small"
+retry:
+  fallbackChains:
+    ${HAIKU}: [ openai-codex/gpt-6-luna ]
+modelPresets:
+  claude:
+    modelRoles:
+      sub-small: ${HAIKU}
+freeModelWatch:
+  onEveryStart: true
+  allowTrains: false
+  attachWhenFree: true
+`
+const SAFE = () => toolModel("safe-free", "Safe Free")
+const TRAIN = () => toolModel("train-free", "Train Free", { ...goTraining(true) })
+const ATTACH_DOCS = { "Safe Free": "No data training.", "Train Free": "Permission to train models.", "Next Free": "No data training." }
+const attachFetch = (models) => fakeFetch({ models, html: docs(ATTACH_DOCS) })
+const presetCtx = (preset) => ({ ...ctxOf(), sessionManager: { getModelPreset: () => preset } })
+const subSmallLines = (text) => text.split("\n").filter((l) => l.includes("sub-small:")).map((l) => l.trim())
+const startAttach = async (s, models, { preset, now = NOW } = {}) => {
+  const pi = fakePi()
+  const ctx = presetCtx(preset)
+  let settled = false
+  makeExtension({
+    stateDir: s.stateDir, configPath: s.configPath, now: () => now,
+    check: async () => {
+      const r = await run(s, attachFetch(models), now)
+      setTimeout(() => { settled = true }, 0)
+      return r
+    },
+  })(pi)
+  await pi.handlers.session_start({}, ctx)
+  assert.equal(await waitFor(() => settled), true, "the check settled")
+  await idle()
+  return { pi, ctx }
+}
+const haikuSpawn = () => spawnEvent({ declared: "@sub-small, @claude-small", roles: { "sub-small": HAIKU, "claude-small": HAIKU } })
+
+test("attachWhenFree is parsed like its siblings and defaults to off", () => {
+  assert.equal(W.freeModelWatchSettings("").attachWhenFree, false)
+  assert.equal(W.freeModelWatchSettings("freeModelWatch:\n  attachWhenFree: true\n").attachWhenFree, true)
+  assert.equal(W.freeModelWatchSettings("freeModelWatch:\n  attachWhenFree: \"yes\" # x\n").attachWhenFree, true)
+  assert.equal(W.freeModelWatchSettings("freeModelWatch:\n  attachWhenFree: false\n").attachWhenFree, false)
+})
+
+test("refreshSubSmall attaches a free model to a Haiku sub-small only when asked, keeping a supported effort", async () => {
+  const config = ATTACH_CONFIG.replace(`  sub-small: ${HAIKU}`, `  sub-small: ${HAIKU}:high # paid`)
+  const s = setup(config)
+  seedState(s.stateDir, { checkedAt: NOW, models: { "safe-free": { ...FREE("no-training", ["high"]), tools: true, deprecated: false } } })
+  assert.equal(W.refreshSubSmall({ ...s, now: NOW }).to, undefined)
+  assert.equal(readFileSync(s.configPath, "utf8"), config)
+  const r = W.refreshSubSmall({ ...s, now: NOW, attach: true })
+  assert.deepEqual([r.from, r.to], [HAIKU, "safe-free"])
+  assert.equal(readFileSync(s.configPath, "utf8"), config.replace(`  sub-small: ${HAIKU}:high # paid`, "  sub-small: opencode-go/safe-free:high # paid"))
+  assert.equal(readFileSync(r.backup, "utf8"), config)
+})
+
+test("attach: a session start moves Haiku to the free model, Haiku stays last in its chain and overrides, presets untouched", async () => {
+  const s = setup(ATTACH_CONFIG)
+  const { ctx } = await startAttach(s, [TRAIN(), SAFE()])
+  const text = readFileSync(s.configPath, "utf8")
+  assert.deepEqual(subSmallLines(text), ["sub-small: opencode-go/safe-free", `sub-small: ${HAIKU}`])
+  assert.equal(renderedChain(text, "opencode-go/safe-free"), `[ ${HAIKU} ]`)
+  assert.equal(renderedOverride(text, "scout"), '"@sub-small, @claude-small"')
+  assert.ok(text.includes(`  claude-small: ${HAIKU}`))
+  assert.ok(ctx.notes.some(([m]) => m.includes(`sub-small switched ${HAIKU} -> safe-free`)))
+})
+
+test("attach: the same session's later sub-small spawns use the new model with Haiku kept as fallback", async () => {
+  const s = setup(ATTACH_CONFIG)
+  const { pi } = await startAttach(s, [SAFE()])
+  assert.deepEqual((await pi.handlers.before_subagent_spawn(haikuSpawn())).model, ["opencode-go/safe-free", HAIKU, HAIKU])
+  assert.equal(await pi.handlers.before_subagent_spawn(spawnEvent({ declared: "@claude-small", roles: { "claude-small": HAIKU } })), undefined)
+})
+
+test("attach: a session running a preset keeps its Haiku sub-small spawns", async () => {
+  const s = setup(ATTACH_CONFIG)
+  const { pi } = await startAttach(s, [SAFE()], { preset: { preset: "claude" } })
+  assert.ok(readFileSync(s.configPath, "utf8").includes("sub-small: opencode-go/safe-free"))
+  assert.equal(await pi.handlers.before_subagent_spawn(haikuSpawn()), undefined)
+})
+
+test("attach: option absent, or only a training model with allowTrains false, leaves the config byte-identical", async () => {
+  for (const [config, models] of [
+    [ATTACH_CONFIG.replace("  attachWhenFree: true\n", ""), [SAFE()]],
+    [ATTACH_CONFIG, [TRAIN()]],
+    [ATTACH_CONFIG, [toolModel("mystery-free", "Mystery Free")]],
+    [ATTACH_CONFIG.replace("onEveryStart: true", "onEveryStart: true\n  autoSwitch: false"), [SAFE()]],
+    [ATTACH_CONFIG.replace("task:\n", "tasks:\n"), [SAFE()]],
+  ]) {
+    const s = setup(config)
+    const { pi } = await startAttach(s, models)
+    assert.equal(readFileSync(s.configPath, "utf8"), config)
+    assert.equal(await pi.handlers.before_subagent_spawn(haikuSpawn()), undefined)
+  }
+})
+
+test("attach: allowTrains true attaches a training model", async () => {
+  const s = setup(ATTACH_CONFIG.replace("allowTrains: false", "allowTrains: true"))
+  await startAttach(s, [TRAIN()])
+  assert.ok(readFileSync(s.configPath, "utf8").includes("  sub-small: opencode-go/train-free\n"))
+})
+
+test("attach: other paid top-level sub-small models are left alone", async () => {
+  for (const paid of ["anthropic/claude-sonnet-5-5", "opencode-go/deepseek-v4.1-flash", "anthropic/claude-haiku-4-5"]) {
+    const config = ATTACH_CONFIG.replace(`  sub-small: ${HAIKU}`, `  sub-small: ${paid}`)
+    const s = setup(config)
+    await startAttach(s, [SAFE()])
+    // A paid opencode-go sub-small still gets the existing chain sync, so compare the roles and overrides, not every byte.
+    const text = readFileSync(s.configPath, "utf8")
+    assert.deepEqual(subSmallLines(text), [`sub-small: ${paid}`, `sub-small: ${HAIKU}`])
+    assert.equal(renderedOverride(text, "scout"), '"@sub-small, @claude-small"')
+  }
+})
+
+test("attach: a second start makes no further change and one backup", async () => {
+  const s = setup(ATTACH_CONFIG)
+  await startAttach(s, [SAFE()])
+  const after = readFileSync(s.configPath, "utf8")
+  await startAttach(s, [SAFE()], { now: NOW + HOUR })
+  assert.equal(readFileSync(s.configPath, "utf8"), after)
+  assert.equal(readdirSync(join(s.stateDir, "backups")).length, 1)
+})
+
+test("attach: when the attached model stops being free, Haiku still serves and a later free model is picked up", async () => {
+  const s = setup(ATTACH_CONFIG)
+  await startAttach(s, [SAFE()])
+  const paid = model("safe-free", "Safe Free", 0.2)
+  await startAttach(s, [paid], { now: NOW + 2 * HOUR })
+  let text = readFileSync(s.configPath, "utf8")
+  assert.equal(renderedChain(text, "opencode-go/safe-free"), `[ ${HAIKU} ]`)
+  assert.equal(renderedOverride(text, "scout"), '"@claude-small"')
+  await startAttach(s, [paid, toolModel("next-free", "Next Free")], { now: NOW + 4 * HOUR })
+  text = readFileSync(s.configPath, "utf8")
+  assert.equal(subSmallLines(text)[0], "sub-small: opencode-go/next-free")
+  assert.equal(renderedChain(text, "opencode-go/next-free"), `[ ${HAIKU} ]`)
+  assert.equal(renderedOverride(text, "scout"), '"@sub-small, @claude-small"')
+})
+
+test("attach with a free preset model to replace: one write and one backup, the preset follows the existing rule", () => {
+  const config = ATTACH_CONFIG.replace(`      sub-small: ${HAIKU}`, "      sub-small: opencode-go/old-free")
+  const s = setup(config)
+  seedState(s.stateDir, { checkedAt: NOW, models: { "safe-free": { ...FREE("no-training"), tools: true, deprecated: false } } })
+  const r = W.refreshSubSmall({ ...s, now: NOW, attach: true })
+  assert.deepEqual([r.from, r.to], [`old-free, ${HAIKU}`, "safe-free"])
+  assert.deepEqual(subSmallLines(readFileSync(s.configPath, "utf8")), ["sub-small: opencode-go/safe-free", "sub-small: opencode-go/safe-free"])
+  assert.equal(readFileSync(r.backup, "utf8"), config)
+})

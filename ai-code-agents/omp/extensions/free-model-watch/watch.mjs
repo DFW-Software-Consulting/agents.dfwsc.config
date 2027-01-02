@@ -198,6 +198,20 @@ function presetOf(lines, j) {
   }
   return null
 }
+// The paid fallback `attachWhenFree` may replace, and only as the top-level sub-small (an effort suffix is allowed).
+export const PAID_FALLBACK = "anthropic/claude-haiku-5-5"
+const PAID_SUB_SMALL = new RegExp(`^(\\s+sub-small:\\s*)${PAID_FALLBACK}(:[a-z]+)?(\\s*|\\s+#.*)$`)
+// Index of that line in the top-level modelRoles: block, else -1.
+const paidSubSmallLine = (lines) => {
+  let inRoles = false
+  return lines.findIndex((line) => {
+    if (/^modelRoles:\s*$/.test(line)) inRoles = true
+    else if (/^\S/.test(line)) inRoles = false
+    else return inRoles && PAID_SUB_SMALL.test(line)
+    return false
+  })
+}
+export const hasPaidSubSmall = (text) => paidSubSmallLine(String(text).split("\n")) >= 0
 // Every sub-small / default line under a modelRoles: block (top level or preset) that holds an opencode-go model.
 export function roleHoldings(text) {
   const lines = String(text).split("\n")
@@ -602,6 +616,7 @@ const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 // the new model supports that level, otherwise it is dropped and a note says so.
 // `opts.roles` (default sub-small) names the roles to rewrite; `opts.fromIds`, when given, limits it to lines whose old
 // model is in that set (so a role still on a free model is left alone).
+// `opts.attach` ({ id, efforts }) also moves a top-level sub-small on the paid fallback to that free model.
 export function rewriteConfig(text, newId, efforts = [], opts = {}) {
   const roles = opts.roles ?? ["sub-small"]
   const rolesRe = roles.map(esc).join("|")
@@ -629,6 +644,17 @@ export function rewriteConfig(text, newId, efforts = [], opts = {}) {
     changed.push({ line: i + 1, role, preset, from: `opencode-go/${m[2]}${m[3] ?? ""}`, to: `opencode-go/${newId}${suffix}` })
     chainFor.add(m[2])
   })
+  const at = opts.attach ? paidSubSmallLine(lines) : -1
+  if (at >= 0) {
+    const { id, efforts: levels = [] } = opts.attach
+    if (!validId(id)) throw new Error("invalid model id")
+    const [, head, level, tail] = PAID_SUB_SMALL.exec(lines[at])
+    const keep = level && levels.includes(level.slice(1))
+    if (level && !keep) notes.push(`dropped ${level} on line ${at + 1}: ${id} does not list that level`)
+    const suffix = keep ? level : ""
+    lines[at] = `${head}opencode-go/${id}${suffix}${tail}`
+    changed.push({ line: at + 1, role: "sub-small", preset: null, from: `${PAID_FALLBACK}${level ?? ""}`, to: `opencode-go/${id}${suffix}` })
+  }
   const hasKey = (id) => lines.some((l) => new RegExp(`^\\s+opencode-go/${esc(id)}:`).test(l))
   let chain = false
   for (const old of chainFor) {
@@ -649,7 +675,7 @@ export function rewriteConfig(text, newId, efforts = [], opts = {}) {
   return { text: lines.join("\n"), changed, chain, notes }
 }
 
-export function useModel({ stateDir, configPath, model, now = Date.now(), allowTrains = false, allowUnknown = false, beforeWrite, roles, fromIds, explicit = true }) {
+export function useModel({ stateDir, configPath, model, now = Date.now(), allowTrains = false, allowUnknown = false, beforeWrite, roles, fromIds, attach, explicit = true }) {
   const id = String(model ?? "").replace(/^opencode-go\//, "")
   if (!id) throw new Error("usage: use <model> [--allow-trains] [--allow-unknown]")
   if (!validId(id)) throw new Error("invalid model id: letters, digits, '.' '_' and '-' only")
@@ -666,7 +692,7 @@ export function useModel({ stateDir, configPath, model, now = Date.now(), allowT
     const target = realpathSync(configPath)
     for (let attempt = 0; attempt < 3; attempt++) {
       const before = readFileSync(target, "utf8")
-      const out = rewriteConfig(before, id, entry.efforts ?? [], { roles, fromIds })
+      const out = rewriteConfig(before, id, entry.efforts ?? [], { roles, fromIds, attach })
       if (out.changed.length === 0) {
         if (out.text === before && !before.split("\n").some((l) => new RegExp(`^\\s+(?:${(roles ?? ["sub-small"]).map(esc).join("|")}):\\s*opencode-go/`).test(l))) throw new Error(`no ${(roles ?? ["sub-small"]).join(" or ")} role in the config points at an opencode-go model; nothing to switch`)
         if (explicit) rememberExplicitSelection(stateDir, id, entry.terms, true)
@@ -710,16 +736,17 @@ export function autoSwitchEnabled(configText) {
 }
 export function freeModelWatchSettings(configText) {
   let inBlock = false
-  const out = { onEveryStart: false, allowTrains: false, autoSwitch: true }
+  const out = { onEveryStart: false, allowTrains: false, autoSwitch: true, attachWhenFree: false }
   for (const line of String(configText).split("\n")) {
     if (/^freeModelWatch:\s*$/.test(line)) inBlock = true
     else if (/^\S/.test(line)) inBlock = false
     else if (inBlock) {
-      const m = /^\s+(onEveryStart|allowTrains|autoSwitch):\s*(["']?)(true|yes|on|false|no|off)\2\s*(#.*)?$/i.exec(line)
+      const m = /^\s+(onEveryStart|allowTrains|autoSwitch|attachWhenFree):\s*(["']?)(true|yes|on|false|no|off)\2\s*(#.*)?$/i.exec(line)
       if (m) {
         const key = m[1].toLowerCase()
         if (key === "oneverystart") out.onEveryStart = /^(true|yes|on)$/i.test(m[3])
         else if (key === "allowtrains") out.allowTrains = /^(true|yes|on)$/i.test(m[3])
+        else if (key === "attachwhenfree") out.attachWhenFree = /^(true|yes|on)$/i.test(m[3])
         else out.autoSwitch = /^(true|yes|on)$/i.test(m[3])
       }
     }
@@ -740,13 +767,30 @@ export const retainsExplicitCurrent = (state, id, entry = state?.models?.[id]) =
     (entry.terms === "trains" || entry.terms === "unknown"))
 }
 
-export function refreshSubSmall({ stateDir, configPath, now = Date.now(), allowTrains = false, beforeWrite }) {
+// The sync only recognises one-line `[...]` chain entries and would write a second key beside any other form.
+const oneLineChains = (text, ids) => text.split("\n").every((line) => {
+  const id = /^\s+["']?opencode-go\/([^\s:"']+)["']?\s*:/.exec(line)?.[1]
+  return !ids.has(id) || /^\s+opencode-go\/[^\s:"']+:\s*\[.*\]\s*$/.test(line)
+})
+// The sync writes new entries two spaces under `fallbackChains:`; beside entries indented otherwise that breaks the YAML.
+const syncIndent = (text) => {
+  const lines = text.split("\n")
+  const start = lines.findIndex((line) => /^\s*fallbackChains:\s*$/.test(line))
+  if (start < 0) return false
+  const first = lines.slice(start + 1).find((line) => line.trim() && !line.trim().startsWith("#"))
+  const indent = (line) => /^\s*/.exec(line)[0].length
+  return !first || indent(first) <= indent(lines[start]) || indent(first) === indent(lines[start]) + 2
+}
+// Attaching needs the route sync to run afterwards, or the new model would have no Haiku fallback chain.
+const canSyncRoutes = (text, state, ids) => /^\s*task:\s*$/m.test(text) && syncIndent(text) &&
+  oneLineChains(text, ids) && Object.values(state.models ?? {}).every((model) => typeof model?.tools === "boolean" && typeof model?.deprecated === "boolean")
+
+export function refreshSubSmall({ stateDir, configPath, now = Date.now(), allowTrains = false, attach = false, beforeWrite }) {
   const state = loadState(stateDir)
   if (!state?.checkedAt) return { reason: "no saved free list yet" }
   let text
   try { text = readFileSync(configPath, "utf8") } catch { return { reason: "config unreadable" } }
   const held = roleHoldings(text).filter((h) => h.role === "sub-small")
-  if (!held.length) return { reason: "no sub-small opencode-go model" }
   const eligible = Object.entries(state.models)
     .filter(([id]) => eligibleSubSmall(state, id, allowTrains))
     .sort(([a, x], [b, y]) => {
@@ -754,24 +798,34 @@ export function refreshSubSmall({ stateDir, configPath, now = Date.now(), allowT
       const yn = y.terms === "no-training" ? 0 : 1
       return xn - yn || a.localeCompare(b)
     })
+  // Every model the route sync would write a chain for.
+  const routed = new Set([...eligible.map(([id]) => id), ...roleHoldings(text).map((h) => h.id)])
+  const attaching = attach && autoSwitchEnabled(text) && hasPaidSubSmall(text) && canSyncRoutes(text, state, routed)
+  if (!held.length && !attaching) return { reason: "no sub-small opencode-go model" }
   if (!eligible.length) return { reason: "no eligible tool-capable free model" }
   const replaceable = held.filter((h) => wasFree(state, h.id))
-  if (!replaceable.length) return { reason: "no sub-small model known to be free" }
-  const current = replaceable[0].id
+  if (!replaceable.length && !attaching) return { reason: "no sub-small model known to be free" }
+  const current = replaceable[0]?.id
   const currentEntry = state.models[current]
   const currentEligible = isEligibleFree(currentEntry, allowTrains)
-  const chosen = (currentEligible && currentEntry.terms === "no-training") || retainsExplicitCurrent(state, current, currentEntry)
+  let chosen = (currentEligible && currentEntry.terms === "no-training") || retainsExplicitCurrent(state, current, currentEntry)
     ? current
     : eligible[0][0]
-  if (chosen === current && held.every((h) => h.id === chosen)) return { reason: "already eligible", to: chosen }
-  const fromIds = new Set(replaceable.map((h) => h.id).filter((id) => id !== chosen))
+  if (!attaching && chosen === current && held.every((h) => h.id === chosen)) return { reason: "already eligible", to: chosen }
+  // The attached model is always the first eligible one, whatever a preset currently holds.
+  const attachTo = attaching ? eligible[0][0] : undefined
+  // A preset's explicit choice that needs a CLI opt-in must not fail the attach: write an eligible model instead.
+  if (attaching && !eligibleSubSmall(state, chosen, allowTrains)) chosen = attachTo
+  const fromIds = new Set(replaceable.map((h) => h.id).filter((id) => id !== chosen && !(attaching && retainsExplicitCurrent(state, id))))
   const lock = acquireLock(stateDir, now, LOCK_STALE_MS, "switch.lock")
   if (!lock) return { reason: "another session is switching" }
   let r
   try {
-    r = useModel({ stateDir, configPath, model: chosen, now, allowTrains, beforeWrite, roles: ["sub-small"], fromIds, explicit: false })
+    r = useModel({ stateDir, configPath, model: chosen, now, allowTrains, beforeWrite, roles: ["sub-small"], fromIds, attach: attaching ? { id: attachTo, efforts: state.models[attachTo].efforts ?? [] } : undefined, explicit: false })
   } finally { releaseLock(lock) }
-  return r.changed.length ? { from: [...fromIds].join(", "), to: chosen, efforts: state.models[chosen].efforts ?? [], ...r } : { reason: "already switched", to: chosen }
+  const from = [...fromIds, ...(attaching ? [PAID_FALLBACK] : [])].join(", ")
+  const to = attachTo ?? chosen
+  return r.changed.length ? { from, to, efforts: state.models[chosen].efforts ?? [], ...r } : { reason: "already switched", to }
 }
 
 

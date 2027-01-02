@@ -74,7 +74,7 @@ export function makeExtension(deps: WatchDeps = {}) {
           if (!mode.onEveryStart) return
           try {
             if (!mode.autoSwitch) return
-            const r = refreshSubSmall({ stateDir, configPath, now: (deps.now ?? Date.now)(), allowTrains: mode.allowTrains })
+            const r = refreshSubSmall({ stateDir, configPath, now: (deps.now ?? Date.now)(), allowTrains: mode.allowTrains, attach: mode.attachWhenFree })
             if (r.reason === "another session is switching") await waitForLockRelease(stateDir)
             const current = roleHoldings(readFileSync(configPath, "utf8")).filter((h) => h.role === "sub-small")
             const state = loadState(stateDir)
@@ -84,8 +84,10 @@ export function makeExtension(deps: WatchDeps = {}) {
               .map((source) => ({ source, target: byKey.get(`${source.preset ?? ""}:${source.role}`) }))
               .filter(({ source, target }) => target && target.id !== source.id && eligibleSubSmall(state, target.id, mode.allowTrains))
             syncCachedRoutes({ stateDir, configPath })
-            if (r.to && r.changed?.length) {
-              routes = Object.fromEntries(r.changed.map((change) => [
+            // Only opencode-go sources are remapped here. For a move off the paid fallback, omp's own config reload applies it.
+            const replaced = (r.changed ?? []).filter((change) => change.from.startsWith("opencode-go/"))
+            if (r.to && replaced.length) {
+              routes = Object.fromEntries(replaced.map((change) => [
                 change.from.split(":")[0],
                 { id: change.to.split(":")[0].replace(/^opencode-go\//, ""), efforts: r.efforts ?? [] },
               ]))
@@ -93,8 +95,9 @@ export function makeExtension(deps: WatchDeps = {}) {
               for (const { source, target } of changed)
                 routes[`opencode-go/${source.id}`] = { id: target.id, efforts: state.models[target.id].efforts ?? [] }
             }
+            const later = replaced.length < (r.changed?.length ?? 0) ? " omp reloads the config, so open sessions can use the new model right away." : ""
             if (r.to && r.changed?.length && typeof ctx?.ui?.notify === "function")
-              ctx.ui.notify(`Free OpenCode Go models: sub-small switched ${r.from} -> ${r.to} (config backed up to ${r.backup}).`, "info")
+              ctx.ui.notify(`Free OpenCode Go models: sub-small switched ${r.from} -> ${r.to} (config backed up to ${r.backup}).${later}`, "info")
           } catch (e) { recordError(stateDir, "refresh", e) }
         }
         const switchIfGone = () => {

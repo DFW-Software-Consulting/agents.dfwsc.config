@@ -1177,11 +1177,35 @@ unclear or contradictory; never treated as no-training).
     # Optional; defaults to false. Change to true to allow contributor/training models.
     allowTrains: false
   ```
+  **Attaching from the paid fallback (`attachWhenFree`, default `false`).** The refresh above only moves `sub-small`
+  off another OpenCode Go model, so a top-level `sub-small` on Claude Haiku stays there. To have every start look for
+  a free model and attach it:
+  ```yaml
+  freeModelWatch:
+    onEveryStart: true
+    attachWhenFree: true
+  ```
+  After a successful check, a top-level `modelRoles.sub-small` of `anthropic/claude-haiku-5-5` (with or without an
+  effort suffix, kept if the new model lists it) becomes the first eligible free model, under the same eligibility,
+  ordering, lock, backup and notice; `allowTrains` applies unchanged. Presets and any other model in `sub-small` are
+  left alone, and nothing is attached with `autoSwitch: false` or when the config has no `task:` and
+  `retry.fallbackChains:` blocks (the new model would have no Haiku fallback). The new model's chain ends in Haiku
+  and the small-agent overrides keep `@claude-small` last. The hook does not remap spawns after an
+  attach, but omp (checked on 19.9.2) reloads config edits into a running session, so open sessions can move to the
+  free model right away. A project `.omp/config.yml` or `--config` file that sets `sub-small` still wins after the
+  reload. A preset's `use --allow-trains|--allow-unknown` choice does not stop the attach and survives that start, but
+  on a later start the existing rule for known-free preset sources can replace it. Nothing is attached when a
+  `retry.fallbackChains` entry for a free model is not a one-line `[...]` list (the chain sync would write a duplicate
+  key), or when the entries are not indented two spaces under `fallbackChains:` (the result would not be valid YAML).
+  If the attached model later stops being free, the next eligible one replaces it. With none, `sub-small` still
+  names the old model: its chain is Haiku only and the five small-agent overrides become `@claude-small`, but the
+  role itself is not put back on Haiku, so anything else that names `@sub-small` still tries that model first.
+
   The refresh remains asynchronous and never blocks the first prompt. Only free chat models marked tool-capable and non-deprecated
   with known terms are eligible, with `no-training` preferred; unknown terms, paid, non-chat, deprecated and non-tool models remain
   excluded unless `allowTrains: true` explicitly admits contributor models. Each eligible model is retained in the deterministic
   fallback walk before Claude Haiku. `onEveryStart` manages only free `sub-small` sources (including presets), never `default`;
-  paid or never-known-free choices remain preserved. A same-session `before_subagent_spawn` event remaps the old OpenCode Go
+  paid or never-known-free choices remain preserved (the one exception is `attachWhenFree`, above). A same-session `before_subagent_spawn` event remaps the old OpenCode Go
   first pattern while preserving later free-pool and Haiku fallback patterns. Failed, empty, or legacy-metadata refreshes leave
   the last good configuration unchanged.
 - **Sources, no credential.** `https://opencode.ai/zen/go/v1/models` (prices, type, `go.training`) and

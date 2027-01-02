@@ -767,9 +767,14 @@ export const retainsExplicitCurrent = (state, id, entry = state?.models?.[id]) =
     (entry.terms === "trains" || entry.terms === "unknown"))
 }
 
+// The sync only recognises one-line `[...]` chain entries and would write a second key beside any other form.
+const oneLineChains = (text, ids) => text.split("\n").every((line) => {
+  const id = /^\s+["']?opencode-go\/([^\s:"']+)["']?\s*:/.exec(line)?.[1]
+  return !ids.has(id) || /^\s+opencode-go\/[^\s:"']+:\s*\[.*\]\s*$/.test(line)
+})
 // Attaching needs the route sync to run afterwards, or the new model would have no Haiku fallback chain.
-const canSyncRoutes = (text, state) => /^\s*task:\s*$/m.test(text) && /^\s*fallbackChains:\s*$/m.test(text) &&
-  Object.values(state.models ?? {}).every((model) => typeof model?.tools === "boolean" && typeof model?.deprecated === "boolean")
+const canSyncRoutes = (text, state, ids) => /^\s*task:\s*$/m.test(text) && /^\s*fallbackChains:\s*$/m.test(text) &&
+  oneLineChains(text, ids) && Object.values(state.models ?? {}).every((model) => typeof model?.tools === "boolean" && typeof model?.deprecated === "boolean")
 
 export function refreshSubSmall({ stateDir, configPath, now = Date.now(), allowTrains = false, attach = false, beforeWrite }) {
   const state = loadState(stateDir)
@@ -777,8 +782,6 @@ export function refreshSubSmall({ stateDir, configPath, now = Date.now(), allowT
   let text
   try { text = readFileSync(configPath, "utf8") } catch { return { reason: "config unreadable" } }
   const held = roleHoldings(text).filter((h) => h.role === "sub-small")
-  const attaching = attach && autoSwitchEnabled(text) && hasPaidSubSmall(text) && canSyncRoutes(text, state)
-  if (!held.length && !attaching) return { reason: "no sub-small opencode-go model" }
   const eligible = Object.entries(state.models)
     .filter(([id]) => eligibleSubSmall(state, id, allowTrains))
     .sort(([a, x], [b, y]) => {
@@ -786,28 +789,34 @@ export function refreshSubSmall({ stateDir, configPath, now = Date.now(), allowT
       const yn = y.terms === "no-training" ? 0 : 1
       return xn - yn || a.localeCompare(b)
     })
+  // Every model the route sync would write a chain for.
+  const routed = new Set([...eligible.map(([id]) => id), ...roleHoldings(text).map((h) => h.id)])
+  const attaching = attach && autoSwitchEnabled(text) && hasPaidSubSmall(text) && canSyncRoutes(text, state, routed)
+  if (!held.length && !attaching) return { reason: "no sub-small opencode-go model" }
   if (!eligible.length) return { reason: "no eligible tool-capable free model" }
   const replaceable = held.filter((h) => wasFree(state, h.id))
   if (!replaceable.length && !attaching) return { reason: "no sub-small model known to be free" }
   const current = replaceable[0]?.id
   const currentEntry = state.models[current]
   const currentEligible = isEligibleFree(currentEntry, allowTrains)
-  const chosen = (currentEligible && currentEntry.terms === "no-training") || retainsExplicitCurrent(state, current, currentEntry)
+  let chosen = (currentEligible && currentEntry.terms === "no-training") || retainsExplicitCurrent(state, current, currentEntry)
     ? current
     : eligible[0][0]
   if (!attaching && chosen === current && held.every((h) => h.id === chosen)) return { reason: "already eligible", to: chosen }
-  const fromIds = new Set(replaceable.map((h) => h.id).filter((id) => id !== chosen))
   // The attached model is always the first eligible one, whatever a preset currently holds.
-  const to = attaching ? eligible[0][0] : chosen
-  const efforts = state.models[to].efforts ?? []
+  const attachTo = attaching ? eligible[0][0] : undefined
+  // A preset's explicit choice that needs a CLI opt-in must not fail the attach: write an eligible model instead.
+  if (attaching && !eligibleSubSmall(state, chosen, allowTrains)) chosen = attachTo
+  const fromIds = new Set(replaceable.map((h) => h.id).filter((id) => id !== chosen && !(attaching && retainsExplicitCurrent(state, id))))
   const lock = acquireLock(stateDir, now, LOCK_STALE_MS, "switch.lock")
   if (!lock) return { reason: "another session is switching" }
   let r
   try {
-    r = useModel({ stateDir, configPath, model: chosen, now, allowTrains, beforeWrite, roles: ["sub-small"], fromIds, attach: attaching ? { id: to, efforts } : undefined, explicit: false })
+    r = useModel({ stateDir, configPath, model: chosen, now, allowTrains, beforeWrite, roles: ["sub-small"], fromIds, attach: attaching ? { id: attachTo, efforts: state.models[attachTo].efforts ?? [] } : undefined, explicit: false })
   } finally { releaseLock(lock) }
   const from = [...fromIds, ...(attaching ? [PAID_FALLBACK] : [])].join(", ")
-  return r.changed.length ? { from, to, efforts, ...r } : { reason: "already switched", to }
+  const to = attachTo ?? chosen
+  return r.changed.length ? { from, to, efforts: state.models[chosen].efforts ?? [], ...r } : { reason: "already switched", to }
 }
 
 

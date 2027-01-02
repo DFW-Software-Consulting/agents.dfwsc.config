@@ -1911,11 +1911,11 @@ const SAFE = () => toolModel("safe-free", "Safe Free")
 const TRAIN = () => toolModel("train-free", "Train Free", { ...goTraining(true) })
 const ATTACH_DOCS = { "Safe Free": "No data training.", "Train Free": "Permission to train models.", "Next Free": "No data training." }
 const attachFetch = (models) => fakeFetch({ models, html: docs(ATTACH_DOCS) })
-const presetCtx = (preset) => ({ ...ctxOf(), sessionManager: { getModelPreset: () => preset } })
+const noPresetCtx = () => ({ ...ctxOf(), sessionManager: { getModelPreset: () => undefined } })
 const subSmallLines = (text) => text.split("\n").filter((l) => l.includes("sub-small:")).map((l) => l.trim())
-const startAttach = async (s, models, { preset, now = NOW } = {}) => {
+const startAttach = async (s, models, { now = NOW } = {}) => {
   const pi = fakePi()
-  const ctx = presetCtx(preset)
+  const ctx = noPresetCtx()
   let settled = false
   makeExtension({
     stateDir: s.stateDir, configPath: s.configPath, now: () => now,
@@ -1962,18 +1962,13 @@ test("attach: a session start moves Haiku to the free model, Haiku stays last in
   assert.ok(ctx.notes.some(([m]) => m.includes(`sub-small switched ${HAIKU} -> safe-free`)))
 })
 
-test("attach: the same session's later sub-small spawns use the new model with Haiku kept as fallback", async () => {
+test("attach: the attaching session keeps Haiku; the new model applies from the next start", async () => {
   const s = setup(ATTACH_CONFIG)
-  const { pi } = await startAttach(s, [SAFE()])
-  assert.deepEqual((await pi.handlers.before_subagent_spawn(haikuSpawn())).model, ["opencode-go/safe-free", HAIKU, HAIKU])
-  assert.equal(await pi.handlers.before_subagent_spawn(spawnEvent({ declared: "@claude-small", roles: { "claude-small": HAIKU } })), undefined)
-})
-
-test("attach: a session running a preset keeps its Haiku sub-small spawns", async () => {
-  const s = setup(ATTACH_CONFIG)
-  const { pi } = await startAttach(s, [SAFE()], { preset: { preset: "claude" } })
+  // A session that reports no preset at all: still no remap.
+  const { pi, ctx } = await startAttach(s, [SAFE()])
   assert.ok(readFileSync(s.configPath, "utf8").includes("sub-small: opencode-go/safe-free"))
-  assert.equal(await pi.handlers.before_subagent_spawn(haikuSpawn()), undefined)
+  assert.equal(await pi.handlers.before_subagent_spawn(haikuSpawn(), ctx), undefined)
+  assert.ok(ctx.notes.some(([m]) => m.includes("applies from the next start")))
 })
 
 test("attach: option absent, or only a training model with allowTrains false, leaves the config byte-identical", async () => {
@@ -2041,4 +2036,39 @@ test("attach with a free preset model to replace: one write and one backup, the 
   assert.deepEqual([r.from, r.to], [`old-free, ${HAIKU}`, "safe-free"])
   assert.deepEqual(subSmallLines(readFileSync(s.configPath, "utf8")), ["sub-small: opencode-go/safe-free", "sub-small: opencode-go/safe-free"])
   assert.equal(readFileSync(r.backup, "utf8"), config)
+})
+
+test("attach: a preset's explicit --allow-trains or --allow-unknown choice does not stop it, and is left alone", () => {
+  for (const terms of ["trains", "unknown"]) {
+    for (const presets of [["picked-free"], ["old-free", "picked-free"]]) {
+      const config = ATTACH_CONFIG.replace(`  claude:\n    modelRoles:\n      sub-small: ${HAIKU}\n`,
+        presets.map((id, n) => `  p${n}:\n    modelRoles:\n      sub-small: opencode-go/${id}\n`).join(""))
+      const s = setup(config)
+      seedState(s.stateDir, {
+        checkedAt: NOW,
+        models: {
+          "picked-free": { ...FREE(terms), tools: true, deprecated: false },
+          "safe-free": { ...FREE("no-training"), tools: true, deprecated: false },
+        },
+        explicitSelections: { "picked-free": { terms } },
+      })
+      assert.equal(W.refreshSubSmall({ ...s, now: NOW, attach: true }).to, "safe-free")
+      const lines = subSmallLines(readFileSync(s.configPath, "utf8"))
+      assert.equal(lines[0], "sub-small: opencode-go/safe-free")
+      assert.equal(lines.at(-1), "sub-small: opencode-go/picked-free")
+    }
+  }
+})
+
+test("attach: a hand-written chain that is not one line leaves the config byte-identical", async () => {
+  for (const chain of [
+    `    opencode-go/safe-free:\n      - ${HAIKU}\n`,
+    `    opencode-go/safe-free: [ ${HAIKU} ] # mine\n`,
+    `    "opencode-go/safe-free": [ ${HAIKU} ]\n`,
+  ]) {
+    const config = ATTACH_CONFIG.replace("  fallbackChains:\n", `  fallbackChains:\n${chain}`)
+    const s = setup(config)
+    await startAttach(s, [SAFE()])
+    assert.equal(readFileSync(s.configPath, "utf8"), config)
+  }
 })

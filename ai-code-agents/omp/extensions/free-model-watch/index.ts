@@ -11,7 +11,7 @@
 // `freeModelWatch.autoSwitch: false` in the config) and says so; `use` stays the manual command.
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
-import { autoSwitch, clearError, currentSubSmall, defaultConfigPath, defaultStateDir, eligibleSubSmall, freeModelWatchSettings, loadSeen, loadState, noticeFor, PAID_FALLBACK, hasPaidSubSmall, recordError, refreshSubSmall, roleHoldings, runCheck, saveSeen, shouldCheck, syncCachedRoutes, waitForFreshCheck, waitForLockRelease, wasFree } from "./watch.mjs"
+import { autoSwitch, clearError, defaultConfigPath, defaultStateDir, eligibleSubSmall, freeModelWatchSettings, loadSeen, loadState, noticeFor, recordError, refreshSubSmall, roleHoldings, runCheck, saveSeen, shouldCheck, syncCachedRoutes, waitForFreshCheck, waitForLockRelease, wasFree } from "./watch.mjs"
 
 export type WatchDeps = {
   stateDir?: string
@@ -29,30 +29,10 @@ const CLI = fileURLToPath(new URL("./cli.mjs", import.meta.url))
 export function makeExtension(deps: WatchDeps = {}) {
   return (pi: Pi) => {
     let routes: Record<string, { id: string, efforts: string[] }> = {}
-    // Set when sub-small moved off the paid fallback during this session.
-    let attached: { id: string, efforts: string[] } | undefined
-    let sessionCtx: any
-    // A preset (or a session role edit) that puts sub-small on the paid fallback is the user's choice: leave it.
-    // Fail closed: when the session cannot say which preset is active, keep the fallback.
-    const ownSubSmall = (ctx: any) => {
-      try {
-        const manager = ctx?.sessionManager
-        if (typeof manager?.getModelPreset !== "function") return false
-        const active = manager.getModelPreset()
-        return active?.preset === undefined && active?.roles?.["sub-small"] === undefined
-      } catch { return false }
-    }
-    pi.on("before_subagent_spawn", (event, ctx) => {
-      if (event?.modelRole !== "sub-small") return undefined
+    pi.on("before_subagent_spawn", (event) => {
+      if (!Object.keys(routes).length || event?.modelRole !== "sub-small") return undefined
       const patterns = Array.isArray(event.patterns) ? event.patterns : []
       const pattern = patterns[0]
-      const paid = /^([^:]+)(?::([a-z]+))?$/.exec(pattern ?? "")
-      if (attached && paid?.[1] === PAID_FALLBACK) {
-        if (!ownSubSmall(ctx ?? sessionCtx)) return undefined
-        const effort = paid[2] && attached.efforts.includes(paid[2]) ? `:${paid[2]}` : ""
-        // The paid model stays in the list, as the next fallback.
-        return { model: [`opencode-go/${attached.id}${effort}`, ...patterns] }
-      }
       const m = /^(opencode-go\/[^:]+)(?::([a-z]+))?$/.exec(pattern ?? "")
       const route = m && routes[m[1]]
       if (!route) return undefined
@@ -61,9 +41,7 @@ export function makeExtension(deps: WatchDeps = {}) {
     })
     pi.on("session_start", (_event, ctx) => {
       routes = {}
-      attached = undefined
       if (ctx?.agent?.kind === "sub") return
-      sessionCtx = ctx
       const stateDir = deps.stateDir ?? defaultStateDir()
       routes = {}
       try {
@@ -91,7 +69,6 @@ export function makeExtension(deps: WatchDeps = {}) {
           try { configText = readFileSync(configPath, "utf8") } catch {}
         }
         const mode = freeModelWatchSettings(configText)
-        const startedPaid = mode.attachWhenFree && hasPaidSubSmall(configText)
         const startupHoldings = roleHoldings(configText).filter((h) => h.role === "sub-small")
         const refresh = async () => {
           if (!mode.onEveryStart) return
@@ -99,8 +76,7 @@ export function makeExtension(deps: WatchDeps = {}) {
             if (!mode.autoSwitch) return
             const r = refreshSubSmall({ stateDir, configPath, now: (deps.now ?? Date.now)(), allowTrains: mode.allowTrains, attach: mode.attachWhenFree })
             if (r.reason === "another session is switching") await waitForLockRelease(stateDir)
-            const after = readFileSync(configPath, "utf8")
-            const current = roleHoldings(after).filter((h) => h.role === "sub-small")
+            const current = roleHoldings(readFileSync(configPath, "utf8")).filter((h) => h.role === "sub-small")
             const state = loadState(stateDir)
             const byKey = new Map(current.map((h) => [`${h.preset ?? ""}:${h.role}`, h]))
             const changed = startupHoldings
@@ -108,6 +84,7 @@ export function makeExtension(deps: WatchDeps = {}) {
               .map((source) => ({ source, target: byKey.get(`${source.preset ?? ""}:${source.role}`) }))
               .filter(({ source, target }) => target && target.id !== source.id && eligibleSubSmall(state, target.id, mode.allowTrains))
             syncCachedRoutes({ stateDir, configPath })
+            // Only opencode-go sources are remapped now. A model attached from the paid fallback applies from the next start.
             const replaced = (r.changed ?? []).filter((change) => change.from.startsWith("opencode-go/"))
             if (r.to && replaced.length) {
               routes = Object.fromEntries(replaced.map((change) => [
@@ -118,12 +95,9 @@ export function makeExtension(deps: WatchDeps = {}) {
               for (const { source, target } of changed)
                 routes[`opencode-go/${source.id}`] = { id: target.id, efforts: state.models[target.id].efforts ?? [] }
             }
-            // Read from the config, so a session that lost the race to another one routes the same way.
-            const top = currentSubSmall(after)
-            if (startedPaid && top && eligibleSubSmall(state, top, mode.allowTrains))
-              attached = { id: top, efforts: state.models[top].efforts ?? [] }
+            const later = replaced.length < (r.changed?.length ?? 0) ? " The move off the paid fallback applies from the next start." : ""
             if (r.to && r.changed?.length && typeof ctx?.ui?.notify === "function")
-              ctx.ui.notify(`Free OpenCode Go models: sub-small switched ${r.from} -> ${r.to} (config backed up to ${r.backup}).`, "info")
+              ctx.ui.notify(`Free OpenCode Go models: sub-small switched ${r.from} -> ${r.to} (config backed up to ${r.backup}).${later}`, "info")
           } catch (e) { recordError(stateDir, "refresh", e) }
         }
         const switchIfGone = () => {

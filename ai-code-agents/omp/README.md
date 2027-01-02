@@ -1190,8 +1190,10 @@ unclear or contradictory; never treated as no-training).
   ordering, lock, backup and notice; `allowTrains` applies unchanged. Presets and any other model in `sub-small` are
   left alone, and nothing is attached with `autoSwitch: false` or when the config has no `task:` and
   `retry.fallbackChains:` blocks (the new model would have no Haiku fallback). The new model's chain ends in Haiku
-  and the small-agent overrides keep `@claude-small` last. The attaching session's later `sub-small` spawns use the
-  new model too, with Haiku next, unless a preset or a session role edit set its `sub-small`.
+  and the small-agent overrides keep `@claude-small` last. The attached model applies from the next start: the
+  attaching session is not remapped and keeps Haiku. A preset's `use --allow-trains|--allow-unknown` choice does not
+  stop the attach and is left as it is. Nothing is attached when a `retry.fallbackChains` entry for a free model is
+  not a one-line `[...]` list (the chain sync would write a duplicate key).
   If the attached model later stops being free, the next eligible one replaces it. With none, `sub-small` still
   names the old model: its chain is Haiku only and the five small-agent overrides become `@claude-small`, but the
   role itself is not put back on Haiku, so anything else that names `@sub-small` still tries that model first.

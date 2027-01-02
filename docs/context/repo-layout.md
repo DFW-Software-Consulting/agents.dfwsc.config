@@ -17,7 +17,7 @@ Central home for coding-agent configuration, engineering standards and workflow 
 
 ## Scoped plugins
 Skills that belong to one kind of repository are plugins, not global skills. `.claude-plugin/marketplace.json` (marketplace `dfwsc-agents`) lists two, each off by default (`defaultEnabled: false`) and enabled per repository with `enabledPlugins`:
-- `claude/plugins/dfwsc/` : the 16 DFWSC workflow skills (`/dfwsc:verify` and so on). They are generated from this repository's DFWSC Stack install (`.claude/skills/dfwsc-*`) with the prefix dropped, as real files because a plugin cannot link outside its folder. After a stack update run `python3 ai-code-agents/claude/plugins/sync-dfwsc-skills.py`; `tests/plugins_test.py` fails until you do.
+- `claude/plugins/dfwsc/` : the 19 DFWSC workflow skills (`/dfwsc:verify` and so on). They are generated from this repository's DFWSC Stack install (`.claude/skills/dfwsc-*`) with the prefix dropped, as real files because a plugin cannot link outside its folder. After a stack update run `python3 ai-code-agents/claude/plugins/sync-dfwsc-skills.py`; `tests/plugins_test.py` fails until you do.
 - `claude/plugins/craft-brain/` : `brain-locate`, `brain-story-split`, `brain-task-sync` and the `standup-brief` command.
 
 Added from a local checkout, the marketplace loads both plugins in place, so the checkout's files are live at the next session or `/reload-plugins`. The brain hooks in `local-hooks` read `brain-task.sh` from the plugin folder whether or not the plugin is enabled.

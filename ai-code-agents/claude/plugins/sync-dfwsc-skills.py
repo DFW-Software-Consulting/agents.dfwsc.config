@@ -18,8 +18,9 @@ ROOT = Path(__file__).resolve().parents[3]
 SOURCE = ROOT / ".claude/skills"
 TARGET = ROOT / "ai-code-agents/claude/plugins/dfwsc/skills"
 NAMES = (
-    "context", "converge", "design", "diagnose", "frontend", "impact", "issues", "local-ci",
-    "preflight", "prototype", "resolve-conflicts", "resume", "review", "review-fixes", "ship", "verify",
+    "context", "converge", "design", "diagnose", "frontend", "greenlight", "impact", "issues", "local-ci",
+    "preflight", "prototype", "recap", "resolve-conflicts", "resume", "review", "review-fixes", "ship", "verify",
+    "wrap",
 )
 ALT = "|".join(sorted(NAMES, key=len, reverse=True))
 

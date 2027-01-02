@@ -11,8 +11,9 @@ CLAUDE = ROOT / "ai-code-agents/claude"
 PLUGINS = CLAUDE / "plugins"
 SKILLS = {
     "dfwsc": {
-        "context", "converge", "design", "diagnose", "frontend", "impact", "issues", "local-ci",
-        "preflight", "prototype", "resolve-conflicts", "resume", "review", "review-fixes", "ship", "verify",
+        "context", "converge", "design", "diagnose", "frontend", "greenlight", "impact", "issues", "local-ci",
+        "preflight", "prototype", "recap", "resolve-conflicts", "resume", "review", "review-fixes", "ship", "verify",
+        "wrap",
     },
     "craft-brain": {"brain-locate", "brain-story-split", "brain-task-sync"},
 }

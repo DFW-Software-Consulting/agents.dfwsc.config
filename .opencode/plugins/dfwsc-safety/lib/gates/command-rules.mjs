@@ -1,6 +1,7 @@
+import { basename } from 'node:path'
 import { isHarmlessCommand } from '../harmless-command.mjs'
 import { commandLines } from '../text.mjs'
-import { ghPrPattern, parseShell } from '../shell.mjs'
+import { ghPrArgs, ghPrPattern, parseShell } from '../shell.mjs'
 
 // Segment-level checks run on the parsed command (wrappers, env prefixes, -C,
 // multi-line text). The line regexes stay as a backstop: deny if either hits. They read the raw text, so they
@@ -72,7 +73,152 @@ const gitConfigEnv = /^GIT_CONFIG_(?:COUNT|PARAMETERS|KEY_\d+)$/i
 const sameRule = (id, ...subs) => (seg) => subs.includes(seg.git?.sub)
   && rules.find((rule) => rule.id === id).patterns.some((pattern) => pattern.test(['git', seg.git.sub, ...seg.git.args].join(' ')))
 
+// Pull request merges are a person's job. Only parsed commands are judged (the rule has no line patterns), so a
+// quoted mention never matches.
+const mergeLead = 'A person must merge. Give the user this command to run in their own terminal: '
+const repoName = /^(?:[\w.-]+\/){1,2}[\w.-]+$/
+const mergeDenial = (number, repo) => ({
+  message: `${mergeLead}gh pr merge ${/^\d+$/.test(number) ? number : '<number>'} --repo ${repoName.test(repo) ? repo : '<owner>/<repo>'}`,
+})
+const pullMergePath = /^(?:repos|repositories)\/((?:[^/]+\/){1,2})pulls\/([^/]+)\/merge$/i
+// The branch merge API can put a pull request's commits on the default branch.
+const branchMergePath = /^(?:repos\/(?:[^/]+\/[^/]+|\$\w+)|repositories\/[^/]+)\/merges$/i
+const mergeMutation = /\b(?:mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest|mergeBranch)\s*\(/
+const graphqlLiterals = /\x22\x22\x22[\s\S]*?\x22\x22\x22|"(?:\\.|[^"\\\n])*"|#[^\n]*/g
+const prMergeText = ghPrPattern('merge')
+const apiMergeText = new RegExp(String.raw`\b(?:gh\s+api|curl|wget)\b[\s\S]*(?:\bpulls\/[^/\s]+\/merge\b|${mergeMutation.source})`)
+const mergeText = (text) => prMergeText.test(text) || apiMergeText.test(text)
+const githubUrl = /^(?:https?:\/\/)?(?:(?:[^/@]*@)?api\.github\.com(?::\d+)?\/|[^/]+\/api\/(?:v3\/|graphql\b))/i
+const isRead = (method) => method === 'GET' || method === 'HEAD'
+
+const mutates = (query) => mergeMutation.test(query.replace(graphqlLiterals, ' '))
+// A request body: judge its `query` field; one that is not JSON is judged as it stands.
+function bodyMutates(body) {
+  try {
+    const query = JSON.parse(body)?.query
+    return typeof query === 'string' && mutates(query)
+  } catch {
+    return mergeMutation.test(body)
+  }
+}
+
+// Substitutions become `$x`: one path segment that repoName and the number check reject, so a denial message
+// only ever holds literal values.
+const apiPath = (url) => url
+  .replace(/\$\([^)]*\)|\$\{[^}]*\}|`[^`]*`/g, () => '$x')
+  .replace(/^(?:https?:\/\/[^/]*|(?:[^/]*@)?api\.github\.com[^/]*)/i, '')
+  .replace(/[?#].*$/, '')
+  .replace(/\/{2,}/g, '/')
+  .replace(/^\/|\/$/g, '')
+  .replace(/^api\/(?:v3\/)?/, '')
+
+// `[name, value]` options and positionals. `values` names the options that take one, so a value is never read
+// as an option (`--body --help` is not a help request).
+function scanOptions(args, values) {
+  const opts = []
+  const rest = []
+  for (let i = 0; i < args.length; i += 1) {
+    const a = args[i]
+    if (a === '--') { rest.push(...args.slice(i + 1)); break }
+    if (a.startsWith('--')) {
+      const eq = a.indexOf('=')
+      if (eq > 0) opts.push([a.slice(0, eq), a.slice(eq + 1)])
+      else opts.push([a, values.has(a) ? args[++i] : undefined])
+    } else if (a.length > 1 && a.startsWith('-')) {
+      for (let c = 1; c < a.length; c += 1) {
+        const name = `-${a[c]}`
+        if (!values.has(name)) { opts.push([name]); continue }
+        opts.push([name, c < a.length - 1 ? a.slice(c + 1).replace(/^=/, '') : args[++i]])
+        break
+      }
+    } else rest.push(a)
+  }
+  const all = (...names) => opts.filter(([name]) => names.includes(name)).map(([, value]) => value ?? '')
+  const has = (...names) => opts.some(([name]) => names.includes(name))
+  return { rest, all, has }
+}
+
+const words = (text) => new Set(text.split(' '))
+const ghMergeValues = words('-b --body -F --body-file -t --subject -A --author-email --match-head-commit -R --repo --hostname')
+const ghApiValues = words('-X --method -f --raw-field -F --field --input -H --header -q --jq -t --template -p --preview --cache --hostname')
+const curlValues = words('-X -d -H -o -u -A -e -b -c -F -T -w -m -x -D -E -K -r -y -Y -z -C -P -Q -t --request --data --data-raw --data-binary --data-urlencode --data-ascii --json --form --form-string --upload-file --header --output --user --user-agent --referer --cookie --cookie-jar --write-out --max-time --connect-timeout --retry --retry-delay --retry-max-time --proxy --dump-header --cert --key --cacert --config --url --oauth2-bearer --resolve')
+const curlData = ['-d', '--data', '--data-raw', '--data-binary', '--data-urlencode', '--data-ascii', '--json']
+const wgetValues = words('--method --post-data --post-file --body-data --body-file --header -O --output-document -o --output-file -P --directory-prefix -U --user-agent --user --password -t --tries -T --timeout')
+
+function ghMerge(seg, argv) {
+  if (ghPrArgs(argv, 'merge')) {
+    const { rest, all, has } = scanOptions(argv.slice(1), ghMergeValues)
+    if (has('--help', '-h') || all('--disable-auto').some((v) => v === '' || v === 'true')) return false
+    const selector = rest[2] ?? ''
+    const url = /github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)(?=$|[/?#])/.exec(selector)
+    return mergeDenial(url?.[2] ?? selector, url?.[1] ?? all('-R', '--repo').at(-1) ?? '')
+  }
+  const { rest, all, has } = scanOptions(argv.slice(1), ghApiValues)
+  if (rest[0] !== 'api') return false
+  const path = apiPath(rest[1] ?? '')
+  if (path === 'graphql') {
+    const queries = all('-f', '-F', '--field', '--raw-field').filter((v) => v.startsWith('query=')).map((v) => v.slice(6))
+    return queries.some((q) => mutates(q === '@-' ? seg.stdinText ?? '' : q))
+      || (all('--input').includes('-') && bodyMutates(seg.stdinText ?? ''))
+  }
+  const fields = has('-f', '-F', '--field', '--raw-field', '--input')
+  const method = all('-X', '--method').at(-1)?.toUpperCase() ?? (fields ? 'POST' : 'GET')
+  if (isRead(method)) return false
+  const pull = pullMergePath.exec(path)
+  if (pull) return mergeDenial(pull[2], pull[1].slice(0, -1))
+  return branchMergePath.test(path)
+}
+
+// curl and wget, GitHub API URLs only.
+function httpMerge(seg, urls, method, bodies) {
+  if (isRead(method)) return false
+  for (const url of urls.filter((candidate) => githubUrl.test(candidate))) {
+    const path = apiPath(url)
+    if (path === 'graphql') return bodies.some((b) => bodyMutates(b === '@-' ? seg.stdinText ?? '' : b))
+    const pull = pullMergePath.exec(path)
+    if (pull) return mergeDenial(pull[2], pull[1].slice(0, -1))
+    if (branchMergePath.test(path)) return true
+  }
+  return false
+}
+
+function curlMerge(seg, argv) {
+  const { rest, all, has } = scanOptions(argv.slice(1), curlValues)
+  const implied = has('-I', '--head') ? 'HEAD'
+    : has('-G', '--get') ? 'GET'
+      : has('-T', '--upload-file') ? 'PUT'
+        : has(...curlData, '-F', '--form', '--form-string') ? 'POST' : 'GET'
+  const method = all('-X', '--request').at(-1)?.toUpperCase() ?? implied
+  return httpMerge(seg, [...rest, ...all('--url')], method, all(...curlData))
+}
+
+function wgetMerge(seg, argv) {
+  const { rest, all, has } = scanOptions(argv.slice(1), wgetValues)
+  const method = all('--method').at(-1)?.toUpperCase() ?? (has('--post-data', '--post-file') ? 'POST' : 'GET')
+  return httpMerge(seg, rest, method, all('--post-data', '--body-data'))
+}
+
+const mergeClients = new Map([['gh', ghMerge], ['curl', curlMerge], ['wget', wgetMerge]])
+// Programs that run their arguments as a command the parser does not model.
+const argRunners = words('xargs ssh stdbuf find setsid ionice flock watch parallel')
+// These also take the whole command as one quoted word.
+const oneWordRunners = words('ssh watch parallel flock')
+
+function prMerge(seg) {
+  if (seg.git) return false
+  // Unknown script (dynamic `bash -c`/`eval`, pipe into a shell): judge the text.
+  if (seg.opaque) return mergeText(seg.text)
+  const client = mergeClients.get(seg.prog)
+  if (client) return client(seg, seg.argv)
+  if (!seg.unresolved && !argRunners.has(seg.prog)) return false
+  // Wrapped: judge from the client's own word, so a quoted message that names the command is not a hit.
+  const at = seg.argv.findIndex((a, i) => i > 0 && mergeClients.has(basename(a)))
+  if (at > 0) return mergeClients.get(basename(seg.argv[at]))(seg, seg.argv.slice(at))
+  return oneWordRunners.has(seg.prog) && seg.argv.slice(1).some((a) => /\s/.test(a) && mergeText(a))
+}
+
 const segmentChecks = {
+  'pr-merge': prMerge,
   'hook-bypass': (seg) => {
     if (Object.keys(seg.env).some((k) => bypassEnv.test(k)) && (seg.git || commitRunners.has(seg.prog))) return true
     if (!seg.git) return false
@@ -222,6 +368,11 @@ const rules = [
       /\bgit\b[\s\S]*\bbranch\b[\s\S]*--delete\b[\s\S]*--force\b/,
       /\bgit\b[\s\S]*\bbranch\b[\s\S]*--force\b[\s\S]*--delete\b/,
     ],
+  },
+  {
+    id: 'pr-merge',
+    message: `${mergeLead}gh pr merge <number> --repo <owner>/<repo>`,
+    patterns: [],
   },
   {
     id: 'automation-route',
